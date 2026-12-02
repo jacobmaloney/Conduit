@@ -36,12 +36,12 @@ public class DynamicGroupUpdaterJobTests
     private sealed class FakeReporter : IAgentWriteReporter
     {
         public readonly List<(string CommandType, string Payload, string Result, bool Success, string Message)> Reports = new();
-        /// <summary>The evaluations the clock reports so the catalog knows which groups are dynamic; kept apart from the writes.</summary>
+        /// <summary>The lists the clock reports so the catalog knows which groups are dynamic; kept apart from the writes.</summary>
         public readonly List<(string Payload, string Result)> Census = new();
         public bool Accept = true;
         public Task<bool> ReportAsync(string commandType, string payloadJson, string resultJson, bool success, string message, CancellationToken ct)
         {
-            if (commandType == AdAgentDynamicGroupExecutor.OpEvaluate) Census.Add((payloadJson, resultJson));
+            if (commandType == DynamicGroupUpdaterJob.OpCensus) Census.Add((payloadJson, resultJson));
             else Reports.Add((commandType, payloadJson, resultJson, success, message));
             return Task.FromResult(Accept);
         }
@@ -402,8 +402,11 @@ public class DynamicGroupUpdaterJobTests
 
     // ── The catalog learns which groups are dynamic from the clock ───────────────────────
 
+    private static string[] Listed(string payload) =>
+        JsonDocument.Parse(payload).RootElement.GetProperty("groupGuids").EnumerateArray().Select(g => g.GetString()!).ToArray();
+
     [Fact]
-    public async Task Each_dynamic_group_is_told_to_the_catalog_once_whoever_originated_it_and_untold_when_it_stops_being_one()
+    public async Task The_whole_list_of_dynamic_groups_is_told_once_whoever_originated_them_and_again_only_when_it_changes()
     {
         var (job, work, _, reporter) = Build();
         var foreign = Guid.NewGuid();
@@ -413,28 +416,49 @@ public class DynamicGroupUpdaterJobTests
 
         await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
 
-        Assert.Equal(3, reporter.Census.Count);   // the other service's group is dynamic too
-        Assert.All(reporter.Census, c => Assert.True(JsonDocument.Parse(c.Result).RootElement.GetProperty("isDynamic").GetBoolean()));
-        var first = JsonDocument.Parse(reporter.Census[0].Payload).RootElement;
-        Assert.Equal("corp-local", first.GetProperty("sourceConnectionName").GetString());
-        Assert.Equal(Ours.ToString(), first.GetProperty("objectGuid").GetString());
-        Assert.Equal("EvaluateDynamicGroup", first.GetProperty("operation").GetString());
+        var first = Assert.Single(reporter.Census);
+        var root = JsonDocument.Parse(first.Payload).RootElement;
+        Assert.Equal("corp-local", root.GetProperty("sourceConnectionName").GetString());
+        Assert.Equal("DynamicGroupCensus", root.GetProperty("operation").GetString());
+        Assert.Equal(new[] { Ours.ToString(), foreign.ToString(), gone.ToString() }.OrderBy(g => g, StringComparer.Ordinal), Listed(first.Payload));   // the other service's group is dynamic too
 
         // A second pass over the same directory says nothing new.
         await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
-        Assert.Equal(3, reporter.Census.Count);
+        Assert.Single(reporter.Census);
 
-        // A group that no longer carries rules is told once as static.
+        // A group that no longer carries rules: the list is told again without it, once.
         work.Groups[TenantA].RemoveAll(g => g.ObjectGuid == gone.ToString());
         await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
         await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
-        Assert.Equal(4, reporter.Census.Count);
-        Assert.Equal(gone.ToString(), JsonDocument.Parse(reporter.Census[3].Payload).RootElement.GetProperty("objectGuid").GetString());
-        Assert.False(JsonDocument.Parse(reporter.Census[3].Result).RootElement.GetProperty("isDynamic").GetBoolean());
+        Assert.Equal(2, reporter.Census.Count);
+        Assert.DoesNotContain(gone.ToString(), Listed(reporter.Census[1].Payload));
+        Assert.Equal(2, Listed(reporter.Census[1].Payload).Length);
     }
 
     [Fact]
-    public async Task A_group_the_catalog_did_not_hear_about_is_told_again_on_the_next_pass()
+    public async Task A_connection_with_no_dynamic_group_is_told_as_an_empty_list_so_every_stale_mark_goes()
+    {
+        var (job, work, _, reporter) = Build();
+        work.Groups[TenantA] = new();
+
+        await job.RebuildAllAsync(new DynamicGroupClockTenant(TenantA, "Lab AD"), DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+
+        Assert.Empty(Listed(Assert.Single(reporter.Census).Payload));
+    }
+
+    [Fact]
+    public async Task A_list_that_could_not_be_read_tells_the_catalog_nothing()
+    {
+        var (job, work, _, reporter) = Build();
+        work.ListError = "the directory is busy";
+
+        Assert.Null(await job.RebuildAllAsync(new DynamicGroupClockTenant(TenantA, "Lab AD"), DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None));
+
+        Assert.Empty(reporter.Census);
+    }
+
+    [Fact]
+    public async Task A_list_the_catalog_did_not_record_is_told_again_on_the_next_pass()
     {
         var (job, work, _, reporter) = Build();
         work.Groups[TenantA] = new() { Listing(Ours, DynamicGroupRules.IdentityCenterService) };
