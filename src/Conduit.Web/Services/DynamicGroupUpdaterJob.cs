@@ -32,19 +32,22 @@ public sealed class DynamicGroupUpdaterJob : IScheduledJob
     private readonly IAgentWriteReporter _reporter;
     private readonly DynamicGroupClockOptions _options;
     private readonly ILogger<DynamicGroupUpdaterJob> _logger;
+    private readonly DynamicGroupCensus _census;
 
     public DynamicGroupUpdaterJob(
         IDynamicGroupClockWork work,
         IDynamicGroupClockState state,
         IAgentWriteReporter reporter,
         IOptions<DynamicGroupClockOptions> options,
-        ILogger<DynamicGroupUpdaterJob> logger)
+        ILogger<DynamicGroupUpdaterJob> logger,
+        DynamicGroupCensus? census = null)
     {
         _work = work;
         _state = state;
         _reporter = reporter;
         _options = options.Value;
         _logger = logger;
+        _census = census ?? new DynamicGroupCensus();
     }
 
     public string JobName => "DynamicGroupUpdater";
@@ -138,6 +141,8 @@ public sealed class DynamicGroupUpdaterJob : IScheduledJob
 
         var connectionName = await _work.SourceConnectionNameAsync(tenant.Id);
         var pass = new DynamicGroupClockPass { Groups = groups.Count };
+        if (connectionName is not null)
+            await TellCatalogWhichAreDynamicAsync(tenant, connectionName, groups, ct);
         foreach (var group in groups)
         {
             ct.ThrowIfCancellationRequested();
@@ -187,6 +192,42 @@ public sealed class DynamicGroupUpdaterJob : IScheduledJob
         return pass;
     }
 
+    /// <summary>
+    /// The catalog learns which groups are dynamic from the clock, not from someone opening a group: every listed
+    /// group not yet told is reported as an evaluation that found a definition, and a group told before that is no
+    /// longer listed as one that found none. Each is told once per run of this service (the census is kept in memory),
+    /// so a pass over an unchanged directory reports nothing. Whoever originated the definition, the group is dynamic.
+    /// </summary>
+    private async Task TellCatalogWhichAreDynamicAsync(DynamicGroupClockTenant tenant, string connectionName, IReadOnlyList<DynamicGroupListing> groups, CancellationToken ct)
+    {
+        var listed = new HashSet<Guid>();
+        foreach (var group in groups)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (!Guid.TryParse(group.ObjectGuid, out var guid)) continue;
+            listed.Add(guid);
+            if (_census.IsTold(tenant.Id, guid)) continue;
+            if (await _reporter.ReportAsync(AdAgentDynamicGroupExecutor.OpEvaluate, CensusPayload(connectionName, guid), CensusResult(group.DistinguishedName, group.Name, true), true,
+                    string.Concat("'", group.Name, "' carries membership rules."), ct))
+                _census.Told(tenant.Id, guid);
+        }
+        foreach (var guid in _census.ToldButNotIn(tenant.Id, listed))
+        {
+            ct.ThrowIfCancellationRequested();
+            if (await _reporter.ReportAsync(AdAgentDynamicGroupExecutor.OpEvaluate, CensusPayload(connectionName, guid), CensusResult(null, null, false), true,
+                    "The group no longer carries membership rules.", ct))
+                _census.Forget(tenant.Id, guid);
+        }
+    }
+
+    /// <summary>The payload of a reported evaluation: the shape IdentityCenter dispatches itself. The server adds its connection id.</summary>
+    public static string CensusPayload(string sourceConnectionName, Guid groupGuid) =>
+        JsonSerializer.Serialize(new { schemaVersion = 1, operation = AdAgentDynamicGroupExecutor.OpEvaluate, sourceConnectionName, objectGuid = groupGuid.ToString(), trigger = "Census" });
+
+    /// <summary>The least an evaluation's result says: whether the group carries a definition.</summary>
+    public static string CensusResult(string? groupDn, string? groupName, bool isDynamic) =>
+        JsonSerializer.Serialize(new { schemaVersion = 1, groupDn, groupName, isDynamic });
+
     /// <summary>The payload of a reported rebuild: the shape IdentityCenter dispatches itself, plus what set the clock off. The server adds its connection id.</summary>
     public static string ReportPayload(string sourceConnectionName, Guid groupGuid, string trigger) =>
         JsonSerializer.Serialize(new
@@ -213,6 +254,18 @@ public sealed class DynamicGroupClockOptions
 }
 
 public sealed record DynamicGroupClockTenant(Guid Id, string Name);
+
+/// <summary>Which dynamic groups the clock has told IdentityCenter about since this service started, per connection. One instance for the service.</summary>
+public sealed class DynamicGroupCensus
+{
+    private readonly object _gate = new();
+    private readonly Dictionary<Guid, HashSet<Guid>> _told = new();
+
+    public bool IsTold(Guid tenantId, Guid groupGuid) { lock (_gate) return _told.TryGetValue(tenantId, out var set) && set.Contains(groupGuid); }
+    public void Told(Guid tenantId, Guid groupGuid) { lock (_gate) { if (!_told.TryGetValue(tenantId, out var set)) _told[tenantId] = set = new HashSet<Guid>(); set.Add(groupGuid); } }
+    public void Forget(Guid tenantId, Guid groupGuid) { lock (_gate) { if (_told.TryGetValue(tenantId, out var set)) set.Remove(groupGuid); } }
+    public IReadOnlyList<Guid> ToldButNotIn(Guid tenantId, IReadOnlySet<Guid> listed) { lock (_gate) return _told.TryGetValue(tenantId, out var set) ? set.Where(g => !listed.Contains(g)).ToList() : new List<Guid>(); }
+}
 
 public sealed class DynamicGroupClockPass
 {

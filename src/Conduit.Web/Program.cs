@@ -582,6 +582,7 @@ builder.Services.Configure<Conduit.Web.Services.DynamicGroupClockOptions>(builde
 builder.Services.AddScoped<Conduit.Web.Services.IDynamicGroupClockWork>(sp => sp.GetRequiredService<Conduit.Web.Services.AdAgentDynamicGroupExecutor>());
 builder.Services.AddScoped<Conduit.Web.Services.IDynamicGroupClockState, Conduit.Web.Services.SystemConfigurationClockState>();
 builder.Services.AddSingleton<Conduit.Web.Services.IAgentWriteReporter, Conduit.Web.Services.IcAgentWriteReporter>();
+builder.Services.AddSingleton<Conduit.Web.Services.DynamicGroupCensus>();
 builder.Services.AddScoped<Conduit.Web.Services.DynamicGroupUpdaterJob>();
 // ApplySqlWrite executor — validates + allow-lists an IC-routed SQL security DDL
 // change (CREATE/DROP user/login, role membership) and runs it through parameterized

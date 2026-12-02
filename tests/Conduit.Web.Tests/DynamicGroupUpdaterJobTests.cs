@@ -36,10 +36,13 @@ public class DynamicGroupUpdaterJobTests
     private sealed class FakeReporter : IAgentWriteReporter
     {
         public readonly List<(string CommandType, string Payload, string Result, bool Success, string Message)> Reports = new();
+        /// <summary>The evaluations the clock reports so the catalog knows which groups are dynamic; kept apart from the writes.</summary>
+        public readonly List<(string Payload, string Result)> Census = new();
         public bool Accept = true;
         public Task<bool> ReportAsync(string commandType, string payloadJson, string resultJson, bool success, string message, CancellationToken ct)
         {
-            Reports.Add((commandType, payloadJson, resultJson, success, message));
+            if (commandType == AdAgentDynamicGroupExecutor.OpEvaluate) Census.Add((payloadJson, resultJson));
+            else Reports.Add((commandType, payloadJson, resultJson, success, message));
             return Task.FromResult(Accept);
         }
     }
@@ -396,4 +399,53 @@ public class DynamicGroupUpdaterJobTests
     }
 
     private static string ThisFile([CallerFilePath] string path = "") => path;
+
+    // ── The catalog learns which groups are dynamic from the clock ───────────────────────
+
+    [Fact]
+    public async Task Each_dynamic_group_is_told_to_the_catalog_once_whoever_originated_it_and_untold_when_it_stops_being_one()
+    {
+        var (job, work, _, reporter) = Build();
+        var foreign = Guid.NewGuid();
+        var gone = Guid.NewGuid();
+        work.Groups[TenantA] = new() { Listing(Ours, DynamicGroupRules.IdentityCenterService), Listing(foreign, Guid.NewGuid()), Listing(gone, DynamicGroupRules.IdentityCenterService) };
+        var tenant = new DynamicGroupClockTenant(TenantA, "Lab AD");
+
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+
+        Assert.Equal(3, reporter.Census.Count);   // the other service's group is dynamic too
+        Assert.All(reporter.Census, c => Assert.True(JsonDocument.Parse(c.Result).RootElement.GetProperty("isDynamic").GetBoolean()));
+        var first = JsonDocument.Parse(reporter.Census[0].Payload).RootElement;
+        Assert.Equal("corp-local", first.GetProperty("sourceConnectionName").GetString());
+        Assert.Equal(Ours.ToString(), first.GetProperty("objectGuid").GetString());
+        Assert.Equal("EvaluateDynamicGroup", first.GetProperty("operation").GetString());
+
+        // A second pass over the same directory says nothing new.
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
+        Assert.Equal(3, reporter.Census.Count);
+
+        // A group that no longer carries rules is told once as static.
+        work.Groups[TenantA].RemoveAll(g => g.ObjectGuid == gone.ToString());
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
+        Assert.Equal(4, reporter.Census.Count);
+        Assert.Equal(gone.ToString(), JsonDocument.Parse(reporter.Census[3].Payload).RootElement.GetProperty("objectGuid").GetString());
+        Assert.False(JsonDocument.Parse(reporter.Census[3].Result).RootElement.GetProperty("isDynamic").GetBoolean());
+    }
+
+    [Fact]
+    public async Task A_group_the_catalog_did_not_hear_about_is_told_again_on_the_next_pass()
+    {
+        var (job, work, _, reporter) = Build();
+        work.Groups[TenantA] = new() { Listing(Ours, DynamicGroupRules.IdentityCenterService) };
+        var tenant = new DynamicGroupClockTenant(TenantA, "Lab AD");
+
+        reporter.Accept = false;
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+        reporter.Accept = true;
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+
+        Assert.Equal(2, reporter.Census.Count);
+    }
 }
