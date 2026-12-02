@@ -259,6 +259,35 @@ public class AdAgentDynamicGroupExecutorTests
         Assert.StartsWith("ConvertDynamicGroupToStatic:", msg2);
     }
 
+    // ── UC039-D29: an evaluation may carry rules that are not on the group yet ───────────
+
+    [Theory]
+    [InlineData("[{\"type\":9,\"objectGuid\":\"0786a4f0-5555-4555-8555-000000000005\"}]", "seven membership rule types")]
+    [InlineData("[{\"type\":3,\"objectGuid\":\"not-a-guid\"}]", "names no objectGUID")]
+    [InlineData("[{\"type\":1,\"objectGuid\":\"0786a4f0-5555-4555-8555-000000000005\"}]", "needs an LDAP filter")]
+    public async Task Proposed_rules_on_an_evaluation_are_checked_like_written_ones(string rules, string reason)
+    {
+        var (ok, msg, _) = await Build().ExecuteAsync(System.Guid.NewGuid(), RulesPayload(rules, "EvaluateDynamicGroup"), CancellationToken.None, AdAgentDynamicGroupExecutor.OpEvaluate);
+        Assert.False(ok);
+        Assert.StartsWith("EvaluateDynamicGroup:", msg);
+        Assert.Contains(reason, msg);
+    }
+
+    [Fact]
+    public void An_evaluation_says_whether_the_rules_it_ran_were_proposed()
+    {
+        using var own = JsonDocument.Parse(AdAgentDynamicGroupExecutor.BuildResultJson(Evaluation()));
+        Assert.False(own.RootElement.GetProperty("proposed").GetBoolean());
+        using var proposed = JsonDocument.Parse(AdAgentDynamicGroupExecutor.BuildResultJson(Evaluation(), proposed: true));
+        Assert.True(proposed.RootElement.GetProperty("proposed").GetBoolean());
+
+        // The proposal runs the one evaluation, with the rule list in place of the group's definition, and writes nothing.
+        var evaluator = File.ReadAllText(Path.Combine(TestsDirectory(), "..", "..", "src", "Conduit.Connectors.ActiveDirectory", "ActiveDirectoryDynamicGroupEvaluator.cs"));
+        Assert.Contains("Evaluate(connection, groupGuid, cancellationToken, parsed)", evaluator);
+        // A conversion that keeps the members still stamps the Notes: a group that carried no rules before the write.
+        Assert.Contains("if ((clearMembers || !wasDynamic) && notesFree && !string.IsNullOrWhiteSpace(notes))", evaluator);
+    }
+
     [Fact]
     public void The_write_result_and_message_say_what_a_conversion_did()
     {

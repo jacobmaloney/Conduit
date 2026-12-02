@@ -60,6 +60,46 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
         }
     }
 
+    public async Task<DynamicGroupEvaluation> EvaluateRulesAsync(string groupObjectGuid, IReadOnlyList<DynamicGroupRuleSpec> rules, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(groupObjectGuid, out var groupGuid) || groupGuid == Guid.Empty)
+            return DynamicGroupEvaluation.Fail("The group's objectGuid is missing or not a GUID.");
+        if (!TryParseSpecs(rules, out var parsed, out var reason))
+            return DynamicGroupEvaluation.Fail(reason!);
+
+        LdapConnection connection;
+        try { connection = await _open().ConfigureAwait(false); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Dynamic group evaluation: the connection could not be opened.");
+            return DynamicGroupEvaluation.Fail("The directory connection could not be opened: " + ex.Message);
+        }
+
+        using (connection)
+        {
+            return await Task.Run(() => Evaluate(connection, groupGuid, cancellationToken, parsed), cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>The one reading of a rule list off the wire: each spec a writable rule, or the reason the first one is not.</summary>
+    private static bool TryParseSpecs(IReadOnlyList<DynamicGroupRuleSpec>? rules, out List<DynamicGroupRule> parsed, out string? reason)
+    {
+        parsed = new List<DynamicGroupRule>();
+        reason = null;
+        foreach (var spec in rules ?? Array.Empty<DynamicGroupRuleSpec>())
+        {
+            if (!Guid.TryParse(spec.ObjectGuid, out var objectGuid))
+            {
+                reason = "A rule names no objectGUID.";
+                return false;
+            }
+            var rule = new DynamicGroupRule((DynamicGroupRuleType)spec.TypeCode, objectGuid, string.IsNullOrWhiteSpace(spec.Filter) ? null : spec.Filter.Trim());
+            if (!DynamicGroupRules.IsWritable(rule, out reason)) return false;
+            parsed.Add(rule);
+        }
+        return true;
+    }
+
     /// <summary>MEMBERSHIP-RULES-01 (UC034-D13): one rule on its own, the console's Preview Rule; read-only, nothing written.</summary>
     public async Task<DynamicGroupRulePreview> PreviewRuleAsync(DynamicGroupRuleSpec rule, CancellationToken cancellationToken)
     {
@@ -247,16 +287,8 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
     {
         if (!Guid.TryParse(groupObjectGuid, out var groupGuid) || groupGuid == Guid.Empty)
             return DynamicGroupRebuild.Fail("The group's objectGuid is missing or not a GUID.");
-        var parsed = new List<DynamicGroupRule>();
-        foreach (var spec in rules ?? Array.Empty<DynamicGroupRuleSpec>())
-        {
-            if (!Guid.TryParse(spec.ObjectGuid, out var objectGuid))
-                return DynamicGroupRebuild.Fail("A rule names no objectGUID.");
-            var rule = new DynamicGroupRule((DynamicGroupRuleType)spec.TypeCode, objectGuid, string.IsNullOrWhiteSpace(spec.Filter) ? null : spec.Filter.Trim());
-            if (!DynamicGroupRules.IsWritable(rule, out var reason))
-                return DynamicGroupRebuild.Fail(reason!);
-            parsed.Add(rule);
-        }
+        if (!TryParseSpecs(rules, out var parsed, out var reason))
+            return DynamicGroupRebuild.Fail(reason!);
 
         LdapConnection connection;
         try { connection = await _open().ConfigureAwait(false); }
@@ -289,15 +321,17 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
     }
 
     /// <summary>
-    /// The conversion and the rule change, as the console does them (UC034-D03): on a conversion every member goes first,
-    /// one delta change each so a member the directory will not release fails alone; then the definition replaces the
-    /// attribute and the Notes carry the sentence. A rule change on a group already dynamic touches the definition only.
+    /// The conversion and the rule change. With <paramref name="clearMembers"/> every member goes first, one delta
+    /// change each so a member the directory will not release fails alone. The definition then replaces the attribute,
+    /// and a group that carried no rules before has its Notes stamped with the sentence when they are empty, whether or not it was cleared
+    /// (UC039-D29: a conversion keeps the members and the rebuild that follows writes the difference). A rule change
+    /// on a group already dynamic touches the definition only.
     /// </summary>
     private DynamicGroupRebuild WriteDefinition(LdapConnection connection, Guid groupGuid, IReadOnlyList<DynamicGroupRule> rules, bool clearMembers, string? notes, CancellationToken ct)
     {
         try
         {
-            var group = ReadByGuid(connection, groupGuid, new[] { "distinguishedName", "name", "objectClass", DynamicGroupRules.AttributeName });
+            var group = ReadByGuid(connection, groupGuid, new[] { "distinguishedName", "name", "objectClass", DynamicGroupRules.AttributeName, DynamicGroupRules.NotesAttributeName });
             if (group is null)
                 return DynamicGroupRebuild.Fail(string.Concat("objectGuid ", groupGuid, " resolved to no directory object."));
             var groupDn = group.DistinguishedName;
@@ -324,7 +358,9 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
             var definition = new DirectoryAttributeModification { Name = DynamicGroupRules.AttributeName, Operation = DirectoryAttributeOperation.Replace };
             definition.Add(DynamicGroupRules.Serialize(rules, DynamicGroupRules.IdentityCenterService));
             var modifications = new List<DirectoryAttributeModification> { definition };
-            if (clearMembers && !string.IsNullOrWhiteSpace(notes))
+            // Notes the customer wrote are never replaced: the sentence goes only on a group whose Notes are empty.
+            var notesFree = string.IsNullOrWhiteSpace(FirstString(group, DynamicGroupRules.NotesAttributeName));
+            if ((clearMembers || !wasDynamic) && notesFree && !string.IsNullOrWhiteSpace(notes))
             {
                 var info = new DirectoryAttributeModification { Name = DynamicGroupRules.NotesAttributeName, Operation = DirectoryAttributeOperation.Replace };
                 info.Add(notes.Trim());
@@ -399,7 +435,8 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
         catch (DirectoryOperationException) { return null; }
     }
 
-    private DynamicGroupEvaluation Evaluate(LdapConnection connection, Guid groupGuid, CancellationToken ct)
+    /// <param name="draft">A rule list to evaluate in place of the group's own definition (nothing is read from or written to the definition); null evaluates the group as it stands.</param>
+    private DynamicGroupEvaluation Evaluate(LdapConnection connection, Guid groupGuid, CancellationToken ct, IReadOnlyList<DynamicGroupRule>? draft = null)
     {
         try
         {
@@ -413,25 +450,34 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
 
             var blob = FirstString(group, DynamicGroupRules.AttributeName);
             var current = ReadMembers(connection, groupDn, ct);
-            if (!DynamicGroupRules.LooksLikeDefinition(blob))
-                return new DynamicGroupEvaluation
-                {
-                    GroupDistinguishedName = groupDn, GroupName = name, IsDynamic = false,
-                    CurrentMembers = current, DesiredMembers = current, Adds = Array.Empty<string>(), Removes = Array.Empty<string>(),
-                };
+            IReadOnlyList<DynamicGroupRule> rules;
+            string? originatingService = null;
+            if (draft is not null)
+                rules = draft;
+            else
+            {
+                if (!DynamicGroupRules.LooksLikeDefinition(blob))
+                    return new DynamicGroupEvaluation
+                    {
+                        GroupDistinguishedName = groupDn, GroupName = name, IsDynamic = false,
+                        CurrentMembers = current, DesiredMembers = current, Adds = Array.Empty<string>(), Removes = Array.Empty<string>(),
+                    };
 
-            if (!DynamicGroupRules.TryParse(blob, out var definition, out var parseError))
-                return new DynamicGroupEvaluation
-                {
-                    GroupDistinguishedName = groupDn, GroupName = name, IsDynamic = true, CurrentMembers = current,
-                    ErrorMessage = "The group's membership rules do not parse: " + parseError,
-                };
+                if (!DynamicGroupRules.TryParse(blob, out var definition, out var parseError))
+                    return new DynamicGroupEvaluation
+                    {
+                        GroupDistinguishedName = groupDn, GroupName = name, IsDynamic = true, CurrentMembers = current,
+                        ErrorMessage = "The group's membership rules do not parse: " + parseError,
+                    };
+                rules = definition!.Rules;
+                originatingService = definition.OriginatingService?.ToString();
+            }
 
             var reports = new List<DynamicGroupRuleReport>();
             var evaluations = new List<(DynamicGroupRule Rule, IReadOnlyCollection<string> Matched)>();
             var truncated = false;
             IReadOnlyCollection<string>? retained = null;
-            foreach (var rule in definition!.Rules)
+            foreach (var rule in rules)
             {
                 ct.ThrowIfCancellationRequested();
                 var report = new DynamicGroupRuleReport
@@ -504,7 +550,7 @@ public sealed class ActiveDirectoryDynamicGroupEvaluator : IConnectorDynamicGrou
             return new DynamicGroupEvaluation
             {
                 GroupDistinguishedName = groupDn, GroupName = name, IsDynamic = true,
-                OriginatingService = definition.OriginatingService?.ToString(),
+                OriginatingService = originatingService,
                 Rules = reports, CurrentMembers = current, DesiredMembers = delta.Desired, Adds = delta.Adds, Removes = delta.Removes,
                 Truncated = truncated, Ineligible = ineligibleCount,
             };

@@ -157,6 +157,12 @@ public interface IConnectorDynamicGroupEvaluator
     Task<DynamicGroupEvaluation> EvaluateAsync(string groupObjectGuid, CancellationToken cancellationToken);
 
     /// <summary>
+    /// A rule list that is not on the group yet, evaluated against the group's current members: what the group would
+    /// gain and lose if these rules were saved and applied. Read-only; the group's own definition is not consulted.
+    /// </summary>
+    Task<DynamicGroupEvaluation> EvaluateRulesAsync(string groupObjectGuid, IReadOnlyList<DynamicGroupRuleSpec> rules, CancellationToken cancellationToken);
+
+    /// <summary>
     /// DYNAMIC-GROUPS-03: evaluates, then writes the difference to the group's members, one delta change per object,
     /// and reports each change's outcome.
     /// </summary>
@@ -164,8 +170,8 @@ public interface IConnectorDynamicGroupEvaluator
 
     /// <summary>
     /// DYNAMIC-GROUPS-04: writes the rule list onto the group as its definition. With <paramref name="clearMembers"/>
-    /// (a conversion) every current member is removed first, one delta change each, and the group's Notes are stamped
-    /// with <paramref name="notes"/>; the rules then decide the members on the next rebuild.
+    /// every current member is removed first, one delta change each. A group that carried no rules before this write
+    /// has its Notes stamped with <paramref name="notes"/>, cleared or not; the rules decide the members on the next rebuild.
     /// </summary>
     Task<DynamicGroupRebuild> SetRulesAsync(string groupObjectGuid, IReadOnlyList<DynamicGroupRuleSpec> rules, bool clearMembers, string? notes, CancellationToken cancellationToken);
 

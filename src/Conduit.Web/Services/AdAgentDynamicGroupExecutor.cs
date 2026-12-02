@@ -91,8 +91,9 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
             return Fail(verb, "objectGuid is missing or not a GUID.");
 
         // SetDynamicGroupRules: a bounded rule list, each rule checked before any LDAP call (the connector checks again).
+        // EvaluateDynamicGroup may carry a rule list too: rules not yet on the group, evaluated against its current members.
         List<DynamicGroupRuleSpec>? rules = null;
-        if (verb == OpSetRules)
+        if (verb == OpSetRules || (verb == OpEvaluate && p.Rules is not null))
         {
             if (p.Rules is null)
                 return Fail(verb, "rules are missing.");
@@ -132,10 +133,12 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
 
             if (verb == OpEvaluate)
             {
-                var evaluation = await evaluator.EvaluateAsync(groupGuid.ToString(), ct);
+                var evaluation = rules is null
+                    ? await evaluator.EvaluateAsync(groupGuid.ToString(), ct)
+                    : await evaluator.EvaluateRulesAsync(groupGuid.ToString(), rules, ct);
                 if (evaluation.ErrorMessage is not null)
                     return Fail(verb, AdAgentCreateExecutor.SanitizeLdapError(evaluation.ErrorMessage));
-                return (true, Describe(evaluation), BuildResultJson(evaluation));
+                return (true, Describe(evaluation), BuildResultJson(evaluation, proposed: rules is not null));
             }
             if (verb == OpPreview)
             {
@@ -272,10 +275,12 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
     }
 
     /// <summary>The ResultJson: the rules as resolved and the four name lists, each capped at <see cref="MaxListed"/> and shrunk until the whole result is under <see cref="MaxResultBytes"/>, with its exact count beside it.</summary>
-    public static string BuildResultJson(DynamicGroupEvaluation e) =>
+    /// <param name="proposed">True when the rules evaluated were sent with the command and are not on the group; the caller checks this to know its rules were the ones run.</param>
+    public static string BuildResultJson(DynamicGroupEvaluation e, bool proposed = false) =>
         FitUnderWireCap(listed => JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
+            proposed,
             groupDn = e.GroupDistinguishedName,
             groupName = e.GroupName,
             isDynamic = e.IsDynamic,
@@ -417,11 +422,11 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
         [JsonPropertyName("operation")] public string? Operation { get; set; }
         [JsonPropertyName("sourceConnectionName")] public string? SourceConnectionName { get; set; }
         [JsonPropertyName("objectGuid")] public string? ObjectGuid { get; set; }
-        /// <summary>SetDynamicGroupRules: the rule list to write.</summary>
+        /// <summary>SetDynamicGroupRules: the rule list to write. EvaluateDynamicGroup: optional, rules to evaluate in place of the group's own.</summary>
         [JsonPropertyName("rules")] public List<RulePayload>? Rules { get; set; }
         /// <summary>PreviewDynamicGroupRule: the one rule to preview.</summary>
         [JsonPropertyName("rule")] public RulePayload? Rule { get; set; }
-        /// <summary>SetDynamicGroupRules: a conversion removes every current member first.</summary>
+        /// <summary>SetDynamicGroupRules: true removes every current member before the rules are written.</summary>
         [JsonPropertyName("clearMembers")] public bool ClearMembers { get; set; }
         /// <summary>The sentence for the group's Notes on a conversion; on a conversion back, the sentence to clear.</summary>
         [JsonPropertyName("notes")] public string? Notes { get; set; }
