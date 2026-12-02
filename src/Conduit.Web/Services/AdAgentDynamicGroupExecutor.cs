@@ -20,7 +20,7 @@ namespace Conduit.Web.Services;
 /// DYNAMIC-GROUPS-05: the agent's clock (<see cref="DynamicGroupUpdaterJob"/>) rebuilds through the same evaluator and
 /// the same write guard, as <see cref="IDynamicGroupClockWork"/>.
 /// </summary>
-public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
+public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork, IDirectorySchemaWork
 {
     private const int MaxPayloadBytes = 64 * 1024;
     /// <summary>Cap on the names listed per list in the result (current, desired, adds, removes); the counts stay exact.</summary>
@@ -372,6 +372,13 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested) { throw; }
         catch (Exception ex) { return (null, AdAgentCreateExecutor.SanitizeLdapError(ex.Message)); }
+    }
+
+    /// <summary>The schema report's read (<see cref="IDirectorySchemaWork"/>): the Active Directory adapter's schema reader, on the same bind.</summary>
+    public async Task<IReadOnlyList<DirectorySchemaClass>?> ReadSchemaAsync(Guid tenantId, IReadOnlyList<string> objectClasses, CancellationToken ct)
+    {
+        var reader = _adapters.FirstOrDefault(a => string.Equals(a.SystemType, "ActiveDirectory", StringComparison.OrdinalIgnoreCase))?.CreateSchemaReader(tenantId);
+        return reader is null ? null : await reader.ReadAsync(objectClasses, ct);
     }
 
     /// <summary>The Active Directory adapter's evaluator for a tenant, or why there is none.</summary>

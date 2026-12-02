@@ -143,4 +143,11 @@ public sealed class ActiveDirectoryAdapter : IConnectorAdapter
         var sink = new ActiveDirectorySink(tenantId, _tenantRepo, _protector, _loggerFactory.CreateLogger<ActiveDirectorySink>());
         return new ActiveDirectoryDynamicGroupEvaluator(sink.OpenConnectionAsync, _loggerFactory.CreateLogger<ActiveDirectoryDynamicGroupEvaluator>());
     }
+
+    /// <summary>The directory's own schema, on the sink's bind.</summary>
+    public IConnectorSchemaReader? CreateSchemaReader(Guid tenantId)
+    {
+        var sink = new ActiveDirectorySink(tenantId, _tenantRepo, _protector, _loggerFactory.CreateLogger<ActiveDirectorySink>());
+        return new ActiveDirectorySchemaReader(sink.OpenConnectionAsync, _loggerFactory.CreateLogger<ActiveDirectorySchemaReader>());
+    }
 }

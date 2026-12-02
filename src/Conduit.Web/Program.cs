@@ -584,6 +584,16 @@ builder.Services.AddScoped<Conduit.Web.Services.IDynamicGroupClockState, Conduit
 builder.Services.AddSingleton<Conduit.Web.Services.IAgentWriteReporter, Conduit.Web.Services.IcAgentWriteReporter>();
 builder.Services.AddSingleton<Conduit.Web.Services.DynamicGroupCensus>();
 builder.Services.AddScoped<Conduit.Web.Services.DynamicGroupUpdaterJob>();
+// The directory schema report: the same executor holds the adapters; what was last recorded is kept for the life of the service.
+builder.Services.AddScoped<Conduit.Web.Services.IDirectorySchemaWork>(sp => sp.GetRequiredService<Conduit.Web.Services.AdAgentDynamicGroupExecutor>());
+builder.Services.AddSingleton<Conduit.Web.Services.DirectorySchemaReportState>();
+builder.Services.AddScoped<Conduit.Web.Services.DirectorySchemaReportJob>();
+builder.Services.AddSingleton<Conduit.Scheduling.IScheduledJob>(sp =>
+{
+    var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
+    return new ScheduledJobScopedWrapper(scopeFactory,
+        s => s.GetRequiredService<Conduit.Web.Services.DirectorySchemaReportJob>());
+});
 // ApplySqlWrite executor — validates + allow-lists an IC-routed SQL security DDL
 // change (CREATE/DROP user/login, role membership) and runs it through parameterized
 // QUOTENAME dynamic SQL with the per-connection scan credential. Scoped: it resolves

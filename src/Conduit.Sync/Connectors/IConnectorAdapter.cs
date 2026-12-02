@@ -83,7 +83,22 @@ public interface IConnectorAdapter
     /// whose groups carry an Active Roles style rule list. Null when the connector has no such concept.
     /// </summary>
     IConnectorDynamicGroupEvaluator? CreateDynamicGroupEvaluator(Guid tenantId) => null;
+
+    /// <summary>A reader of the directory's own schema (its classes and the attributes each allows). Null when the connector has none.</summary>
+    IConnectorSchemaReader? CreateSchemaReader(Guid tenantId) => null;
 }
+
+/// <summary>Reads a directory's schema as the directory defines it. Read-only; throws when the directory cannot be read.</summary>
+public interface IConnectorSchemaReader
+{
+    Task<IReadOnlyList<DirectorySchemaClass>> ReadAsync(IReadOnlyList<string> objectClasses, CancellationToken cancellationToken);
+}
+
+/// <summary>One attribute of a directory's schema: its name, its value shape, one value or many, and whether the directory computes it on read.</summary>
+public sealed record DirectorySchemaAttribute(string Name, string Syntax, bool SingleValued, bool Constructed);
+
+/// <summary>One class with every attribute the directory allows on an object of it.</summary>
+public sealed record DirectorySchemaClass(string ObjectClass, IReadOnlyList<DirectorySchemaAttribute> Attributes);
 
 /// <summary>
 /// Live container browser for hierarchical (LDAP-shaped) connectors. The wizard
