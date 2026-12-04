@@ -72,68 +72,14 @@
                     <span class="ic-card-hdr-title">Choose SQL Server</span>
                 </div>
                 <div class="ic-card-body">
-                    <div class="icb-form-field mb-3">
-                        <BrandSelectField Label="Database Type" Id="dbType" @bind-Value="databaseType">
-                            <option value="localdb">SQL Server LocalDB (Development)</option>
-                            <option value="sqlexpress">SQL Server Express</option>
-                            <option value="sqlserver">SQL Server</option>
-                            <option value="custom">Custom Connection String</option>
-                        </BrandSelectField>
+                    @* CONNECTION-BUILDER-01: the one shared connection entry (Brand). It makes the connection string
+                       itself, so a password holding a semicolon no longer breaks it. LocalDB is a server like any other:
+                       (localdb)\mssqllocaldb with the Windows account. *@
+                    <div class="mb-3">
+                        <BrandDatabaseConnectionFields Value="connection" ValueChanged="@(_ => StateHasChanged())" AllowPaste="true" ShowEncrypt="true" IdPrefix="db"
+                                                       WindowsAccountLabel="The Windows account Conduit runs as"
+                                                       DatabaseHelp="Type a name that does not exist yet to create a new database." />
                     </div>
-
-                    @if (databaseType == "sqlexpress" || databaseType == "sqlserver")
-                    {
-                        <div class="icb-settings-grid mb-3">
-                            <div class="icb-form-field">
-                                <label class="icb-form-label" for="dbServer">Server Name</label>
-                                <input id="dbServer" type="text" class="icb-form-input" @bind="serverName"
-                                       placeholder="@(databaseType == "sqlexpress" ? ".\\SQLEXPRESS" : "localhost")" />
-                            </div>
-
-                            <div class="icb-form-field">
-                                <BrandTextField Label="Database Name" Id="dbName" @bind-Value="databaseName" />
-                                <span class="icb-form-help">Type a name that does not exist yet to create a new database.</span>
-                            </div>
-
-                            <div class="icb-form-field">
-                                <BrandSelectField Label="Authentication" Id="dbAuth" @bind-Value="authType">
-                                    <option value="windows">Windows Authentication</option>
-                                    <option value="sql">SQL Server Authentication</option>
-                                </BrandSelectField>
-                            </div>
-
-                            @if (authType == "sql")
-                            {
-                                <div class="icb-form-field">
-                                    <BrandTextField Label="Username" Id="dbUser" @bind-Value="dbUsername" />
-                                </div>
-                                <div class="icb-form-field">
-                                    <BrandTextField Label="Password" Type="password" Id="dbPass" @bind-Value="dbPassword" />
-                                </div>
-                            }
-                        </div>
-
-                        <div class="icb-form-check mb-2">
-                            <input type="checkbox" id="trustCert" @bind="trustServerCertificate" />
-                            <label class="icb-form-check-label" for="trustCert">Trust server certificate</label>
-                        </div>
-                        <div class="icb-form-check mb-3">
-                            <input type="checkbox" id="encryptConn" @bind="encryptConnection" />
-                            <label class="icb-form-check-label" for="encryptConn">Encrypt connection</label>
-                        </div>
-                    }
-                    else if (databaseType == "localdb")
-                    {
-                        <div class="icb-form-field mb-3">
-                            <BrandTextField Label="Database Name" Id="dbNameLocal" @bind-Value="databaseName" />
-                        </div>
-                    }
-                    else if (databaseType == "custom")
-                    {
-                        <div class="icb-form-field mb-3">
-                            <BrandTextField Label="Connection String" Id="dbCustom" Rows="3" @bind-Value="customConnectionString" Placeholder="Server=localhost;Database=Conduit;..." />
-                        </div>
-                    }
 
                     <hr class="icb-form-divider" />
 
@@ -285,15 +231,9 @@
     private string environmentConfigPath = "";
     private string currentAdminUserName = "";
 
-    private string databaseType = "sqlserver";
-    private string serverName = "localhost";
-    private string databaseName = "Conduit";
-    private string authType = "sql";
-    private string dbUsername = "sa";
-    private string dbPassword = "";
-    private bool trustServerCertificate = true;
-    private bool encryptConnection = false;
-    private string customConnectionString = "";
+    // What the shared connection entry edits. The database name and the two switches start as Conduit's own choices
+    // for its own database; the server and the sign-in are the person's to enter.
+    private readonly IdentityCenter.Brand.Models.BrandDatabaseConnection connection = new() { Database = "Conduit", TrustServerCertificate = true, Encrypt = false };
 
     private bool copyCurrentAdmin = true;
     private string newAdminUserName = "";
@@ -334,26 +274,7 @@
         }
     }
 
-    private string BuildConnectionString()
-    {
-        if (databaseType == "custom")
-        {
-            return customConnectionString?.Trim() ?? "";
-        }
-        if (databaseType == "localdb")
-        {
-            return $"Server=(localdb)\\mssqllocaldb;Database={databaseName};Trusted_Connection=True;";
-        }
-        var server = string.IsNullOrWhiteSpace(serverName)
-            ? (databaseType == "sqlexpress" ? ".\\SQLEXPRESS" : "localhost")
-            : serverName;
-        var cs = authType == "windows"
-            ? $"Server={server};Database={databaseName};Trusted_Connection=True;"
-            : $"Server={server};Database={databaseName};User Id={dbUsername};Password={dbPassword};";
-        if (!encryptConnection) cs += "Encrypt=False;";
-        if (trustServerCertificate) cs += "TrustServerCertificate=True;";
-        return cs;
-    }
+    private string BuildConnectionString() => connection.ToConnectionString() ?? "";
 
     private async Task TestConnection()
     {

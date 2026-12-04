@@ -1501,7 +1501,9 @@
                     break;
                 case "Database":
                     <div class="icb-form-field icb-settings-grid-full">
-                        <BrandTextField Label="Connection String" Type="password" Id="credConnectionString" @bind-Value="credForm.ConnectionString" AutoComplete="new-password" Placeholder="Server=...;Database=...;User Id=...;Password=...;Encrypt=true;" />
+                        @* CONNECTION-BUILDER-01: the one shared connection entry (Brand); the parts, or a pasted string. *@
+                        <BrandDatabaseConnectionFields Value="credDatabase" ValueChanged="@(entry => credForm.ConnectionString = entry.ToConnectionString() ?? string.Empty)" AllowPaste="true" ShowEncrypt="true" IdPrefix="credDb"
+                                                       WindowsAccountLabel="The Windows account Conduit runs as" />
                     </div>
                     <div class="icb-form-field icb-settings-grid-full">
                         <BrandTextField Label="User Query (SELECT, must yield objectGuid)" Id="credUserQuery" Rows="3" @bind-Value="credForm.UserQuery" />
@@ -3696,6 +3698,7 @@
 
     private TenantStats? credentialsFor;
     private CredentialFormModel credForm = new();
+    private IdentityCenter.Brand.Models.BrandDatabaseConnection credDatabase = new();   // what the shared connection entry edits for a Database system
     private string credSaveMessage = string.Empty;
     private string credTestMessage = string.Empty;
     private bool credTestSuccess;
@@ -3705,6 +3708,7 @@
     {
         credentialsFor = s;
         credForm = new CredentialFormModel();
+        credDatabase = new();
         genericCredValues = new(StringComparer.OrdinalIgnoreCase);
         credSaveMessage = string.Empty;
         credTestMessage = string.Empty;

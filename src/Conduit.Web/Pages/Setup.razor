@@ -94,86 +94,18 @@
                             @if (currentStep == 1)
                             {
                                 <!-- Step 1: Database Configuration -->
-                                <div class="icb-form-field mb-3">
-                                    <BrandSelectField Label="Database Type" Id="setupDbType" @bind-Value="databaseType">
-                                        <option value="localdb">SQL Server LocalDB (Development)</option>
-                                        <option value="sqlexpress">SQL Server Express</option>
-                                        <option value="sqlserver">SQL Server</option>
-                                        <option value="custom">Custom Connection String</option>
-                                    </BrandSelectField>
-                                </div>
-
-                                @if (databaseType == "localdb")
-                                {
-                                    <div class="icb-form-field mb-3">
-                                        <BrandTextField Label="Database Name" Id="setupDbNameLocal" @bind-Value="databaseName" Placeholder="Conduit" />
-                                        <span class="icb-form-help">
-                                            Defaults to <code>Conduit</code>. Use suffixes like <code>ConduitUSA1</code> to run multiple instances side-by-side.
-                                        </span>
-                                    </div>
-                                }
-
-                                @if (databaseType == "sqlexpress" || databaseType == "sqlserver")
-                                {
-                                    <div class="icb-form-field mb-3">
-                                        <label class="icb-form-label" for="setupServer">Server Name</label>
-                                        <input id="setupServer" type="text" class="icb-form-input" @bind="serverName"
-                                               placeholder="@(databaseType == "sqlexpress" ? ".\\SQLEXPRESS" : "localhost")" />
-                                    </div>
-
-                                    <div class="icb-form-field mb-3">
-                                        <BrandTextField Label="Database Name" Id="setupDbName" @bind-Value="databaseName" Placeholder="Conduit" />
-                                        <span class="icb-form-help">
-                                            Defaults to <code>Conduit</code>. Use suffixes like <code>ConduitUSA1</code>, <code>ConduitUSA2</code> to run multiple instances side-by-side on one server.
-                                        </span>
-                                    </div>
-
-                                    <div class="icb-form-field mb-3">
-                                        <BrandSelectField Label="Authentication" Id="setupAuthType" @bind-Value="authType">
-                                            <option value="windows">Windows Authentication</option>
-                                            <option value="sql">SQL Server Authentication</option>
-                                        </BrandSelectField>
-                                    </div>
-
-                                    @if (authType == "sql")
+                                @* CONNECTION-BUILDER-01: the one shared connection entry (Brand). A pasted string sits in a
+                                   password box, never in a textarea on this anonymous page. LocalDB is a server like any
+                                   other: (localdb)\mssqllocaldb with the Windows account. *@
+                                <div class="mb-3">
+                                    <BrandDatabaseConnectionFields Value="connection" ValueChanged="@(_ => StateHasChanged())" AllowPaste="true" ShowEncrypt="true" IdPrefix="setupDb"
+                                                                   WindowsAccountLabel="The Windows account Conduit runs as"
+                                                                   DatabaseHelp="Conduit's own database. Use a different name, such as ConduitUSA1, to run several instances side by side on one server." />
+                                    @if (prefill.HasConnection && !prefill.IntegratedSecurity)
                                     {
-                                        <div class="icb-form-field mb-3">
-                                            <BrandTextField Label="Username" Id="setupDbUser" @bind-Value="dbUsername" />
-                                            @if (prefill.HasConnection && !prefill.IntegratedSecurity)
-                                            {
-                                                <span class="icb-form-help">
-                                                    Re-enter the SQL login. Stored credentials are never shown on this page.
-                                                </span>
-                                            }
-                                        </div>
-
-                                        <div class="icb-form-field mb-3">
-                                            <BrandTextField Label="Password" Type="password" Id="setupDbPassword" @bind-Value="dbPassword" />
-                                        </div>
+                                        <span class="icb-form-help">Re-enter the SQL sign-in. Stored credentials are never shown on this page.</span>
                                     }
-
-                                    <div class="icb-form-check mb-2">
-                                        <input type="checkbox" id="trustServerCertificate" @bind="trustServerCertificate" />
-                                        <label class="icb-form-check-label" for="trustServerCertificate">
-                                            Trust server certificate (use for self-signed SSL certificates)
-                                            <span class="icb-form-help">Enable this if you're getting SSL certificate trust errors. Not recommended for production.</span>
-                                        </label>
-                                    </div>
-
-                                    <div class="icb-form-check mb-3">
-                                        <input type="checkbox" id="encryptConnection" @bind="encryptConnection" />
-                                        <label class="icb-form-check-label" for="encryptConnection">
-                                            Encrypt connection
-                                            <span class="icb-form-help">Uncheck this to disable encryption. May help with SSPI context errors.</span>
-                                        </label>
-                                    </div>
-                                }
-                                else if (databaseType == "custom")
-                                {
-                                    <div class="icb-form-field mb-3">
-                                        <BrandTextField Label="Connection String" Id="setupConnectionString" Rows="3" @bind-Value="config.ConnectionString" Placeholder="Server=localhost;Database=Conduit;..." />
-                                    </div>
-                                }
+                                </div>
 
                                 <div class="mb-3">
                                     <button type="button" class="ic-btn ic-btn-ghost ic-btn-sm" @onclick="TestConnection" disabled="@testingConnection">
@@ -307,26 +239,15 @@
                                     <div class="ic-field">
                                         <span class="ic-field-label">Server</span>
                                         <span class="ic-field-value">
-                                            @if (databaseType == "localdb")
-                                            {
-                                                <text>SQL Server LocalDB</text>
-                                            }
-                                            else if (databaseType == "custom")
-                                            {
-                                                <text>Custom</text>
-                                            }
-                                            else
-                                            {
-                                                <text>@serverName</text>
-                                            }
+                                            @(connection.UsePasted ? "A pasted connection string" : connection.Server)
                                         </span>
                                     </div>
 
-                                    @if (databaseType != "custom")
+                                    @if (!connection.UsePasted)
                                     {
                                         <div class="ic-field">
                                             <span class="ic-field-label">Database Name</span>
-                                            <span class="ic-field-value">@(string.IsNullOrWhiteSpace(databaseName) ? "Conduit" : databaseName)</span>
+                                            <span class="ic-field-value">@connection.Database</span>
                                         </div>
                                     }
 
@@ -433,14 +354,9 @@
     private List<string> errors = new();
 
     // Database configuration
-    private string databaseType = "sqlserver";
-    private string serverName = "localhost";
-    private string databaseName = "Conduit";
-    private string authType = "sql";
-    private string dbUsername = "sa";
-    private string dbPassword = "";
-    private bool trustServerCertificate = true;
-    private bool encryptConnection = false;
+    // What the shared connection entry edits. The database name and the two switches start as Conduit's own choices
+    // for its own database; the server and the sign-in are the person's to enter.
+    private readonly IdentityCenter.Brand.Models.BrandDatabaseConnection connection = new() { Database = "Conduit", TrustServerCertificate = true, Encrypt = false };
 
     // Password confirmation
     private string confirmPassword = "";
@@ -520,9 +436,9 @@
             // straight into a textarea on this ANONYMOUS page. The wizard rebuilds the
             // string from the visible fields in UpdateConnectionString(), so seeding it
             // would buy nothing and would put the password one dropdown change from the DOM.
-            authType = prefill.IntegratedSecurity ? "windows" : "sql";
-            trustServerCertificate = prefill.TrustServerCertificate;
-            encryptConnection = prefill.Encrypt;
+            connection.WindowsAccount = prefill.IntegratedSecurity;
+            connection.TrustServerCertificate = prefill.TrustServerCertificate;
+            connection.Encrypt = prefill.Encrypt;
         }
 
         if (prefill.ServerPort is > 0)
@@ -559,7 +475,7 @@
             UpdateConnectionString();
             if (string.IsNullOrWhiteSpace(config.ConnectionString))
             {
-                errors.Add("Please configure the database connection");
+                errors.Add(connection.Problem() ?? "Please configure the database connection");
                 return;
             }
             if (connectionTest == null)
@@ -612,42 +528,7 @@
         }
     }
 
-    private void UpdateConnectionString()
-    {
-        var db = string.IsNullOrWhiteSpace(databaseName) ? "Conduit" : databaseName.Trim();
-
-        if (databaseType == "localdb")
-        {
-            config.ConnectionString = $"Server=(localdb)\\mssqllocaldb;Database={db};Trusted_Connection=True;";
-        }
-        else if (databaseType == "sqlexpress" || databaseType == "sqlserver")
-        {
-            var server = string.IsNullOrWhiteSpace(serverName)
-                ? (databaseType == "sqlexpress" ? ".\\SQLEXPRESS" : "localhost")
-                : serverName;
-
-            if (authType == "windows")
-            {
-                config.ConnectionString = $"Server={server};Database={db};Trusted_Connection=True;";
-            }
-            else
-            {
-                config.ConnectionString = $"Server={server};Database={db};User Id={dbUsername};Password={dbPassword};";
-            }
-
-            // Add encryption settings
-            if (!encryptConnection)
-            {
-                config.ConnectionString += "Encrypt=False;";
-            }
-
-            // Add TrustServerCertificate if enabled
-            if (trustServerCertificate)
-            {
-                config.ConnectionString += "TrustServerCertificate=True;";
-            }
-        }
-    }
+    private void UpdateConnectionString() => config.ConnectionString = connection.ToConnectionString() ?? string.Empty;
 
     private async Task TestConnection()
     {
