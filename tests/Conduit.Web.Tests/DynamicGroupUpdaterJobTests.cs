@@ -435,6 +435,28 @@ public class DynamicGroupUpdaterJobTests
         Assert.Equal(2, Listed(reporter.Census[1].Payload).Length);
     }
 
+    private static string[] Detected(string payload) =>
+        JsonDocument.Parse(payload).RootElement.GetProperty("detectedGuids").EnumerateArray().Select(g => g.GetString()!).ToArray();
+
+    [Fact]
+    public async Task The_census_names_the_groups_whose_rules_another_product_wrote_and_is_told_again_when_one_is_taken_over()
+    {
+        var (job, work, _, reporter) = Build();
+        var foreign = Guid.NewGuid();
+        work.Groups[TenantA] = new() { Listing(Ours, DynamicGroupRules.IdentityCenterService), Listing(foreign, Guid.NewGuid()) };
+        var tenant = new DynamicGroupClockTenant(TenantA, "Lab AD");
+
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerSchedule, CancellationToken.None);
+        Assert.Equal(new[] { foreign.ToString() }, Detected(Assert.Single(reporter.Census).Payload));
+        Assert.Equal(2, Listed(reporter.Census[0].Payload).Length);                                      // it is still listed as dynamic
+
+        // The same groups, but this product now owns the rules of the one that was another's: the census is told again.
+        work.Groups[TenantA] = new() { Listing(Ours, DynamicGroupRules.IdentityCenterService), Listing(foreign, DynamicGroupRules.IdentityCenterService) };
+        await job.RebuildAllAsync(tenant, DynamicGroupUpdaterJob.TriggerDirectoryChange, CancellationToken.None);
+        Assert.Equal(2, reporter.Census.Count);
+        Assert.Empty(Detected(reporter.Census[1].Payload));
+    }
+
     [Fact]
     public async Task A_connection_with_no_dynamic_group_is_told_as_an_empty_list_so_every_stale_mark_goes()
     {

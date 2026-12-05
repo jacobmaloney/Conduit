@@ -202,20 +202,28 @@ public sealed class DynamicGroupUpdaterJob : IScheduledJob
     private async Task TellCatalogWhichAreDynamicAsync(DynamicGroupClockTenant tenant, string connectionName, IReadOnlyList<DynamicGroupListing> groups, CancellationToken ct)
     {
         var listed = new HashSet<Guid>();
+        // Whose rules: the groups another product wrote are named too, so the catalog can show them as detected.
+        var detected = new HashSet<Guid>();
         foreach (var group in groups)
-            if (Guid.TryParse(group.ObjectGuid, out var guid)) listed.Add(guid);
-        if (_census.IsCurrent(tenant.Id, listed)) return;
-        if (await _reporter.ReportAsync(OpCensus, CensusPayload(connectionName, listed), JsonSerializer.Serialize(new { schemaVersion = 1, groups = listed.Count }), true,
+            if (Guid.TryParse(group.ObjectGuid, out var guid))
+            {
+                listed.Add(guid);
+                if (group.Error is null && group.OriginatingService != DynamicGroupRules.IdentityCenterService) detected.Add(guid);
+            }
+        if (_census.IsCurrent(tenant.Id, listed, detected)) return;
+        if (await _reporter.ReportAsync(OpCensus, CensusPayload(connectionName, listed, detected), JsonSerializer.Serialize(new { schemaVersion = 1, groups = listed.Count, detected = detected.Count }), true,
                 string.Concat(listed.Count.ToString(), " dynamic group(s) on the connection."), ct))
-            _census.Recorded(tenant.Id, listed);
+            _census.Recorded(tenant.Id, listed, detected);
     }
 
     /// <summary>The census command: the connection's dynamic groups, all of them, by objectGUID.</summary>
     public const string OpCensus = "DynamicGroupCensus";
 
     /// <summary>The payload of a census. The server adds its connection id.</summary>
-    public static string CensusPayload(string sourceConnectionName, IEnumerable<Guid> groupGuids) =>
-        JsonSerializer.Serialize(new { schemaVersion = 1, operation = OpCensus, sourceConnectionName, groupGuids = groupGuids.Select(g => g.ToString()).OrderBy(g => g, StringComparer.Ordinal).ToArray() });
+    public static string CensusPayload(string sourceConnectionName, IEnumerable<Guid> groupGuids, IEnumerable<Guid>? detectedGuids = null) =>
+        JsonSerializer.Serialize(new { schemaVersion = 1, operation = OpCensus, sourceConnectionName, groupGuids = groupGuids.Select(g => g.ToString()).OrderBy(g => g, StringComparer.Ordinal).ToArray(),
+            // The dynamic groups whose rules another product wrote; the rest of the list is this product's own.
+            detectedGuids = (detectedGuids ?? Array.Empty<Guid>()).Select(g => g.ToString()).OrderBy(g => g, StringComparer.Ordinal).ToArray() });
 
     /// <summary>The payload of a reported rebuild: the shape IdentityCenter dispatches itself, plus what set the clock off. The server adds its connection id.</summary>
     public static string ReportPayload(string sourceConnectionName, Guid groupGuid, string trigger) =>
@@ -248,10 +256,10 @@ public sealed record DynamicGroupClockTenant(Guid Id, string Name);
 public sealed class DynamicGroupCensus
 {
     private readonly object _gate = new();
-    private readonly Dictionary<Guid, HashSet<Guid>> _recorded = new();
+    private readonly Dictionary<Guid, (HashSet<Guid> Listed, HashSet<Guid> Detected)> _recorded = new();
 
-    public bool IsCurrent(Guid tenantId, IReadOnlySet<Guid> listed) { lock (_gate) return _recorded.TryGetValue(tenantId, out var set) && set.SetEquals(listed); }
-    public void Recorded(Guid tenantId, IReadOnlySet<Guid> listed) { lock (_gate) _recorded[tenantId] = new HashSet<Guid>(listed); }
+    public bool IsCurrent(Guid tenantId, IReadOnlySet<Guid> listed, IReadOnlySet<Guid>? detected = null) { lock (_gate) return _recorded.TryGetValue(tenantId, out var sets) && sets.Listed.SetEquals(listed) && sets.Detected.SetEquals(detected ?? new HashSet<Guid>()); }
+    public void Recorded(Guid tenantId, IReadOnlySet<Guid> listed, IReadOnlySet<Guid>? detected = null) { lock (_gate) _recorded[tenantId] = (new HashSet<Guid>(listed), new HashSet<Guid>(detected ?? new HashSet<Guid>())); }
 }
 
 public sealed class DynamicGroupClockPass
