@@ -276,6 +276,10 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork, IDirec
 
     /// <summary>The ResultJson: the rules as resolved and the four name lists, each capped at <see cref="MaxListed"/> and shrunk until the whole result is under <see cref="MaxResultBytes"/>, with its exact count beside it.</summary>
     /// <param name="proposed">True when the rules evaluated were sent with the command and are not on the group; the caller checks this to know its rules were the ones run.</param>
+    /// <summary>True when a group's rules name this product as the service that wrote them.</summary>
+    public static bool IsManagedHere(string? originatingService) =>
+        Guid.TryParse(originatingService, out var service) && service == DynamicGroupRules.IdentityCenterService;
+
     public static string BuildResultJson(DynamicGroupEvaluation e, bool proposed = false) =>
         FitUnderWireCap(listed => JsonSerializer.Serialize(new
         {
@@ -285,6 +289,9 @@ public sealed class AdAgentDynamicGroupExecutor : IDynamicGroupClockWork, IDirec
             groupName = e.GroupName,
             isDynamic = e.IsDynamic,
             originatingService = e.OriginatingService,
+            // Whether the rules on the group were written by this product: the caller shows "managed here" or "detected"
+            // and never has to know the identifier. Not stated for a static group.
+            managedHere = e.IsDynamic ? IsManagedHere(e.OriginatingService) : (bool?)null,
             rules = e.Rules.Select(r => new
             {
                 typeCode = r.TypeCode,

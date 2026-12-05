@@ -289,6 +289,21 @@ public class AdAgentDynamicGroupExecutorTests
     }
 
     [Fact]
+    public void An_evaluation_says_whether_this_product_wrote_the_groups_rules()
+    {
+        string Json(bool dynamic, string? service) => AdAgentDynamicGroupExecutor.BuildResultJson(new DynamicGroupEvaluation { GroupName = "Sales", IsDynamic = dynamic, OriginatingService = service });
+
+        using var own = JsonDocument.Parse(Json(true, Conduit.Connectors.ActiveDirectory.DynamicGroupRules.IdentityCenterService.ToString("D").ToUpperInvariant()));
+        Assert.True(own.RootElement.GetProperty("managedHere").GetBoolean());
+        using var foreign = JsonDocument.Parse(Json(true, "06b43ba8-b20f-486b-9ce5-1d90101e6d34"));
+        Assert.False(foreign.RootElement.GetProperty("managedHere").GetBoolean());
+        using var unnamed = JsonDocument.Parse(Json(true, null));
+        Assert.False(unnamed.RootElement.GetProperty("managedHere").GetBoolean());
+        using var staticGroup = JsonDocument.Parse(Json(false, null));
+        Assert.Equal(JsonValueKind.Null, staticGroup.RootElement.GetProperty("managedHere").ValueKind);
+    }
+
+    [Fact]
     public void The_write_result_and_message_say_what_a_conversion_did()
     {
         var write = new DynamicGroupRebuild
