@@ -135,6 +135,31 @@ public static class AttributeTemplateCatalog
             // source attributes. Mapping it is what makes the fallback reachable.
             // Per-DC and non-replicated, so it is a floor, never an authority.
             E("lastLogon", "LastLogon"),
+            // AD-USER-PAGES-02 (UC040 slice 2): the rest of what the directory's own user dialog shows, so the property
+            // pages in IdentityCenter read real values. The address and the two phone numbers land on IdentityCenter's
+            // typed columns; the others keep the directory's own name and are stored as attributes of the object.
+            // co is the country's name (c is its two-letter code).
+            E("streetAddress", "StreetAddress"),
+            E("l", "City"),
+            E("st", "State"),
+            E("postalCode", "PostalCode"),
+            E("co", "Country"),
+            E("postOfficeBox", "postOfficeBox"),
+            E("c", "c"),
+            E("homePhone", "HomePhone"),
+            E("facsimileTelephoneNumber", "Fax"),
+            E("pager", "pager"),
+            E("ipPhone", "ipPhone"),
+            E("info", "info"),
+            E("initials", "initials"),
+            E("wWWHomePage", "wWWHomePage"),
+            E("profilePath", "profilePath"),
+            E("scriptPath", "scriptPath"),
+            E("homeDrive", "homeDrive"),
+            E("homeDirectory", "homeDirectory"),
+            E("accountExpires", "accountExpires"),
+            E("lockoutTime", "lockoutTime"),
+            E("objectSid", "objectSid"),
         };
         c[(Systems.ActiveDirectory, "Group")] = new[]
         {
@@ -470,6 +495,33 @@ public static class AttributeTemplateCatalog
             E("LastLogon", "LastLogon", sinkOnly: true),
             E("whenChanged", "WhenChanged"),
             E("whenCreated", "WhenCreated"),
+            // AD-USER-PAGES-02 (UC040 slice 2): the sink side of the Active Directory user template's dialog
+            // attributes; without a canonical here the resolver drops them before the directory is read. The
+            // address and the two phone numbers are typed Objects columns; the rest land in ObjectAttributes under
+            // the directory's own name. SINK-ONLY for the same reason as the account-state trio above: IC is a
+            // destination for these, and a console edit of one goes to the directory through the agent's own
+            // allow-listed write, never back out through a sync mapping.
+            E("streetAddress", "StreetAddress", sinkOnly: true),
+            E("city", "City", sinkOnly: true),
+            E("state", "State", sinkOnly: true),
+            E("postalCode", "PostalCode", sinkOnly: true),
+            E("country", "Country", sinkOnly: true),
+            E("postOfficeBox", "postOfficeBox", sinkOnly: true),
+            E("c", "c", sinkOnly: true),
+            E("homePhone", "HomePhone", sinkOnly: true),
+            E("fax", "Fax", sinkOnly: true),
+            E("pager", "pager", sinkOnly: true),
+            E("ipPhone", "ipPhone", sinkOnly: true),
+            E("info", "info", sinkOnly: true),
+            E("initials", "initials", sinkOnly: true),
+            E("wWWHomePage", "wWWHomePage", sinkOnly: true),
+            E("profilePath", "profilePath", sinkOnly: true),
+            E("scriptPath", "scriptPath", sinkOnly: true),
+            E("homeDrive", "homeDrive", sinkOnly: true),
+            E("homeDirectory", "homeDirectory", sinkOnly: true),
+            E("accountExpires", "accountExpires", sinkOnly: true),
+            E("lockoutTime", "lockoutTime", sinkOnly: true),
+            E("objectSid", "objectSid", sinkOnly: true),
             // Hybrid-twin keys (AD <-> Entra correlation). These land in IC's ObjectAttributes
             // under the Graph spelling; the typed Objects columns (Username, Email, IsActive)
             // do not tell IC whether the value came from on-prem or the cloud. The Entra User

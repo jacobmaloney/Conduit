@@ -52,11 +52,13 @@ public sealed class AdAgentWriteExecutor
     private const string OpDeleteObject = "DeleteObject";
     /// <summary>PASSWORD-FLAG-01: clear DONT_EXPIRE_PASSWD on a user; a flag flip like Enable/Disable, never a raw userAccountControl write.</summary>
     private const string OpClearPasswordNeverExpires = "ClearPasswordNeverExpires";
+    /// <summary>UNLOCK-01: clear a user account's lockout (lockoutTime = 0); the only value this operation writes.</summary>
+    private const string OpUnlockAccount = "UnlockAccount";
 
     private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
     {
         OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
-        OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires,
+        OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
         ExchangeRecipientOperations.MailEnableGroup
@@ -211,6 +213,7 @@ public sealed class AdAgentWriteExecutor
                 OpResetPasswordSealed => await DoResetPasswordAsync(sink, target, p, sourceConnectionName, sealedMode: true, ct),
                 OpDeleteObject => await DoDeleteObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpClearPasswordNeverExpires => await DoClearPasswordNeverExpiresAsync(sink, target, p.ObjectGuid!, ct),
+                OpUnlockAccount => await DoUnlockAccountAsync(sink, target, p.ObjectGuid!, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
             };
@@ -643,6 +646,20 @@ public sealed class AdAgentWriteExecutor
 
         var r = await sink.SetPasswordNeverExpiresByGuidAsync(objectGuid, neverExpires: false, ct);
         return ResultToTuple(r, $"Cleared password-never-expires on {SafeDn(target)}.");
+    }
+
+    /// <summary>
+    /// UNLOCK-01: the directory unlocks an account when lockoutTime is set to zero. The caller supplies no value and no
+    /// attribute name: a user account (never a group, never a computer) and that one write.
+    /// </summary>
+    private async Task<(bool, string)> DoUnlockAccountAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, string objectGuid, CancellationToken ct)
+    {
+        if (!target.IsClass("user") || target.IsClass("computer"))
+            return (false, "ApplyObjectWrite: UnlockAccount target is not a user account.");
+
+        var r = await sink.SetAttributeByGuidAsync(objectGuid, "lockoutTime", "0", ct);
+        return ResultToTuple(r, $"Unlocked {SafeDn(target)}.");
     }
 
     // ── Add / Remove group member (DELTA) ────────────────────────────────────

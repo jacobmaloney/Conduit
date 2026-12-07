@@ -28,6 +28,8 @@ public static class AdUserAttributes
         "streetAddress", "l", "st", "postalCode", "co",
         "employeeID", "employeeType", "employeeNumber",
         "accountExpires", "homeDirectory", "homeDrive",
+        // AD-USER-PAGES-02 (UC040 slice 2): the rest of what the directory's own user dialog edits as plain text.
+        "initials", "postOfficeBox", "pager", "ipPhone", "info", "profilePath", "scriptPath",
         "msExchHideFromAddressLists",
         "extensionAttribute1", "extensionAttribute2", "extensionAttribute3", "extensionAttribute4", "extensionAttribute5",
         "extensionAttribute6", "extensionAttribute7", "extensionAttribute8", "extensionAttribute9", "extensionAttribute10",
