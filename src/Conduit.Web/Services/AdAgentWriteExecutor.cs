@@ -217,8 +217,8 @@ public sealed class AdAgentWriteExecutor
                 OpResetPasswordSealed => await DoResetPasswordAsync(sink, target, p, sourceConnectionName, sealedMode: true, ct),
                 OpDeleteObject => await DoDeleteObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpClearPasswordNeverExpires => await DoClearPasswordNeverExpiresAsync(sink, target, p.ObjectGuid!, ct),
-                OpUnlockAccount => await DoUnlockAccountAsync(sink, target, p.ObjectGuid!, ct),
-                OpRenameObject => await DoRenameObjectAsync(sink, target, p, ct),
+                OpUnlockAccount => await DoUnlockAccountAsync(sink, target, p.ObjectGuid!, sourceConnectionName, ct),
+                OpRenameObject => await DoRenameObjectAsync(sink, target, p, sourceConnectionName, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
             };
@@ -658,10 +658,21 @@ public sealed class AdAgentWriteExecutor
     /// attribute name: a user account (never a group, never a computer) and that one write.
     /// </summary>
     private async Task<(bool, string)> DoUnlockAccountAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, string objectGuid, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, string objectGuid, string sourceConnectionName, CancellationToken ct)
     {
         if (!target.IsClass("user") || target.IsClass("computer"))
             return (false, "ApplyObjectWrite: UnlockAccount target is not a user account.");
+
+        // The same two refusals a password reset has (security review 2026-12-07): outside the permitted base DNs, or
+        // an AdminSDHolder-protected or built-in account. Without them an unlock reached accounts a reset refuses,
+        // and repeated unlocks take away lockout as the brake on guessing such an account's password.
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false,
+                $"UnlockAccount: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+        var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(objectGuid, ct);
+        if (guarded)
+            return (false, $"UnlockAccount REFUSED: {reason}");
 
         var r = await sink.SetAttributeByGuidAsync(objectGuid, "lockoutTime", "0", ct);
         return ResultToTuple(r, $"Unlocked {SafeDn(target)}.");
@@ -674,10 +685,26 @@ public sealed class AdAgentWriteExecutor
     /// escapes it. The DN the directory then holds rides back so the catalog follows on confirmation.
     /// </summary>
     private async Task<(bool, string)> DoRenameObjectAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string sourceConnectionName, CancellationToken ct)
     {
         if (target.IsClass("computer") || !(target.IsClass("user") || target.IsClass("group") || target.IsClass("contact")))
             return (false, "ApplyObjectWrite: RenameObject target is not a user, a group or a contact.");
+
+        // Security review 2026-12-07: a rename stays inside the permitted base DNs and never touches a privileged
+        // group or an AdminSDHolder-protected or built-in account. A rename grants nothing, but a renamed admin
+        // account or admin group deceives the people who read the directory and breaks references by name.
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false,
+                $"RenameObject: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var whyGroup))
+            return (false, $"RenameObject REFUSED: privileged group ({whyGroup}).");
+        if (target.IsClass("user"))
+        {
+            var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+            if (guarded)
+                return (false, $"RenameObject REFUSED: {reason}");
+        }
 
         if (ObjectNameRefusal(p.NewName) is string refusal)
             return (false, $"ApplyObjectWrite: RenameObject: {refusal}");
@@ -697,6 +724,10 @@ public sealed class AdAgentWriteExecutor
         if (string.IsNullOrEmpty(trimmed)) return "a new name is required.";
         if (trimmed.Length > MaxObjectNameLength) return $"the name is longer than {MaxObjectNameLength} characters.";
         if (trimmed.Any(char.IsControl)) return "the name holds a control character.";
+        // Invisible and direction-changing characters (zero-width joiners, right-to-left override) make a name that
+        // reads as another one.
+        if (trimmed.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
+            return "the name holds an invisible formatting character.";
         return null;
     }
 

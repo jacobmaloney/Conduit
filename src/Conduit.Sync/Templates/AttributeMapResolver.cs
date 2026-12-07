@@ -81,8 +81,13 @@ public static class AttributeMapResolver
         }
 
         var sinkByCanonical = new Dictionary<string, AttributeTemplateCatalog.Entry>(StringComparer.OrdinalIgnoreCase);
+        // Source-only entries are what the sink system hands out, never what it accepts from a sync. A source
+        // attribute that meets only such an entry is left out quietly: it was never sink-eligible, so it is not a
+        // dropped mapping either.
+        var sinkSourceOnly = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var e in sink)
         {
+            if (e.SourceOnly) { sinkSourceOnly.Add(e.Canonical); continue; }
             if (!sinkByCanonical.ContainsKey(e.Canonical))
                 sinkByCanonical[e.Canonical] = e;
         }
@@ -92,6 +97,7 @@ public static class AttributeMapResolver
         {
             if (!sinkByCanonical.TryGetValue(s.Canonical, out var sinkEntry))
             {
+                if (sinkSourceOnly.Contains(s.Canonical)) continue;
                 dropped.Add(new DroppedAttribute
                 {
                     SourceAttribute = s.SourceAttribute,

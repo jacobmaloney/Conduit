@@ -46,10 +46,17 @@ public static class AttributeTemplateCatalog
         /// IdentityCenter User template.
         /// </summary>
         public bool SinkOnly { get; init; }
+        /// <summary>
+        /// Entry participates ONLY when its template is the source: the system hands the value out and never takes it
+        /// from a sync. The mirror of <see cref="SinkOnly"/>. The directory dialog's attributes on the Active Directory
+        /// user template are read into IdentityCenter; without this a directory-to-directory step that inherits the
+        /// default mapping would copy a home folder or an account expiry from one domain onto another.
+        /// </summary>
+        public bool SourceOnly { get; init; }
     }
 
-    private static Entry E(string source, string canonical, bool required = false, string dataType = "String", string? sinkAttribute = null, bool sinkOnly = false)
-        => new() { SourceAttribute = source, Canonical = canonical, IsRequired = required, DataType = dataType, SinkAttribute = sinkAttribute, SinkOnly = sinkOnly };
+    private static Entry E(string source, string canonical, bool required = false, string dataType = "String", string? sinkAttribute = null, bool sinkOnly = false, bool sourceOnly = false)
+        => new() { SourceAttribute = source, Canonical = canonical, IsRequired = required, DataType = dataType, SinkAttribute = sinkAttribute, SinkOnly = sinkOnly, SourceOnly = sourceOnly };
 
     // (SystemType, ObjectClass) -> ordered attribute entries. Keys are matched
     // case-insensitively by the lookup helpers below.
@@ -138,28 +145,29 @@ public static class AttributeTemplateCatalog
             // AD-USER-PAGES-02 (UC040 slice 2): the rest of what the directory's own user dialog shows, so the property
             // pages in IdentityCenter read real values. The address and the two phone numbers land on IdentityCenter's
             // typed columns; the others keep the directory's own name and are stored as attributes of the object.
+            // SOURCE-ONLY (security review 2026-12-07): read from the directory, never written to one by a sync.
             // co is the country's name (c is its two-letter code).
-            E("streetAddress", "StreetAddress"),
-            E("l", "City"),
-            E("st", "State"),
-            E("postalCode", "PostalCode"),
-            E("co", "Country"),
-            E("postOfficeBox", "postOfficeBox"),
-            E("c", "c"),
-            E("homePhone", "HomePhone"),
-            E("facsimileTelephoneNumber", "Fax"),
-            E("pager", "pager"),
-            E("ipPhone", "ipPhone"),
-            E("info", "info"),
-            E("initials", "initials"),
-            E("wWWHomePage", "wWWHomePage"),
-            E("profilePath", "profilePath"),
-            E("scriptPath", "scriptPath"),
-            E("homeDrive", "homeDrive"),
-            E("homeDirectory", "homeDirectory"),
-            E("accountExpires", "accountExpires"),
-            E("lockoutTime", "lockoutTime"),
-            E("objectSid", "objectSid"),
+            E("streetAddress", "StreetAddress", sourceOnly: true),
+            E("l", "City", sourceOnly: true),
+            E("st", "State", sourceOnly: true),
+            E("postalCode", "PostalCode", sourceOnly: true),
+            E("co", "Country", sourceOnly: true),
+            E("postOfficeBox", "postOfficeBox", sourceOnly: true),
+            E("c", "c", sourceOnly: true),
+            E("homePhone", "HomePhone", sourceOnly: true),
+            E("facsimileTelephoneNumber", "Fax", sourceOnly: true),
+            E("pager", "pager", sourceOnly: true),
+            E("ipPhone", "ipPhone", sourceOnly: true),
+            E("info", "info", sourceOnly: true),
+            E("initials", "initials", sourceOnly: true),
+            E("wWWHomePage", "wWWHomePage", sourceOnly: true),
+            E("profilePath", "profilePath", sourceOnly: true),
+            E("scriptPath", "scriptPath", sourceOnly: true),
+            E("homeDrive", "homeDrive", sourceOnly: true),
+            E("homeDirectory", "homeDirectory", sourceOnly: true),
+            E("accountExpires", "accountExpires", sourceOnly: true),
+            E("lockoutTime", "lockoutTime", sourceOnly: true),
+            E("objectSid", "objectSid", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Group")] = new[]
         {

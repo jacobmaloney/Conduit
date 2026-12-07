@@ -29,7 +29,10 @@ public static class AdUserAttributes
         "employeeID", "employeeType", "employeeNumber",
         "accountExpires", "homeDirectory", "homeDrive",
         // AD-USER-PAGES-02 (UC040 slice 2): the rest of what the directory's own user dialog edits as plain text.
-        "initials", "postOfficeBox", "pager", "ipPhone", "info", "profilePath", "scriptPath",
+        // scriptPath and profilePath are NOT here (security review 2026-12-07): a logon script or a roaming profile
+        // pointed at a share runs as the user at the next logon, so neither is a plain attribute edit. They stay
+        // read-only until they have their own operation with a privileged-target guard, a value check and a step-up.
+        "initials", "postOfficeBox", "pager", "ipPhone", "info",
         "msExchHideFromAddressLists",
         "extensionAttribute1", "extensionAttribute2", "extensionAttribute3", "extensionAttribute4", "extensionAttribute5",
         "extensionAttribute6", "extensionAttribute7", "extensionAttribute8", "extensionAttribute9", "extensionAttribute10",
