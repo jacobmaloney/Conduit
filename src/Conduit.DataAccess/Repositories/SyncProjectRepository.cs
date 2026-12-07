@@ -149,10 +149,20 @@ public class SyncProjectRepository : BaseRepository
                  WHERE w.SyncProjectId = @ProjectId
                    AND (@ObjectClass IS NULL OR LOWER(LTRIM(RTRIM(s.ObjectClass))) = @ObjectClass);
 
+                -- FULL-SYNC-STEP-HASH-01 (lab, 2026-12-06): a step scoped to part of a class keeps its skip-unchanged
+                -- memory under its own key, 'step:' + the step id without dashes (SyncProjectOrchestrator.HashScopeKey).
+                -- A full sync of one class cleared only the rows keyed by the class name, so a scoped step of that
+                -- class reread its 174 users and skipped all 174 as unchanged. Those keys are cleared with the class.
                 DELETE FROM SinkRecordHashes
                  WHERE SyncProjectId = @ProjectId
                    AND SinkTenantId = @SinkTenantId
-                   AND (@ObjectClass IS NULL OR ObjectClass = @ObjectClass OR ObjectClass IS NULL);",
+                   AND (@ObjectClass IS NULL OR ObjectClass = @ObjectClass OR ObjectClass IS NULL
+                        OR ObjectClass IN (
+                            SELECT 'step:' + LOWER(REPLACE(CONVERT(varchar(36), s.Id), '-', ''))
+                              FROM WorkflowSteps s
+                              JOIN Workflows w ON w.Id = s.WorkflowId
+                             WHERE w.SyncProjectId = @ProjectId
+                               AND LOWER(LTRIM(RTRIM(s.ObjectClass))) = @ObjectClass));",
                 new { ProjectId = projectId, SinkTenantId = sinkTenantId, ObjectClass = canonicalClass }, tx);
             tx.Commit();
         }
