@@ -54,11 +54,15 @@ public sealed class AdAgentWriteExecutor
     private const string OpClearPasswordNeverExpires = "ClearPasswordNeverExpires";
     /// <summary>UNLOCK-01: clear a user account's lockout (lockoutTime = 0); the only value this operation writes.</summary>
     private const string OpUnlockAccount = "UnlockAccount";
+    /// <summary>RENAME-01: a new name for a user, group or contact in the container it is already in.</summary>
+    private const string OpRenameObject = "RenameObject";
+    /// <summary>The directory's limit on a common name.</summary>
+    public const int MaxObjectNameLength = 64;
 
     private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
     {
         OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
-        OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount,
+        OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount, OpRenameObject,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
         ExchangeRecipientOperations.MailEnableGroup
@@ -214,6 +218,7 @@ public sealed class AdAgentWriteExecutor
                 OpDeleteObject => await DoDeleteObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpClearPasswordNeverExpires => await DoClearPasswordNeverExpiresAsync(sink, target, p.ObjectGuid!, ct),
                 OpUnlockAccount => await DoUnlockAccountAsync(sink, target, p.ObjectGuid!, ct),
+                OpRenameObject => await DoRenameObjectAsync(sink, target, p, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
             };
@@ -662,6 +667,39 @@ public sealed class AdAgentWriteExecutor
         return ResultToTuple(r, $"Unlocked {SafeDn(target)}.");
     }
 
+    /// <summary>
+    /// RENAME-01: a user, group or contact gets a new name where it is. Not a computer, and not an organizational unit
+    /// or a container: a container's name is part of every path under it, and a rename of one is a move of its subtree.
+    /// The name is refused when it is empty, longer than the directory allows, or holds a control character; the sink
+    /// escapes it. The DN the directory then holds rides back so the catalog follows on confirmation.
+    /// </summary>
+    private async Task<(bool, string)> DoRenameObjectAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, CancellationToken ct)
+    {
+        if (target.IsClass("computer") || !(target.IsClass("user") || target.IsClass("group") || target.IsClass("contact")))
+            return (false, "ApplyObjectWrite: RenameObject target is not a user, a group or a contact.");
+
+        if (ObjectNameRefusal(p.NewName) is string refusal)
+            return (false, $"ApplyObjectWrite: RenameObject: {refusal}");
+
+        var result = await sink.RenameAsync(p.ObjectGuid!, p.NewName!.Trim(), ct);
+        if (result.Outcome != ProvisionOutcome.Success)
+            return (false, $"RenameObject failed: {result.ErrorMessage}");
+
+        LastResultJson = JsonSerializer.Serialize(new { distinguishedName = result.ExternalId });
+        return (true, $"Renamed object; it is now {result.ExternalId}.");
+    }
+
+    /// <summary>Why a name cannot be given to an object, or null when it can. Pure, so the rule is unit-tested.</summary>
+    public static string? ObjectNameRefusal(string? name)
+    {
+        var trimmed = name?.Trim();
+        if (string.IsNullOrEmpty(trimmed)) return "a new name is required.";
+        if (trimmed.Length > MaxObjectNameLength) return $"the name is longer than {MaxObjectNameLength} characters.";
+        if (trimmed.Any(char.IsControl)) return "the name holds a control character.";
+        return null;
+    }
+
     // ── Add / Remove group member (DELTA) ────────────────────────────────────
     private async Task<(bool, string)> DoMembershipAsync(
         ActiveDirectorySink sink, AdResolvedObject groupTarget, ApplyObjectWritePayload p, bool add, CancellationToken ct)
@@ -759,6 +797,7 @@ public sealed class AdAgentWriteExecutor
         [JsonPropertyName("objectClass")] public string? ObjectClass { get; set; }   // advisory — AD-read class wins
         [JsonPropertyName("operation")] public string? Operation { get; set; }
         [JsonPropertyName("targetOu")] public string? TargetOu { get; set; }
+        [JsonPropertyName("newName")] public string? NewName { get; set; }            // RenameObject only
         [JsonPropertyName("requireChangeAtLogon")] public bool? RequireChangeAtLogon { get; set; }
         [JsonPropertyName("recipientPublicKeyJwk")] public RecipientJwk? RecipientPublicKeyJwk { get; set; }
         [JsonPropertyName("recipientKeyFp")] public string? RecipientKeyFp { get; set; }

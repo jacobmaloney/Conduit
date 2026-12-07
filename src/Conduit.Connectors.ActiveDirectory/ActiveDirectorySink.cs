@@ -1166,6 +1166,52 @@ public sealed class ActiveDirectorySink : IConnectorSink
         }
     }
 
+    /// <summary>
+    /// RENAME-01 (IdentityCenter UC040): give the object a new name in the container it is already in. The directory
+    /// renames with the same operation that moves (ModifyDN), keeping the parent and changing the leading RDN; the RDN's
+    /// attribute (CN, OU) is kept and the new value is escaped here, so the caller sends the plain name. Reports the DN
+    /// the directory holds afterwards, read back by GUID.
+    /// </summary>
+    public async Task<ProvisionResult> RenameAsync(string externalId, string newName, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var name = newName?.Trim();
+            if (string.IsNullOrEmpty(name))
+                return ProvisionResult.Failed("RenameAsync requires a non-empty new name.");
+
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId)
+                ?? throw new InvalidOperationException("Tenant not found.");
+            var creds = await ReadCredsAsync()
+                ?? throw new InvalidOperationException("No 'ldap' credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+
+            var sourceDn = ResolveToDn(conn, externalId);
+            if (sourceDn is null) return ProvisionResult.Failed($"AD object '{externalId}' not found.");
+
+            var leaf = SplitLeafRdn(sourceDn);
+            if (leaf is null) return ProvisionResult.Failed($"Cannot parse RDN from '{sourceDn}'.");
+            var (rdn, parent) = leaf.Value;
+            var equals = rdn.IndexOf('=');
+            if (equals <= 0) return ProvisionResult.Failed($"Cannot parse RDN from '{sourceDn}'.");
+            var newRdn = string.Concat(rdn.AsSpan(0, equals + 1), EscapeDnComponent(name));
+
+            // Idempotent: already carries the name -> success no-op, so a redelivered command never errors.
+            if (string.Equals(rdn, newRdn, StringComparison.Ordinal))
+                return ProvisionResult.Success(externalId: sourceDn);
+
+            conn.SendRequest(new ModifyDNRequest(sourceDn, parent, newRdn) { DeleteOldRdn = true });
+
+            var newDn = ResolveToDn(conn, externalId) ?? $"{newRdn},{parent}";
+            return ProvisionResult.Success(externalId: newDn);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "AD RenameAsync failed (tenant={TenantId}, target={Target})", _tenantId, externalId);
+            return ProvisionResult.Failed(ex.Message);
+        }
+    }
+
     public async Task<ProvisionResult> MoveAsync(string externalId, string newContainer, CancellationToken cancellationToken)
     {
         try
