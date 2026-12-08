@@ -1,6 +1,6 @@
 using System.Text;
 
-namespace Conduit.Web.Services;
+namespace Conduit.Readers.ActiveDirectory;
 
 /// <summary>
 /// The AGENT-SIDE creation containment control (design §8). Given a target OU and the customer's
@@ -204,4 +204,13 @@ public static class BaseDnContainment
             backslashes++;
         return (backslashes % 2) == 1;
     }
+}
+
+/// <summary>
+/// What the write paths enforce for one connection: the permitted bases and the blocked containers. A value type on
+/// purpose: its default (no lists) permits nothing.
+/// </summary>
+public readonly record struct CreationScope(IReadOnlyList<string>? Permitted, IReadOnlyList<string>? Blocked)
+{
+    public static CreationScope DenyAll => new(System.Array.Empty<string>(), System.Array.Empty<string>());
 }

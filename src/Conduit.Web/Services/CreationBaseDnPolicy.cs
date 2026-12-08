@@ -1,3 +1,4 @@
+using Conduit.Readers.ActiveDirectory;
 using Conduit.DataAccess.Repositories;
 using Microsoft.Extensions.Configuration;
 
@@ -18,15 +19,6 @@ namespace Conduit.Web.Services;
 /// <summary>Where a connection's ENFORCED permitted list came from.</summary>
 public enum BaseDnSource { None, Database, Config }
 
-/// <summary>
-/// What the write paths enforce for one connection: the permitted bases and the blocked containers. A value type on
-/// purpose: its default (no lists) permits nothing.
-/// </summary>
-public readonly record struct CreationScope(IReadOnlyList<string>? Permitted, IReadOnlyList<string>? Blocked)
-{
-    public static CreationScope DenyAll => new(System.Array.Empty<string>(), System.Array.Empty<string>());
-}
-
 public interface ICreationBaseDnPolicy
 {
     /// <summary>
@@ -34,6 +26,13 @@ public interface ICreationBaseDnPolicy
     /// failure to read either denies everything.
     /// </summary>
     Task<CreationScope> GetScopeAsync(string sourceConnectionName);
+
+    /// <summary>
+    /// The enforced scope for telling someone else about it: null when the lists could not be read, so a failed
+    /// read is never passed on as "nothing is permitted". The write paths use <see cref="GetScopeAsync"/>, which
+    /// denies everything in that case.
+    /// </summary>
+    async Task<CreationScope?> GetScopeIfReadAsync(string sourceConnectionName) => await GetScopeAsync(sourceConnectionName);
 
     /// <summary>
     /// The enforced list PLUS its provenance — for the settings UI, so displayed state matches enforced
@@ -69,21 +68,27 @@ public sealed class CreationBaseDnPolicy : ICreationBaseDnPolicy
 
     public async Task<CreationScope> GetScopeAsync(string sourceConnectionName)
     {
-        var (enforced, blocked, _) = await ResolveAsync(sourceConnectionName);
+        var (enforced, blocked, _, _) = await ResolveAsync(sourceConnectionName);
         return new CreationScope(enforced, blocked);
     }
 
     public async Task<(IReadOnlyList<string> Enforced, BaseDnSource Source)> GetEffectiveAsync(string sourceConnectionName)
     {
-        var (enforced, _, source) = await ResolveAsync(sourceConnectionName);
+        var (enforced, _, source, _) = await ResolveAsync(sourceConnectionName);
         return (enforced, source);
     }
 
-    private async Task<(IReadOnlyList<string> Enforced, IReadOnlyList<string> Blocked, BaseDnSource Source)> ResolveAsync(string sourceConnectionName)
+    public async Task<CreationScope?> GetScopeIfReadAsync(string sourceConnectionName)
+    {
+        var (enforced, blocked, _, readFailed) = await ResolveAsync(sourceConnectionName);
+        return readFailed ? null : new CreationScope(enforced, blocked);
+    }
+
+    private async Task<(IReadOnlyList<string> Enforced, IReadOnlyList<string> Blocked, BaseDnSource Source, bool ReadFailed)> ResolveAsync(string sourceConnectionName)
     {
         IReadOnlyList<string> none = System.Array.Empty<string>();
         if (string.IsNullOrWhiteSpace(sourceConnectionName))
-            return (none, none, BaseDnSource.None);
+            return (none, none, BaseDnSource.None, false);
 
         // DB is authoritative — and FAIL-CLOSED on any read error (deny-all, never fall open).
         // Blocks are read in the same guarded step: a block that could not be read must never be skipped.
@@ -99,18 +104,18 @@ public sealed class CreationBaseDnPolicy : ICreationBaseDnPolicy
             _logger.LogWarning(ex,
                 "CreationBaseDnPolicy: failed to read the creation base-DN allow-list for '{Name}' — denying by default (fail-closed).",
                 sourceConnectionName);
-            return (none, none, BaseDnSource.None);
+            return (none, none, BaseDnSource.None, true);
         }
 
         if (dbDns is { Count: > 0 })
-            return (dbDns, blocked, BaseDnSource.Database);
+            return (dbDns, blocked, BaseDnSource.Database, false);
 
         // No DB entries for this connection — fall back to config so an existing config-only deployment
         // does not regress.
         var config = GetConfigBaseDns(sourceConnectionName);
         return config.Count > 0
-            ? (config, blocked, BaseDnSource.Config)
-            : (none, none, BaseDnSource.None);
+            ? (config, blocked, BaseDnSource.Config, false)
+            : (none, none, BaseDnSource.None, false);
     }
 
     public IReadOnlyList<string> GetConfigBaseDns(string sourceConnectionName)

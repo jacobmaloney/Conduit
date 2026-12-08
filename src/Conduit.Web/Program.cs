@@ -594,6 +594,15 @@ builder.Services.AddSingleton<Conduit.Scheduling.IScheduledJob>(sp =>
     return new ScheduledJobScopedWrapper(scopeFactory,
         s => s.GetRequiredService<Conduit.Web.Services.DirectorySchemaReportJob>());
 });
+// The write scope report: where this job server will write, told to IdentityCenter so its pages do not offer what is refused here.
+builder.Services.AddSingleton<Conduit.Web.Services.DirectoryWriteScopeReportState>();
+builder.Services.AddScoped<Conduit.Web.Services.DirectoryWriteScopeReportJob>();
+builder.Services.AddSingleton<Conduit.Scheduling.IScheduledJob>(sp =>
+{
+    var scopeFactory = sp.GetRequiredService<IServiceScopeFactory>();
+    return new ScheduledJobScopedWrapper(scopeFactory,
+        s => s.GetRequiredService<Conduit.Web.Services.DirectoryWriteScopeReportJob>());
+});
 // ApplySqlWrite executor — validates + allow-lists an IC-routed SQL security DDL
 // change (CREATE/DROP user/login, role membership) and runs it through parameterized
 // QUOTENAME dynamic SQL with the per-connection scan credential. Scoped: it resolves

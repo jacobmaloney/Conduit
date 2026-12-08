@@ -1,3 +1,4 @@
+using Conduit.Readers.ActiveDirectory;
 using Conduit.Web.Services;
 using Xunit;
 

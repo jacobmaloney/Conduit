@@ -1,3 +1,4 @@
+using Conduit.Readers.ActiveDirectory;
 using System;
 using System.Collections.Generic;
 using System.IO;
