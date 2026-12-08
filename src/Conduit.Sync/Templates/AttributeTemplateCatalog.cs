@@ -234,6 +234,19 @@ public static class AttributeTemplateCatalog
             E("manager", "ManagerSourceId"),
             E("targetAddress", "TargetAddress"),
             E("proxyAddresses", "ProxyAddresses"),
+            // UC040-F67: what the directory's own contact dialog shows beyond the rows above, under the same names the
+            // user template gives them, so a contact's property pages read real values. The address and the two
+            // phone numbers are SOURCE-ONLY for the reason they are on a user: read from the directory, never
+            // written to one by a sync.
+            E("description", "Description"),
+            E("mobile", "MobilePhone"),
+            E("streetAddress", "StreetAddress", sourceOnly: true),
+            E("l", "City", sourceOnly: true),
+            E("st", "State", sourceOnly: true),
+            E("postalCode", "PostalCode", sourceOnly: true),
+            E("co", "Country", sourceOnly: true),
+            E("homePhone", "HomePhone", sourceOnly: true),
+            E("facsimileTelephoneNumber", "Fax", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "OrganizationalUnit")] = new[]
         {
