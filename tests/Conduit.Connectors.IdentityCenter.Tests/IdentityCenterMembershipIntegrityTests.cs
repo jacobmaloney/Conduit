@@ -103,7 +103,7 @@ public class IdentityCenterMembershipIntegrityTests
         Assert.Equal(new GroupMembershipOutcome(400, 601), outcome);
         using var doc = JsonDocument.Parse(handler.Bodies[2]);
         var counts = doc.RootElement.GetProperty("memberCounts").EnumerateArray()
-            .Select(e => (e.GetProperty("groupSourceUniqueId").GetString(), e.GetProperty("membersAtSource").GetInt32(), e.GetProperty("membersNotHeld").GetInt32())).ToList();
+            .Select(e => (e.GetProperty("groupSourceUniqueId").GetString()!, e.GetProperty("membersAtSource").GetInt32(), e.GetProperty("membersNotHeld").GetInt32())).ToList();
         Assert.Equal(new[] { ("group-1", 1001, 601), ("group-empty", 0, 0) }, counts);
 
         // No per-entry results in an answer: the reconcile still runs, with no counts.
