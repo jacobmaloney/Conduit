@@ -93,6 +93,40 @@ public sealed class AdAgentWriteExecutor
         return allowed;
     }
 
+    /// <summary>
+    /// CLASS-ATTRIBUTE-WRITES-01 (UC040-F53): the plain-text attributes SetAttributes may write on an object that is
+    /// not a user, per class. Deliberately short: what the directory's own dialog edits as text on that class and
+    /// nothing that names, enables, delegates or routes (no sAMAccountName, no servicePrincipalName, no
+    /// userAccountControl, no managedBy: those are their own operations or none; a group's mail belongs to the
+    /// mail-enable operation and its privileged guard). A class not listed here is refused.
+    /// </summary>
+    private static readonly (string Class, string[] Attributes)[] ClassAttributes =
+    {
+        ("group", new[] { "description", "displayName", "info" }),
+        ("contact", new[] { "description", "displayName", "givenName", "sn", "initials", "mail", "telephoneNumber", "mobile", "homePhone", "facsimileTelephoneNumber", "pager", "ipPhone",
+                            "title", "department", "company", "physicalDeliveryOfficeName", "streetAddress", "postOfficeBox", "l", "st", "postalCode", "co", "wWWHomePage", "info" }),
+        ("organizationalUnit", new[] { "description", "street", "l", "st", "postalCode", "co" }),
+        ("container", new[] { "description" }),
+    };
+    private static readonly string[] ComputerAttributes = { "description", "displayName", "location" };
+
+    /// <summary>
+    /// The allow-list SetAttributes applies to a target, by the class the directory reports, or null with the refusal.
+    /// A computer is a user by inheritance, so it is tested FIRST and gets its own short list, never the user's.
+    /// </summary>
+    public static IReadOnlyDictionary<string, string>? WritableAttributesFor(Func<string, bool> isClass, out string refusal)
+    {
+        refusal = string.Empty;
+        if (isClass("computer")) return ByName(ComputerAttributes);
+        if (isClass("user")) return AllowedAttributes;
+        foreach (var (name, attributes) in ClassAttributes)
+            if (isClass(name)) return ByName(attributes);
+        refusal = "ApplyObjectWrite: SetAttributes target is not a class whose attributes can be written (user, group, contact, computer, organizational unit, container).";
+        return null;
+
+        static Dictionary<string, string> ByName(string[] names) => names.ToDictionary(n => n, n => n, StringComparer.OrdinalIgnoreCase);
+    }
+
     /// <summary>Well-known privileged-group RIDs (objectSid suffix).</summary>
     private static readonly HashSet<uint> PrivilegedRids = new() { 512, 519, 518, 544, 548 };
 
@@ -205,7 +239,7 @@ public sealed class AdAgentWriteExecutor
 
             return operation switch
             {
-                OpSetAttributes => await DoSetAttributesAsync(sink, target, p, ct),
+                OpSetAttributes => await DoSetAttributesAsync(sink, target, p, sourceConnectionName, ct),
                 OpSetManager => await DoSetManagerAsync(sink, target, p, ct),
                 OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, ct),
                 OpEnable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: true, ct),
@@ -471,12 +505,30 @@ public sealed class AdAgentWriteExecutor
     }
 
     private async Task<(bool, string)> DoSetAttributesAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string sourceConnectionName, CancellationToken ct)
     {
-        // (5) class check — SetAttributes targets a user (per the payload contract,
-        // attributes are user-shaped). Validate against the AD-read class.
-        if (!target.IsClass("user"))
-            return (false, "ApplyObjectWrite: SetAttributes target is not a user object.");
+        // (5) class check against the AD-read class: each class has its own allow-list (CLASS-ATTRIBUTE-WRITES-01).
+        var allowedForClass = WritableAttributesFor(target.IsClass, out var classRefusal);
+        if (allowedForClass is null)
+            return (false, classRefusal);
+        // (7) a privileged group's attributes are not edited from a console, as its members are not.
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var whyGroup))
+            return (false, $"ApplyObjectWrite: SetAttributes refused: {SafeDn(target)} is a privileged group ({whyGroup}).");
+        // Security review 2026-12-08: the user-only check used to keep this operation away from every other object in
+        // the directory. An object that is not a plain user is written only inside the permitted base DNs (the
+        // domain controllers' container, the system containers and group policy objects lie outside them) and never
+        // when the directory protects it (adminCount=1), the rule rename already keeps.
+        var plainUser = target.IsClass("user") && !target.IsClass("computer");
+        if (!plainUser)
+        {
+            var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+            if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+                return (false,
+                    $"ApplyObjectWrite: SetAttributes: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+            var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+            if (guarded)
+                return (false, $"ApplyObjectWrite: SetAttributes refused: {reason}");
+        }
 
         if (p.Attributes is null || p.Attributes.Count == 0)
             return (false, "ApplyObjectWrite: SetAttributes has no attributes.");
@@ -486,12 +538,15 @@ public sealed class AdAgentWriteExecutor
         var resolved = new List<(string Name, string? Value)>(p.Attributes.Count);
         foreach (var kvp in p.Attributes)
         {
-            if (!AllowedAttributes.TryGetValue(kvp.Key, out var canonical))
+            if (!allowedForClass.TryGetValue(kvp.Key, out var canonical))
                 return (false, $"ApplyObjectWrite: attribute '{kvp.Key}' is not in the writable allow-list.");
             // ALLOW-LIST-02: the value takes the shape AD stores (accountExpires -> FILETIME); a value that
             // cannot be shaped refuses the WHOLE command before any write, like an unlisted name.
             if (!AdAttributeValueShaper.TryShape(canonical, JsonValueToString(kvp.Value), out var shaped, out var shapeError))
                 return (false, $"ApplyObjectWrite: attribute '{canonical}': {shapeError}");
+            // A display name that reads as another one deceives like a rename does: the same character rule.
+            if (!plainUser && canonical == "displayName" && !string.IsNullOrEmpty(shaped) && DisplayNameRefusal(shaped) is string nameRefusal)
+                return (false, $"ApplyObjectWrite: attribute 'displayName': {nameRefusal}");
             resolved.Add((canonical, shaped));
         }
 
@@ -728,6 +783,15 @@ public sealed class AdAgentWriteExecutor
         // reads as another one.
         if (trimmed.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
             return "the name holds an invisible formatting character.";
+        return null;
+    }
+
+    /// <summary>Why a display name cannot be written, or null when it can: the characters a new object name refuses.</summary>
+    public static string? DisplayNameRefusal(string value)
+    {
+        if (value.Any(char.IsControl)) return "the value holds a control character.";
+        if (value.Any(c => char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format))
+            return "the value holds an invisible formatting character.";
         return null;
     }
 

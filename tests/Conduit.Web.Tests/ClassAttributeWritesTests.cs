@@ -1,0 +1,91 @@
+using System;
+using System.IO;
+using System.Linq;
+using System.Runtime.CompilerServices;
+using Conduit.Web.Services;
+using Xunit;
+
+namespace Conduit.Web.Tests;
+
+/// <summary>
+/// CLASS-ATTRIBUTE-WRITES-01 (UC040-F53): SetAttributes refused every object that was not a user, so a group's
+/// description typed on its page was queued, refused and reverted. Each class now has its own short allow-list.
+/// </summary>
+public class ClassAttributeWritesTests
+{
+    private static Func<string, bool> Classes(params string[] held) => c => held.Contains(c, StringComparer.OrdinalIgnoreCase);
+
+    [Theory]
+    [InlineData("group", "description", true)]
+    [InlineData("group", "info", true)]
+    [InlineData("group", "mail", false)]
+    [InlineData("group", "sAMAccountName", false)]
+    [InlineData("group", "managedBy", false)]
+    [InlineData("group", "member", false)]
+    [InlineData("contact", "telephoneNumber", true)]
+    [InlineData("contact", "targetAddress", false)]
+    [InlineData("organizationalUnit", "description", true)]
+    [InlineData("organizationalUnit", "gPLink", false)]
+    [InlineData("container", "description", true)]
+    [InlineData("container", "displayName", false)]
+    public void A_class_accepts_only_its_own_attributes(string objectClass, string attribute, bool accepted)
+    {
+        var allowed = AdAgentWriteExecutor.WritableAttributesFor(Classes(objectClass), out _);
+        Assert.NotNull(allowed);
+        Assert.Equal(accepted, allowed!.ContainsKey(attribute));
+    }
+
+    [Fact]
+    public void A_computer_never_gets_the_users_list()
+    {
+        // The directory reports a computer as a user too; it is tested first.
+        var allowed = AdAgentWriteExecutor.WritableAttributesFor(Classes("user", "computer"), out _);
+        Assert.NotNull(allowed);
+        Assert.Equal(new[] { "description", "displayName", "location" }, allowed!.Keys.OrderBy(k => k, StringComparer.Ordinal).ToArray());
+        Assert.False(allowed.ContainsKey("accountExpires"));
+    }
+
+    [Fact]
+    public void A_user_keeps_its_list_and_an_unlisted_class_is_refused()
+    {
+        var user = AdAgentWriteExecutor.WritableAttributesFor(Classes("user"), out _);
+        Assert.True(user!.ContainsKey("accountExpires"));
+        Assert.True(user.ContainsKey("manager"));
+
+        Assert.Null(AdAgentWriteExecutor.WritableAttributesFor(Classes("domainDNS"), out var refusal));
+        Assert.Contains("not a class whose attributes can be written", refusal);
+    }
+
+    [Fact]
+    public void A_privileged_groups_attributes_are_refused_before_any_read_or_write()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var method = source[source.IndexOf("private async Task<(bool, string)> DoSetAttributesAsync(", StringComparison.Ordinal)..];
+        var guard = method.IndexOf("if (target.IsClass(\"group\") && IsPrivilegedGroup(target, out var whyGroup))", StringComparison.Ordinal);
+        var read = method.IndexOf("await sink.ReadAttributesByGuidAsync(", StringComparison.Ordinal);
+        Assert.True(guard > 0 && guard < read);
+        Assert.Contains("allowedForClass.TryGetValue(kvp.Key, out var canonical)", method[..read]);
+    }
+
+    [Fact]
+    public void An_object_that_is_not_a_plain_user_is_written_only_inside_the_permitted_base_and_never_when_protected()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var method = source[source.IndexOf("private async Task<(bool, string)> DoSetAttributesAsync(", StringComparison.Ordinal)..];
+        var read = method.IndexOf("await sink.ReadAttributesByGuidAsync(", StringComparison.Ordinal);
+        var guards = method[..read];
+        Assert.Contains("var plainUser = target.IsClass(\"user\") && !target.IsClass(\"computer\");", guards);
+        Assert.Contains("if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))", guards);
+        Assert.Contains("await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);", guards);
+    }
+
+    [Theory]
+    [InlineData("Finance Team", true)]
+    [InlineData("Finance\u202ETeam", false)]
+    [InlineData("Finance\u200BTeam", false)]
+    [InlineData("Finance\nTeam", false)]
+    public void A_display_name_with_invisible_characters_is_refused(string value, bool accepted) =>
+        Assert.Equal(accepted, AdAgentWriteExecutor.DisplayNameRefusal(value) is null);
+
+    private static string Root([CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
+}
