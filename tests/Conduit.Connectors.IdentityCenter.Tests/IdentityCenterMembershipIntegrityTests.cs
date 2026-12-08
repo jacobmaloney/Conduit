@@ -82,6 +82,37 @@ public class IdentityCenterMembershipIntegrityTests
         Assert.Equal(2, refusedReconcile.Calls);
     }
 
+    /// <summary>
+    /// GROUP-MEMBER-COVERAGE-01: IdentityCenter answers each bulk call with one result per entry; the sink adds up, per
+    /// group and across the group's chunks, the members IdentityCenter does not hold and reports them with the size of
+    /// the member list it read, so a member list there can say it is partial. An answer without per-entry results (an
+    /// older IdentityCenter) reports no counts at all, never a partial tally.
+    /// </summary>
+    [Fact]
+    public async Task A_complete_push_reports_each_groups_member_count_and_how_many_the_catalog_does_not_hold()
+    {
+        static HttpResponseMessage Chunk(int members, int unresolved) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"{{\"edgesPersisted\":{members - unresolved},\"membersResolved\":{members - unresolved},\"membersUnresolved\":{unresolved},\"groupsResolved\":1,\"groupsUnresolved\":0," +
+                $"\"entries\":[{{\"groupSourceUniqueId\":\"group-1\",\"groupResolved\":true,\"membersResolved\":{members - unresolved},\"membersUnresolved\":{unresolved}}}]}}")
+        };
+        var handler = new CapturingHandler(call => call == 1 ? Chunk(1000, 600) : call == 2 ? Chunk(1, 1)
+            : new(HttpStatusCode.OK) { Content = new StringContent("{\"groupsResolved\":2,\"groupsUnresolved\":0,\"membershipsRemoved\":0,\"memberCountsStored\":2}") });
+        var edges = new List<GroupMembership>(Edges(1001)) { new("group-empty", Array.Empty<string>()) };
+        var outcome = await Sink(handler).EmitGroupMembershipsAsync("fixture", edges, membersOutsideReadScopeExpected: true, default);
+        Assert.Equal(new GroupMembershipOutcome(400, 601), outcome);
+        using var doc = JsonDocument.Parse(handler.Bodies[2]);
+        var counts = doc.RootElement.GetProperty("memberCounts").EnumerateArray()
+            .Select(e => (e.GetProperty("groupSourceUniqueId").GetString(), e.GetProperty("membersAtSource").GetInt32(), e.GetProperty("membersNotHeld").GetInt32())).ToList();
+        Assert.Equal(new[] { ("group-1", 1001, 601), ("group-empty", 0, 0) }, counts);
+
+        // No per-entry results in an answer: the reconcile still runs, with no counts.
+        var older = new CapturingHandler(call => call == 1 ? Ok(1) : new(HttpStatusCode.OK) { Content = new StringContent("{\"groupsResolved\":1,\"groupsUnresolved\":0,\"membershipsRemoved\":0}") });
+        Assert.Equal(1, await Sink(older).EmitGroupMembershipsAsync("fixture", Edges(1), default));
+        using var olderDoc = JsonDocument.Parse(older.Bodies[1]);
+        Assert.Equal(JsonValueKind.Null, olderDoc.RootElement.GetProperty("memberCounts").ValueKind);
+    }
+
     [Fact]
     public async Task Complete_chunks_return_the_persisted_count_and_people_target_remains_unsupported_noop()
     {

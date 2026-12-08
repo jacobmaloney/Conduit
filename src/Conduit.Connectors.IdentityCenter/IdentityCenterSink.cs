@@ -330,6 +330,10 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         int pushedGroups = 0, edgesPersistedTotal = 0, membersUnresolvedTotal = 0, groupsUnresolvedTotal = 0, failedChunks = 0;
         var pending = new List<object>();
         var pendingMemberCount = 0;
+        // GROUP-MEMBER-COVERAGE-01: per group, how many of its members IdentityCenter said it does not hold, added up
+        // across the group's chunks. Null once an answer came without per-entry results (an older IdentityCenter):
+        // then no counts are reported, rather than partial ones.
+        Dictionary<string, int>? notHeldByGroup = new(StringComparer.Ordinal);
 
         async Task FlushAsync()
         {
@@ -379,6 +383,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                     edgesPersistedTotal += edgesPersisted;
                     membersUnresolvedTotal += membersUnresolved;
                     groupsUnresolvedTotal += groupsUnresolved;
+                    notHeldByGroup = AddEntryResults(notHeldByGroup, root, pending.Count);
                     _logger.LogInformation(
                         "IC group-membership chunk pushed (tenant={TenantId}, entries={Entries}, members={Members}, edgesPersisted={EdgesPersisted}, membersResolved={MembersResolved}, membersUnresolved={MembersUnresolved}, groupsResolved={GroupsResolved}, groupsUnresolved={GroupsUnresolved}).",
                         _tenantId, pending.Count, pendingMemberCount, edgesPersisted, membersResolved, membersUnresolved, groupsResolved, groupsUnresolved);
@@ -430,7 +435,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         // leaves the groups unreconciled for this run (their rows were not all refreshed), and a reconcile that fails is
         // logged, never counted as an incomplete push: the next run reconciles again.
         if (failedChunks == 0)
-            await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), cancellationToken);
+            await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), notHeldByGroup, cancellationToken);
 
         _logger.LogInformation(
             "IC group-membership emission complete (tenant={TenantId}, groups={Groups}, edgesPersisted={EdgesPersisted}, membersUnresolved={MembersUnresolved}, groupsUnresolved={GroupsUnresolved}).",
@@ -1928,8 +1933,55 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
 
     /// <summary>Retry-aware POST-JSON. Drop-in for <c>client.PostAsJsonAsync(url, body, ct)</c>.</summary>
     /// <summary>MEMBERSHIP-RECONCILE-01: names the groups whose complete member lists were pushed, 1000 per call.</summary>
+    /// <summary>
+    /// GROUP-MEMBER-COVERAGE-01: adds one bulk answer's per-entry results to the running totals. Returns null (and
+    /// stays null) when the answer does not carry one result per submitted entry, so a partial tally is never reported.
+    /// </summary>
+    internal static Dictionary<string, int>? AddEntryResults(Dictionary<string, int>? notHeldByGroup, JsonElement answer, int submittedEntries)
+    {
+        if (notHeldByGroup is null) return null;
+        if (answer.ValueKind != JsonValueKind.Object || !answer.TryGetProperty("entries", out var entries)
+            || entries.ValueKind != JsonValueKind.Array || entries.GetArrayLength() != submittedEntries)
+            return null;
+        foreach (var entry in entries.EnumerateArray())
+        {
+            if (entry.ValueKind != JsonValueKind.Object
+                || !entry.TryGetProperty("groupSourceUniqueId", out var id) || id.ValueKind != JsonValueKind.String
+                || !entry.TryGetProperty("membersUnresolved", out var unresolved) || !unresolved.TryGetInt32(out var count) || count < 0)
+                return null;
+            var groupId = id.GetString() ?? string.Empty;
+            notHeldByGroup[groupId] = (notHeldByGroup.TryGetValue(groupId, out var sofar) ? sofar : 0) + count;
+        }
+        return notHeldByGroup;
+    }
+
+    /// <summary>
+    /// GROUP-MEMBER-COVERAGE-01: the member counts to report with a reconcile, for the groups in this chunk: the size of
+    /// the member list the run read, and the part IdentityCenter does not hold. Null when the tally is not complete.
+    /// </summary>
+    internal static List<object>? MemberCountsFor(IReadOnlyList<GroupMembership> memberships, IEnumerable<string> groupIds, Dictionary<string, int>? notHeldByGroup)
+    {
+        if (notHeldByGroup is null) return null;
+        var sizes = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var m in memberships)
+        {
+            if (string.IsNullOrWhiteSpace(m.GroupSourceId)) continue;
+            sizes[m.GroupSourceId] = (sizes.TryGetValue(m.GroupSourceId, out var sofar) ? sofar : 0) + m.MemberSourceIds.Count;
+        }
+        var counts = new List<object>();
+        foreach (var groupId in groupIds)
+        {
+            var size = sizes.TryGetValue(groupId, out var s) ? s : 0;
+            var notHeld = notHeldByGroup.TryGetValue(groupId, out var n) ? n : 0;
+            if (notHeld > size) return null;   // the answers do not add up: report nothing
+            counts.Add(new { GroupSourceUniqueId = groupId, MembersAtSource = size, MembersNotHeld = notHeld });
+        }
+        return counts;
+    }
+
     private async Task ReconcileGroupMembershipsAsync(
-        HttpClient client, string baseUrl, string source, IReadOnlyList<GroupMembership> memberships, DateTime seenSinceUtc, CancellationToken ct)
+        HttpClient client, string baseUrl, string source, IReadOnlyList<GroupMembership> memberships, DateTime seenSinceUtc,
+        Dictionary<string, int>? notHeldByGroup, CancellationToken ct)
     {
         var groupIds = memberships.Select(m => m.GroupSourceId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
         foreach (var chunk in groupIds.Chunk(1000))
@@ -1941,6 +1993,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                 SourceJobServerName = ConduitInstanceIdentity.Name,
                 GroupSourceUniqueIds = chunk,
                 SeenSinceUtc = seenSinceUtc,
+                MemberCounts = MemberCountsFor(memberships, chunk, notHeldByGroup),
             };
             try
             {
