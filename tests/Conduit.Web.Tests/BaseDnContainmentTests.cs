@@ -110,4 +110,63 @@ public class BaseDnContainmentTests
     [InlineData("OU=,DC=corp")]        // empty value
     [InlineData("OU=Staff,,DC=corp")]  // doubled comma
     public void Malformed_dns_are_rejected(string? dn) => Assert.False(BaseDnContainment.IsWellFormedDn(dn));
+
+    // The refusal names which of three things is wrong, because each is fixed in a different place.
+    private const string Org = "OU=Organization,DC=corp,DC=local";
+    private const string BlockedOu = "OU=Contacts,OU=Organization,DC=corp,DC=local";
+    private static CreationScope Scope(string[] permitted, params string[] blocked) => new(permitted, blocked);
+
+    [Fact]
+    public void A_contained_target_has_no_refusal()
+        => Assert.Null(BaseDnContainment.WhyNotContained("OU=Staff," + Org, Scope(One(Org), BlockedOu), "Lab"));
+
+    [Fact]
+    public void A_target_in_a_blocked_container_is_told_which_container()
+    {
+        var why = BaseDnContainment.WhyNotContained("CN=Pat," + BlockedOu, Scope(One(Org), BlockedOu), "Lab");
+        Assert.Contains("changes are blocked for connection 'Lab'", why);
+        Assert.Contains(BlockedOu, why);
+    }
+
+    [Fact]
+    public void A_target_outside_every_permitted_container_is_told_so()
+    {
+        var why = BaseDnContainment.WhyNotContained("OU=Elsewhere,DC=corp,DC=local", Scope(One(Org), BlockedOu), "Lab");
+        Assert.Contains("outside the containers where changes are permitted", why);
+        Assert.DoesNotContain("blocked", why);
+    }
+
+    [Fact]
+    public void A_connection_with_no_permitted_container_says_that_and_not_outside()
+    {
+        var why = BaseDnContainment.WhyNotContained("OU=Staff," + Org, Scope(System.Array.Empty<string>()), "Lab");
+        Assert.Contains("no container is permitted", why);
+        Assert.Contains("no container is permitted", BaseDnContainment.WhyNotContained("OU=Staff," + Org, default, "Lab"));
+    }
+
+    [Fact]
+    public void An_unreadable_block_refuses_and_says_why()
+        => Assert.Contains("could not be read",
+            BaseDnContainment.WhyNotContained("OU=Staff," + Org, Scope(One(Org), "not a dn"), "Lab"));
+
+    [Theory]
+    [InlineData("OU=Staff,OU=Organization,DC=corp,DC=local")]
+    [InlineData("CN=Pat,OU=Contacts,OU=Organization,DC=corp,DC=local")]
+    [InlineData("OU=Elsewhere,DC=corp,DC=local")]
+    [InlineData("not a dn")]
+    public void A_refusal_exists_exactly_when_the_rule_says_no(string target)
+    {
+        var scope = Scope(One(Org), BlockedOu);
+        Assert.Equal(!BaseDnContainment.IsContained(target, scope), BaseDnContainment.WhyNotContained(target, scope, "Lab") is not null);
+    }
+
+    [Fact]
+    public void The_four_object_changes_word_their_containment_refusal_the_same_way()
+    {
+        var dir = System.AppContext.BaseDirectory;
+        while (dir is not null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir, "src", "Conduit.Web"))) dir = System.IO.Path.GetDirectoryName(dir);
+        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs"));
+        Assert.Equal(4, System.Text.RegularExpressions.Regex.Matches(source, "BaseDnContainment[.]WhyNotContained[(]target[.]DistinguishedName, permitted, sourceConnectionName[)]").Count);
+        Assert.DoesNotContain("the target is not within any permitted base DN", source);
+    }
 }

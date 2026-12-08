@@ -76,6 +76,26 @@ public static class BaseDnContainment
     public static bool IsStrictlyBelow(string? dn, CreationScope scope)
         => BlocksAreReadable(scope) && IsStrictlyBelow(dn, scope.Permitted) && !IsContained(dn, scope.Blocked);
 
+    /// <summary>
+    /// Why <see cref="IsContained(string?, CreationScope)"/> said no, in words for the person who asked for the change;
+    /// null when the target is contained. It tells apart the three things an administrator fixes in different places:
+    /// no permitted container at all, a blocked container, and an object outside every permitted container.
+    /// The decision stays with <see cref="IsContained(string?, CreationScope)"/>; this only words it.
+    /// </summary>
+    public static string? WhyNotContained(string? targetDn, CreationScope scope, string connectionName)
+    {
+        if (IsContained(targetDn, scope))
+            return null;
+        if (!BlocksAreReadable(scope))
+            return $"a blocked container listed for connection '{connectionName}' could not be read, so every change is refused until it is corrected.";
+        if (scope.Permitted is null || !scope.Permitted.Any(IsWellFormedDn))
+            return $"no container is permitted for changes on connection '{connectionName}'.";
+        var block = scope.Blocked?.FirstOrDefault(b => IsContained(targetDn, new[] { b }));
+        if (block is not null && IsContained(targetDn, scope.Permitted))
+            return $"the object is in a container where changes are blocked for connection '{connectionName}' ({block}).";
+        return $"the object is outside the containers where changes are permitted for connection '{connectionName}'.";
+    }
+
     private static bool BlocksAreReadable(CreationScope scope)
         => scope.Blocked is null || scope.Blocked.All(IsWellFormedDn);
 

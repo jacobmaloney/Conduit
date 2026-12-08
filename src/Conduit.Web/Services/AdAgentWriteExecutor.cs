@@ -362,7 +362,7 @@ public sealed class AdAgentWriteExecutor
         var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
         if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
             return (false,
-                $"ResetPassword: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+                string.Concat("ResetPassword refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
 
         var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
         if (guarded)
@@ -524,7 +524,7 @@ public sealed class AdAgentWriteExecutor
             var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
             if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
                 return (false,
-                    $"ApplyObjectWrite: SetAttributes: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+                    string.Concat("ApplyObjectWrite: SetAttributes refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
             var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
             if (guarded)
                 return (false, $"ApplyObjectWrite: SetAttributes refused: {reason}");
@@ -724,7 +724,7 @@ public sealed class AdAgentWriteExecutor
         var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
         if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
             return (false,
-                $"UnlockAccount: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+                string.Concat("UnlockAccount refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
         var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(objectGuid, ct);
         if (guarded)
             return (false, $"UnlockAccount REFUSED: {reason}");
@@ -751,7 +751,7 @@ public sealed class AdAgentWriteExecutor
         var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
         if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
             return (false,
-                $"RenameObject: the target is not within any permitted base DN for connection '{sourceConnectionName}' — refusing (deny-all containment).");
+                string.Concat("RenameObject refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
         if (target.IsClass("group") && IsPrivilegedGroup(target, out var whyGroup))
             return (false, $"RenameObject REFUSED: privileged group ({whyGroup}).");
         if (target.IsClass("user"))
