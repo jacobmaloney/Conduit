@@ -305,8 +305,8 @@ public sealed class AdAgentCreateExecutor
             }
 
             var message = (objectGuid is null ? "Created (degraded — objectGUID read-back failed) " : "Created ") + dn + ".";
-            var (classManager, classManagedBy) = await ReadAnswersToAsync(sink, objectGuid, ct);
-            return (true, message, BuildSuccessResultJson(objectGuid, dn, sam ?? "", upn: null, managerDn: classManager, managedByDn: classManagedBy));
+            var classAnswersTo = await ReadAnswersToAsync(sink, objectGuid, ct);
+            return (true, message, BuildSuccessResultJson(objectGuid, dn, sam ?? "", upn: null, answersTo: classAnswersTo));
         }
         catch (Exception ex)
         {
@@ -433,8 +433,8 @@ public sealed class AdAgentCreateExecutor
                 }
             }
 
-            var (userManager, userManagedBy) = await ReadAnswersToAsync(sink, objectGuid, ct);
-            var resultJson = BuildSuccessResultJson(objectGuid, dn, sam, upn, accountEnabled, passwordSet, linked: false, managerDn: userManager, managedByDn: userManagedBy);
+            var userAnswersTo = await ReadAnswersToAsync(sink, objectGuid, ct);
+            var resultJson = BuildSuccessResultJson(objectGuid, dn, sam, upn, accountEnabled, passwordSet, linked: false, answersTo: userAnswersTo);
             var message = BuildCreatedMessage(dn!, objectGuid is null, enableOnCreate, passwordSet, accountEnabled, p.MustChangePasswordAtLogon, warning);
             return (true, message, resultJson);
         }
@@ -567,7 +567,7 @@ public sealed class AdAgentCreateExecutor
     }
 
     public static string BuildSuccessResultJson(Guid? objectGuid, string? distinguishedName, string sam, string? upn,
-        bool accountEnabled = false, bool passwordSet = false, bool linked = false, string? managerDn = null, string? managedByDn = null) =>
+        bool accountEnabled = false, bool passwordSet = false, bool linked = false, CreatedAnswersTo? answersTo = null) =>
         JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
@@ -580,8 +580,12 @@ public sealed class AdAgentCreateExecutor
             linked,
             // CREATE-ANSWERS-TO-01: what the directory holds on the new object, read after the create. Null when it
             // holds none, when the create set none (a manager or owner the checks removed), or when the read failed.
-            managerDn,
-            managedByDn,
+            // The objectGUIDs are those of the objects the names resolve to, read in the same pass, so the receiver
+            // can bind the row the directory means and not whichever row carries that name.
+            managerDn = answersTo?.ManagerDn,
+            managerGuid = answersTo?.ManagerGuid?.ToString(),
+            managedByDn = answersTo?.ManagedByDn,
+            managedByGuid = answersTo?.ManagedByGuid?.ToString(),
             ldapError = (string?)null
         });
 
@@ -591,15 +595,23 @@ public sealed class AdAgentCreateExecutor
     /// an owner that fails its check, and the catalog must not record one the directory does not hold. Nulls when the
     /// objectGUID is unknown or the read fails; the create is not affected.
     /// </summary>
-    private static async Task<(string? ManagerDn, string? ManagedByDn)> ReadAnswersToAsync(IAdAccountCreateSink sink, Guid? objectGuid, CancellationToken ct)
+    private static async Task<CreatedAnswersTo?> ReadAnswersToAsync(IAdAccountCreateSink sink, Guid? objectGuid, CancellationToken ct)
     {
-        if (objectGuid is not Guid g) return (null, null);
+        if (objectGuid is not Guid g) return null;
         var held = await sink.ReadAttributesByGuidAsync(g.ToString(), new[] { "manager", "managedBy" }, ct);
-        if (held is null) return (null, null);
+        if (held is null) return null;
         held.TryGetValue("manager", out var manager);
         held.TryGetValue("managedBy", out var managedBy);
-        return (string.IsNullOrWhiteSpace(manager) ? null : manager, string.IsNullOrWhiteSpace(managedBy) ? null : managedBy);
+        manager = string.IsNullOrWhiteSpace(manager) ? null : manager;
+        managedBy = string.IsNullOrWhiteSpace(managedBy) ? null : managedBy;
+        if (manager is null && managedBy is null) return null;
+        return new CreatedAnswersTo(
+            manager, manager is null ? null : await sink.ReadObjectGuidByDnAsync(manager, ct),
+            managedBy, managedBy is null ? null : await sink.ReadObjectGuidByDnAsync(managedBy, ct));
     }
+
+    /// <summary>The manager and the owner read from a created object, each with the objectGUID its name resolves to (null when that read failed).</summary>
+    public sealed record CreatedAnswersTo(string? ManagerDn, Guid? ManagerGuid, string? ManagedByDn, Guid? ManagedByGuid);
 
     public static string BuildFailureResultJson(string ldapError) =>
         JsonSerializer.Serialize(new

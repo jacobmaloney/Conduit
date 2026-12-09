@@ -177,7 +177,10 @@ public class AdAgentCreateExecutorObjectTests
         public Task<AdCreatePrecheck> PrecheckCreateAsync(string sam, string? upn, CancellationToken ct) => throw new InvalidOperationException("no precheck for a non-user");
         public Task<ProvisionResult> CreateAsync(ConnectorObject newObject, CancellationToken ct) { UserCreateCalls++; throw new InvalidOperationException("the user create must not run"); }
         public Task<ProvisionResult> CreateDirectoryObjectAsync(ConnectorObject newObject, CancellationToken ct) { CreatedWith = newObject; return Task.FromResult(OnCreate(newObject)); }
-        public Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct) => Task.FromResult(ReadBack);
+        /// <summary>objectGUIDs of other objects by distinguished name (a manager, an owner); a name not listed is the created object's.</summary>
+        public Dictionary<string, Guid?> OtherGuids = new(StringComparer.OrdinalIgnoreCase);
+        public Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct) =>
+            Task.FromResult(OtherGuids.TryGetValue(distinguishedName, out var other) ? other : ReadBack);
         public Task<ProvisionResult> ResetPasswordAsync(string externalId, string newPassword, bool requireChangeAtNextLogin, CancellationToken ct) => throw new InvalidOperationException();
         public Task<SinkWriteResult> SetEnabledByGuidAsync(string objectGuid, bool enabled, CancellationToken ct) => throw new InvalidOperationException();
 
@@ -197,9 +200,17 @@ public class AdAgentCreateExecutorObjectTests
         var payload = Payload("CreateGroup", sam: "g1", attributesJson: "{\"managedBy\":\"CN=Asked For,OU=People,DC=example,DC=test\"}");
 
         // What is reported is what was read from the new object, not what the payload asked for.
-        var held = new FakeSink(); held.Held!["managedBy"] = owner;
+        var ownerGuid = Guid.Parse("8f1c0000-0000-0000-0000-000000000077");
+        var held = new FakeSink(); held.Held!["managedBy"] = owner; held.OtherGuids[owner] = ownerGuid;
         var root = JsonDocument.Parse((await Provision(held, payload, "group", "g1")).ResultJson!).RootElement;
         Assert.Equal(owner, root.GetProperty("managedByDn").GetString());
+        Assert.Equal(ownerGuid.ToString(), root.GetProperty("managedByGuid").GetString());   // the owner's own objectGUID, not the group's
+        Assert.NotEqual(root.GetProperty("objectGuid").GetString(), root.GetProperty("managedByGuid").GetString());
+        // The owner's objectGUID could not be read: the name is still reported, without one.
+        var noGuid = new FakeSink(); noGuid.Held!["managedBy"] = owner; noGuid.OtherGuids[owner] = null;
+        var nameOnly = JsonDocument.Parse((await Provision(noGuid, payload, "group", "g1")).ResultJson!).RootElement;
+        Assert.Equal(owner, nameOnly.GetProperty("managedByDn").GetString());
+        Assert.Equal(JsonValueKind.Null, nameOnly.GetProperty("managedByGuid").ValueKind);
         Assert.Equal(JsonValueKind.Null, root.GetProperty("managerDn").ValueKind);
 
         // The directory holds none (the create dropped it): none is reported, though the payload named one.

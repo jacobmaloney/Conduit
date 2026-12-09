@@ -60,7 +60,10 @@ public class AdAgentCreateExecutorEnableAndLinkTests
         public Task<ProvisionResult> CreateDirectoryObjectAsync(ConnectorObject newObject, CancellationToken ct)
             => throw new InvalidOperationException("the user path never creates a non-user object");
 
-        public Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct) => Task.FromResult(ReadBack);
+        /// <summary>objectGUIDs of other objects by distinguished name (a manager, an owner); a name not listed is the created object's.</summary>
+        public Dictionary<string, Guid?> OtherGuids = new(StringComparer.OrdinalIgnoreCase);
+        public Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct) =>
+            Task.FromResult(OtherGuids.TryGetValue(distinguishedName, out var other) ? other : ReadBack);
 
         public Task<ProvisionResult> ResetPasswordAsync(string externalId, string newPassword, bool requireChangeAtNextLogin, CancellationToken ct)
         {
@@ -505,8 +508,11 @@ public class AdAgentCreateExecutorEnableAndLinkTests
     [Fact]
     public void A_create_reports_the_manager_and_owner_it_read_from_the_new_object_not_the_ones_it_was_asked_for()
     {
+        var managerGuid = Guid.Parse("8f1c0000-0000-0000-0000-000000000078");
         var root = Root(AdAgentCreateExecutor.BuildSuccessResultJson(ReadBackGuid, Dn, "nora.quint", null,
-            managerDn: "CN=Mona Manager,OU=People,DC=example,DC=test", managedByDn: "CN=Olive Owner,OU=People,DC=example,DC=test"));
+            answersTo: new AdAgentCreateExecutor.CreatedAnswersTo("CN=Mona Manager,OU=People,DC=example,DC=test", managerGuid, "CN=Olive Owner,OU=People,DC=example,DC=test", null)));
+        Assert.Equal(managerGuid.ToString(), root.GetProperty("managerGuid").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("managedByGuid").ValueKind);
         Assert.Equal("CN=Mona Manager,OU=People,DC=example,DC=test", root.GetProperty("managerDn").GetString());
         Assert.Equal("CN=Olive Owner,OU=People,DC=example,DC=test", root.GetProperty("managedByDn").GetString());
 
@@ -515,8 +521,8 @@ public class AdAgentCreateExecutorEnableAndLinkTests
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "AdAgentCreateExecutor.cs")).Replace(crlf, "\n");
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, "await ReadAnswersToAsync[(]sink, objectGuid, ct[)]").Count);
         Assert.Contains("await sink.ReadAttributesByGuidAsync(g.ToString(), new[] { \"manager\", \"managedBy\" }, ct)", source);
-        Assert.DoesNotContain("managerDn: p.ManagerDn", source);
-        Assert.Contains("if (objectGuid is not Guid g) return (null, null);", source);
+        Assert.DoesNotContain("p.ManagerDn, ", source[source.IndexOf("private static async Task<CreatedAnswersTo?> ReadAnswersToAsync", StringComparison.Ordinal)..]);
+        Assert.Contains("if (objectGuid is not Guid g) return null;", source);
     }
 
     private static string RepoRoot()
