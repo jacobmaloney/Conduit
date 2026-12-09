@@ -35,7 +35,12 @@ public class GroupOwnerWriteTests
         allowed = allowed[..allowed.IndexOf("};", StringComparison.Ordinal)];
         Assert.Contains("OpSetGroupOwner", allowed);
 
-        Assert.Contains("OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, ct),", Executor);
+        Assert.Contains("OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, OpSetGroupOwner, sourceConnectionName, ct),", Executor);
+
+        // MANAGED-BY-01: the same method under the name that also serves an organizational unit and a computer.
+        Assert.Contains("private const string OpSetManagedBy = \"SetManagedBy\";", Executor);
+        Assert.Contains("OpSetManagedBy", allowed);
+        Assert.Contains("OpSetManagedBy => await DoSetGroupOwnerAsync(sink, target, p, OpSetManagedBy, sourceConnectionName, ct),", Executor);
     }
 
     [Fact]
@@ -49,8 +54,12 @@ public class GroupOwnerWriteTests
             return i;
         }
 
-        var notAGroup = At("if (!target.IsClass(\"group\"))");
-        var privileged = At("if (IsPrivilegedGroup(target, out var why))");
+        var notAGroup = At("if (op == OpSetGroupOwner && !target.IsClass(\"group\"))");
+        var managedClass = At("if (!CanBeManagedBy(target.IsClass))");
+        var privileged = At("if (target.IsClass(\"group\") && IsPrivilegedGroup(target, out var why))");
+        var contained = At("if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))");
+        var guarded = At("if (guarded)");
+        var memberComputer = At("!IsMemberComputerAccount(uac, primaryGroup)");
         var noAttributes = At("if (p.Attributes is { Count: > 0 })");
         var ownerOrClear = At("if (clear == hasOwner)");
         var resolveOwner = At("await sink.ResolveByGuidAsync(p.OwnerObjectGuid!, ct)");
@@ -58,7 +67,7 @@ public class GroupOwnerWriteTests
         var priorRead = At("await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { \"managedBy\" }, ct)");
         var write = At("await sink.SetAttributeByGuidAsync(p.ObjectGuid!, \"managedBy\", ownerDn, ct)");
 
-        Assert.True(notAGroup < privileged && privileged < noAttributes && noAttributes < ownerOrClear
+        Assert.True(notAGroup < managedClass && managedClass < privileged && privileged < contained && contained < guarded && guarded < memberComputer && memberComputer < noAttributes && noAttributes < ownerOrClear
                     && ownerOrClear < resolveOwner && resolveOwner < ownerIsUser && ownerIsUser < priorRead && priorRead < write,
             "the refusals no longer all come before the read and the write, in order.");
     }
@@ -91,8 +100,8 @@ public class GroupOwnerWriteTests
     {
         var method = Method();
         Assert.Contains("var clear = p.ClearOwner == true;", method);
-        Assert.Contains("SetGroupOwner names no owner. Send ownerObjectGuid, or clearOwner to remove the owner.", method);
-        Assert.Contains("SetGroupOwner names an owner and asks to clear it; send one or the other.", method);
+        Assert.Contains("{op} names no owner. Send ownerObjectGuid, or clearOwner to remove the owner.", method);
+        Assert.Contains("{op} names an owner and asks to clear it; send one or the other.", method);
 
         Assert.Contains("[JsonPropertyName(\"ownerObjectGuid\")] public string? OwnerObjectGuid { get; set; }", Executor);
         Assert.Contains("[JsonPropertyName(\"clearOwner\")] public bool? ClearOwner { get; set; }", Executor);
@@ -118,6 +127,46 @@ public class GroupOwnerWriteTests
 
         // SetAttributes is still user-only: a group's owner does not ride in on the user attribute list.
         Assert.DoesNotContain("allowed[\"managedBy\"]", Executor);
+    }
+
+    [Theory]
+    [InlineData("group", true)]
+    [InlineData("organizationalUnit", true)]
+    [InlineData("computer", true)]
+    [InlineData("user", false)]
+    [InlineData("contact", false)]
+    [InlineData("container", false)]
+    [InlineData("domainDNS", false)]
+    [InlineData("groupPolicyContainer", false)]
+    public void Managed_by_is_written_on_a_group_an_organizational_unit_and_a_computer_only(string objectClass, bool expected)
+    {
+        Assert.Equal(expected, Conduit.Web.Services.AdAgentWriteExecutor.CanBeManagedBy(c => string.Equals(c, objectClass, StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Theory]
+    [InlineData("4096", "515", true)]        // a workstation or member server
+    [InlineData("4098", "515", true)]        // the same, disabled
+    [InlineData("532480", "516", false)]     // a domain controller (SERVER_TRUST_ACCOUNT, trusted for delegation)
+    [InlineData("8192", "515", false)]       // SERVER_TRUST_ACCOUNT alone
+    [InlineData("83890176", "521", false)]   // a read-only domain controller (PARTIAL_SECRETS_ACCOUNT)
+    [InlineData("4096", "516", false)]       // the primary group of a domain controller under ordinary flags
+    [InlineData("4096", "521", false)]       // the primary group of a read-only domain controller under ordinary flags
+    [InlineData("", "515", false)]
+    [InlineData(null, "515", false)]
+    [InlineData("not a number", "515", false)]
+    [InlineData("4096", null, false)]
+    [InlineData("4096", "", false)]
+    public void A_domain_controller_or_an_unreadable_account_is_not_a_member_computer(string? userAccountControl, string? primaryGroupId, bool expected)
+    {
+        Assert.Equal(expected, Conduit.Web.Services.AdAgentWriteExecutor.IsMemberComputerAccount(userAccountControl, primaryGroupId));
+    }
+
+    [Fact]
+    public void A_computer_whose_flags_cannot_be_read_is_refused()
+    {
+        var method = Method();
+        Assert.Contains("if (flags is null || !flags.TryGetValue(\"userAccountControl\", out var uac) || !flags.TryGetValue(\"primaryGroupID\", out var primaryGroup)", method);
+        Assert.Contains("|| !IsMemberComputerAccount(uac, primaryGroup))", method);
     }
 
     private static string Read(string relative, [CallerFilePath] string thisFile = "") =>

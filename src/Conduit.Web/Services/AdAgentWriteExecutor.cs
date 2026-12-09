@@ -45,6 +45,8 @@ public sealed class AdAgentWriteExecutor
     private const string OpSetManager = "SetManager";
     /// <summary>GROUP-OWNER-01: set or clear the owner (managedBy) of an existing group. Its own operation, like SetManager for a user.</summary>
     private const string OpSetGroupOwner = "SetGroupOwner";
+    /// <summary>MANAGED-BY-01: set or clear who a group, an organizational unit or a computer is managed by (managedBy). SetGroupOwner under the same rules, for the three classes the directory's "Managed By" page serves.</summary>
+    private const string OpSetManagedBy = "SetManagedBy";
     private const string OpAddGroupMember = "AddGroupMember";
     private const string OpRemoveGroupMember = "RemoveGroupMember";
     private const string OpMoveObject = "MoveObject";
@@ -62,7 +64,7 @@ public sealed class AdAgentWriteExecutor
 
     private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
     {
-        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
+        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
         OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount, OpRenameObject,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
@@ -242,7 +244,8 @@ public sealed class AdAgentWriteExecutor
             {
                 OpSetAttributes => await DoSetAttributesAsync(sink, target, p, sourceConnectionName, ct),
                 OpSetManager => await DoSetManagerAsync(sink, target, p, sourceConnectionName, ct),
-                OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, ct),
+                OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, OpSetGroupOwner, sourceConnectionName, ct),
+                OpSetManagedBy => await DoSetGroupOwnerAsync(sink, target, p, OpSetManagedBy, sourceConnectionName, ct),
                 OpEnable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: true, ct),
                 OpDisable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: false, ct),
                 OpAddGroupMember => await DoMembershipAsync(sink, target, p, add: true, ct),
@@ -716,6 +719,21 @@ public sealed class AdAgentWriteExecutor
     /// <summary>Who can be named as a manager: a person's account or a contact. Not a computer (whose class chain also carries "user"), not a group.</summary>
     public static bool CanBeManager(Func<string, bool> isClass) => (isClass("user") && !isClass("computer")) || isClass("contact");
 
+    /// <summary>MANAGED-BY-01: the classes whose "managed by" this agent writes: a group, an organizational unit, a computer.</summary>
+    public static bool CanBeManagedBy(Func<string, bool> isClass) => isClass("group") || isClass("organizationalUnit") || isClass("computer");
+
+    /// <summary>
+    /// True when a computer's account, as read, is that of a member computer: its userAccountControl parses and
+    /// carries neither SERVER_TRUST_ACCOUNT (a domain controller) nor PARTIAL_SECRETS_ACCOUNT (a read-only one), and
+    /// its primary group parses and is neither Domain Controllers (516) nor Read-only Domain Controllers (521). A
+    /// value that does not parse is not one.
+    /// </summary>
+    public static bool IsMemberComputerAccount(string? userAccountControl, string? primaryGroupId) =>
+        int.TryParse(userAccountControl, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var flags)
+        && (flags & (0x2000 | 0x04000000)) == 0
+        && int.TryParse(primaryGroupId, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var primaryGroup)
+        && primaryGroup is not (516 or 521);
+
     // ── SetGroupOwner (GROUP-OWNER-01) ───────────────────────────────────────
     // The owner of an EXISTING group: the directory's managedBy, which a create could already set and
     // nothing could change afterwards. Shaped like SetManager, with three differences that matter:
@@ -725,27 +743,52 @@ public sealed class AdAgentWriteExecutor
     //     is not a console edit;
     //   - clearing is explicit (clearOwner: true). A payload that simply omits the owner is refused, so a
     //     caller's bug cannot blank an owner.
+    //
+    // MANAGED-BY-01 (2026-12-09): SetManagedBy is this operation for the three classes the directory's
+    // "Managed By" page serves (group, organizational unit, computer). Both names keep every rule below;
+    // SetGroupOwner still takes a group only.
     private async Task<(bool, string)> DoSetGroupOwnerAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string op, string sourceConnectionName, CancellationToken ct)
     {
-        // (5) the GUID-resolved target MUST actually be a group.
-        if (!target.IsClass("group"))
+        // (5) the GUID-resolved target MUST be of a class this operation serves.
+        if (op == OpSetGroupOwner && !target.IsClass("group"))
             return (false, "ApplyObjectWrite: SetGroupOwner target is not a group object.");
+        if (!CanBeManagedBy(target.IsClass))
+            return (false, $"ApplyObjectWrite: {op} target is not a group, an organizational unit or a computer.");
 
         // (7) privileged-group guard, the membership rule.
-        if (IsPrivilegedGroup(target, out var why))
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var why))
             return (false, $"ApplyObjectWrite: refusing to change the owner of a privileged group ({why}).");
+
+        // The rule every class but a plain user is written under (CLASS-ATTRIBUTE-WRITES-01): inside the permitted
+        // base DNs and never when the directory protects the object.
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false, string.Concat($"ApplyObjectWrite: {op} refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+        var (guarded, guardReason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+        if (guarded)
+            return (false, $"ApplyObjectWrite: {op} refused: {guardReason}");
+
+        // Who manages a domain controller's computer account is not a console edit: on a read-only domain controller
+        // the directory makes that account a local administrator of the server. Unreadable flags refuse.
+        if (target.IsClass("computer"))
+        {
+            var flags = await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { "userAccountControl", "primaryGroupID" }, ct);
+            if (flags is null || !flags.TryGetValue("userAccountControl", out var uac) || !flags.TryGetValue("primaryGroupID", out var primaryGroup)
+                || !IsMemberComputerAccount(uac, primaryGroup))
+                return (false, $"ApplyObjectWrite: {op} refused: the computer is a domain controller, or its account flags could not be read.");
+        }
 
         // (3) this operation writes managedBy and nothing else; it takes no attribute bag.
         if (p.Attributes is { Count: > 0 })
-            return (false, "ApplyObjectWrite: SetGroupOwner takes the owner as ownerObjectGuid and writes no other attribute.");
+            return (false, $"ApplyObjectWrite: {op} takes the owner as ownerObjectGuid and writes no other attribute.");
 
         var clear = p.ClearOwner == true;
         var hasOwner = !string.IsNullOrWhiteSpace(p.OwnerObjectGuid);
         if (clear == hasOwner)
             return (false, clear
-                ? "ApplyObjectWrite: SetGroupOwner names an owner and asks to clear it; send one or the other."
-                : "ApplyObjectWrite: SetGroupOwner names no owner. Send ownerObjectGuid, or clearOwner to remove the owner.");
+                ? $"ApplyObjectWrite: {op} names an owner and asks to clear it; send one or the other."
+                : $"ApplyObjectWrite: {op} names no owner. Send ownerObjectGuid, or clearOwner to remove the owner.");
 
         string? ownerDn = null;
         if (hasOwner)
@@ -759,9 +802,9 @@ public sealed class AdAgentWriteExecutor
             if (owner is null)
                 return (false, $"ApplyObjectWrite: ownerObjectGuid {p.OwnerObjectGuid} resolved to no AD object.");
             if (!CanOwnGroup(owner.IsClass))
-                return (false, "ApplyObjectWrite: SetGroupOwner refused: the owner is not a user account.");
+                return (false, $"ApplyObjectWrite: {op} refused: the owner is not a user account.");
             if (string.IsNullOrWhiteSpace(owner.DistinguishedName))
-                return (false, "ApplyObjectWrite: SetGroupOwner refused: the owner has no distinguished name.");
+                return (false, $"ApplyObjectWrite: {op} refused: the owner has no distinguished name.");
             ownerDn = owner.DistinguishedName;
         }
 
@@ -772,12 +815,12 @@ public sealed class AdAgentWriteExecutor
         // (9) Replace on the GUID-resolved group; a null value clears. Never the dnHint.
         var r = await sink.SetAttributeByGuidAsync(p.ObjectGuid!, "managedBy", ownerDn, ct);
         if (r.Outcome == SinkWriteOutcome.Failed)
-            return (false, $"ApplyObjectWrite: SetGroupOwner failed: {r.ErrorMessage}");
+            return (false, $"ApplyObjectWrite: {op} failed: {r.ErrorMessage}");
 
         LastResultJson = JsonSerializer.Serialize(new { priorValues = prior, ownerDn });
         return (true, ownerDn is null
-            ? $"SetGroupOwner cleared the owner of {SafeDn(target)}."
-            : $"SetGroupOwner set the owner of {SafeDn(target)}.");
+            ? $"{op} cleared the owner of {SafeDn(target)}."
+            : $"{op} set the owner of {SafeDn(target)}.");
     }
 
     // ── Enable / Disable ─────────────────────────────────────────────────────
