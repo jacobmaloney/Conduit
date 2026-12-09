@@ -168,7 +168,7 @@ public class SyncProjectBlueprintTests
         Assert.Equal(new[] { "user", "group", "computer", "contact", "organizationalUnit", "container", "domainDNS" }, core.ToArray());
 
         var full = gen.GetObjectClasses(sourceSystemType, GenerationMode.Full).ToArray();
-        Assert.Equal(24, full.Length);
+        Assert.Equal(25, full.Length);   // 24 until password settings objects were added (UC040)
         Assert.Equal(full.Length, full.Distinct(StringComparer.OrdinalIgnoreCase).Count());
     }
 
