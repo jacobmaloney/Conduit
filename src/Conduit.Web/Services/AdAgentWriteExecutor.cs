@@ -357,7 +357,9 @@ public sealed class AdAgentWriteExecutor
         ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p,
         string sourceConnectionName, bool sealedMode, CancellationToken ct)
     {
-        if (!target.IsClass("user"))
+        // A computer is a user in the directory's class chain (security review 2026-12-09): a machine account's
+        // password is not reset here, as it is not unlocked here.
+        if (!target.IsClass("user") || target.IsClass("computer"))
             return (false, "ResetPassword: only user objects are resettable through this channel.");
 
         var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);

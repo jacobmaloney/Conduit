@@ -166,4 +166,14 @@ public class ClassAttributeWritesTests
         var kept = attrs.IndexOf("resolved.Add((canonical, shaped));", StringComparison.Ordinal);
         Assert.True(viaRule > 0 && viaRule < kept);
     }
+
+    [Fact]
+    public void A_computers_password_is_not_reset_through_the_user_channel()
+    {
+        // Security review 2026-12-09: the reset tested only "is a user", which a computer is by inheritance.
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs"));
+        var start = source.IndexOf("private async Task<(bool, string)> DoResetPasswordAsync(", StringComparison.Ordinal);
+        var body = source.Substring(start, source.IndexOf("_baseDnPolicy.GetScopeAsync", start, StringComparison.Ordinal) - start);
+        Assert.Contains("if (!target.IsClass(\"user\") || target.IsClass(\"computer\"))", body);
+    }
 }
