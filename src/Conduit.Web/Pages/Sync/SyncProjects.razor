@@ -2007,6 +2007,12 @@
                 </div>
             </BrandNotice>
 
+            @* STEP-AUTOFILL-NOTE-01 (UC040-F78): this dialog's Auto-Fill button says what Add new rows only did, here. *@
+            @if (stepAutoFillNote is { } mmAutoFillNote && mmAutoFillNote.StepId == mmStepId)
+            {
+                <BrandNotice Tone="BrandNoticeTone.Info" Icon="fas fa-circle-info" OnDismiss="() => stepAutoFillNote = null" Class="mb-2">@mmAutoFillNote.Text</BrandNotice>
+            }
+
             @* MAP-EDITOR-CONDUIT-01: the shared mapping editor. A row is "target attribute <- {source} | step | step", the
                saved source + transform chain written as one expression (MappingRowExpression), so what it shows is what runs. *@
             <BrandAttributeMapEditor Id="@($"mm-editor-{mmStepId}")" Rows="@MappingEditorRows(mmStepId)"

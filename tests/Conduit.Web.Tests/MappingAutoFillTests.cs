@@ -82,6 +82,8 @@ public class MappingAutoFillTests
         var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
         Assert.Contains("stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));", page);
         Assert.Contains("@if (stepAutoFillNote is { } autoFillNote && autoFillNote.StepId == smStepId)", page);
+        // Both dialogs that carry an Auto-Fill button for a step show it: the mappings dialog and the step settings.
+        Assert.Contains("@if (stepAutoFillNote is { } mmAutoFillNote && mmAutoFillNote.StepId == mmStepId)", page);
         Assert.DoesNotContain("formError = \"This step already maps every attribute", page);
     }
 }
