@@ -1,0 +1,68 @@
+using Conduit.Core.SyncModels;
+using Conduit.Web.Services;
+using Xunit;
+
+namespace Conduit.Web.Tests;
+
+/// <summary>
+/// "Add new rows only": a mapping that already has rows keeps every one as it is and gains the template rows it does
+/// not have, after them. A target the mapping already writes is never mapped a second time.
+/// </summary>
+public class MappingAutoFillTests
+{
+    private static AttributeMapping Row(string source, string sink, int order = 0, string? transform = null) =>
+        new() { Id = Guid.NewGuid(), SourceAttribute = source, SinkAttribute = sink, SortOrder = order, TransformExpr = transform };
+
+    [Fact]
+    public void Only_the_rows_the_mapping_does_not_have_are_added_after_the_ones_it_has()
+    {
+        var existing = new List<AttributeMapping> { Row("objectGUID", "SourceUniqueId", 0), Row("cn", "CN", 1), Row("mail", "Email", 2) };
+        var suggested = new[] { Row("objectGUID", "SourceUniqueId"), Row("cn", "CN"), Row("mail", "Email"), Row("description", "Description"), Row("mobile", "MobilePhone") };
+
+        var added = MappingAutoFill.MissingFrom(existing, suggested);
+
+        Assert.Equal(new[] { "Description", "MobilePhone" }, added.Select(m => m.SinkAttribute).ToArray());
+        Assert.Equal(new[] { 3, 4 }, added.Select(m => m.SortOrder).ToArray());
+        Assert.Equal(new[] { 0, 1, 2 }, existing.Select(m => m.SortOrder).ToArray());
+    }
+
+    [Fact]
+    public void A_target_the_operator_already_maps_is_left_to_the_operator_whatever_its_source_or_case()
+    {
+        var existing = new List<AttributeMapping> { Row("extensionAttribute3", "description", 5, transform: "Trim()") };
+        var added = MappingAutoFill.MissingFrom(existing, new[] { Row("description", "Description"), Row("l", "City") });
+
+        Assert.Equal(new[] { "City" }, added.Select(m => m.SinkAttribute).ToArray());
+        Assert.Equal(6, added[0].SortOrder);
+        Assert.Equal("extensionAttribute3", existing[0].SourceAttribute);
+        Assert.Equal("Trim()", existing[0].TransformExpr);
+    }
+
+    [Fact]
+    public void A_mapping_that_has_everything_gains_nothing_and_an_empty_one_gains_all_in_order()
+    {
+        var template = new[] { Row("cn", "CN"), Row("mail", "Email") };
+        Assert.Empty(MappingAutoFill.MissingFrom(new List<AttributeMapping> { Row("cn", "CN"), Row("mail", "Email") }, template));
+
+        var all = MappingAutoFill.MissingFrom(new List<AttributeMapping>(), new[] { Row("cn", "CN"), Row("mail", "Email") });
+        Assert.Equal(new[] { 0, 1 }, all.Select(m => m.SortOrder).ToArray());
+    }
+
+    [Fact]
+    public void The_template_naming_one_target_twice_adds_it_once_and_a_row_with_no_target_is_not_added()
+    {
+        var added = MappingAutoFill.MissingFrom(new List<AttributeMapping>(), new[] { Row("name", "CN"), Row("cn", "CN"), Row("x", "") });
+        Assert.Equal(new[] { "name" }, added.Select(m => m.SourceAttribute).ToArray());
+    }
+
+    [Fact]
+    public void A_steps_Auto_Fill_and_the_project_forms_both_offer_it_through_the_one_helper()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
+        var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
+        Assert.Contains("MappingAutoFill.MissingFrom(current, suggested)", page);
+        Assert.Contains("MappingAutoFill.MissingFrom(mappingForm, suggested)", page);
+        Assert.DoesNotContain("Cancel keeps what is there.\", BrandConfirmationModal.ConfirmIntent.Caution, \"Replace mappings\"", page);
+    }
+}

@@ -4388,13 +4388,25 @@
         var current = GetStepMappings(stepId);
         var hasEdits = current.Any(m =>
             !string.IsNullOrWhiteSpace(m.SourceAttribute) || !string.IsNullOrWhiteSpace(m.SinkAttribute));
-        var replace = true;
-        if (hasEdits)
+        // STEP-AUTOFILL-ADD-01 (UC040-F70): a step that already has rows is asked the question the project form asks.
+        // "Add new rows only" keeps every row as it is and appends what the template has gained since; nothing is saved
+        // until Save changes either way.
+        if (hasEdits && !await replaceOrAddModal!.ShowAsync("Replace this step's mappings?",
+                "Replace all swaps in the mapped set for the step's object class. Add new rows only keeps your mappings and adds the ones that are not there yet."))
         {
-            replace = await confirmModal!.ShowAsync("Replace this step's mappings?",
-                "Auto-Fill replaces them with the mapped set for the step's object class.",
-                "Cancel keeps what is there.", BrandConfirmationModal.ConfirmIntent.Caution, "Replace mappings");
-            if (!replace) return;
+            var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);
+            if (missing.Count == 0)
+            {
+                formError = "This step already maps every attribute of the template; nothing was added.";
+                return;
+            }
+            current.AddRange(missing);
+            if (fromTemplate) templateMappingIds.UnionWith(missing.Select(m => m.Id));
+            stepMappings[stepId] = current;
+            stepMappingsLoaded.Add(stepId);
+            stepMappingsInherit[stepId] = false;
+            workflowsDirty = true;
+            return;
         }
 
         // Re-stamp SortOrder so the seeded rows persist in template order.
@@ -5777,19 +5789,7 @@
         }
         else
         {
-            var existing = new HashSet<string>(
-                mappingForm.Select(m => string.Concat(m.SourceAttribute, "", m.SinkAttribute)),
-                StringComparer.OrdinalIgnoreCase);
-            var next = mappingForm.Count;
-            foreach (var m in suggested)
-            {
-                var key = string.Concat(m.SourceAttribute, "", m.SinkAttribute);
-                if (existing.Add(key))
-                {
-                    m.SortOrder = next++;
-                    mappingForm.Add(m);
-                }
-            }
+            mappingForm.AddRange(Conduit.Web.Services.MappingAutoFill.MissingFrom(mappingForm, suggested));
         }
     }
 
