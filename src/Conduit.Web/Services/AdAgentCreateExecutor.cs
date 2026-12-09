@@ -305,7 +305,8 @@ public sealed class AdAgentCreateExecutor
             }
 
             var message = (objectGuid is null ? "Created (degraded — objectGUID read-back failed) " : "Created ") + dn + ".";
-            return (true, message, BuildSuccessResultJson(objectGuid, dn, sam ?? "", upn: null));
+            var (classManager, classManagedBy) = await ReadAnswersToAsync(sink, objectGuid, ct);
+            return (true, message, BuildSuccessResultJson(objectGuid, dn, sam ?? "", upn: null, managerDn: classManager, managedByDn: classManagedBy));
         }
         catch (Exception ex)
         {
@@ -432,7 +433,8 @@ public sealed class AdAgentCreateExecutor
                 }
             }
 
-            var resultJson = BuildSuccessResultJson(objectGuid, dn, sam, upn, accountEnabled, passwordSet, linked: false);
+            var (userManager, userManagedBy) = await ReadAnswersToAsync(sink, objectGuid, ct);
+            var resultJson = BuildSuccessResultJson(objectGuid, dn, sam, upn, accountEnabled, passwordSet, linked: false, managerDn: userManager, managedByDn: userManagedBy);
             var message = BuildCreatedMessage(dn!, objectGuid is null, enableOnCreate, passwordSet, accountEnabled, p.MustChangePasswordAtLogon, warning);
             return (true, message, resultJson);
         }
@@ -565,7 +567,7 @@ public sealed class AdAgentCreateExecutor
     }
 
     public static string BuildSuccessResultJson(Guid? objectGuid, string? distinguishedName, string sam, string? upn,
-        bool accountEnabled = false, bool passwordSet = false, bool linked = false) =>
+        bool accountEnabled = false, bool passwordSet = false, bool linked = false, string? managerDn = null, string? managedByDn = null) =>
         JsonSerializer.Serialize(new
         {
             schemaVersion = 1,
@@ -576,8 +578,28 @@ public sealed class AdAgentCreateExecutor
             accountEnabled,
             passwordSet,
             linked,
+            // CREATE-ANSWERS-TO-01: what the directory holds on the new object, read after the create. Null when it
+            // holds none, when the create set none (a manager or owner the checks removed), or when the read failed.
+            managerDn,
+            managedByDn,
             ldapError = (string?)null
         });
+
+    /// <summary>
+    /// CREATE-ANSWERS-TO-01 (IdentityCenter UC040-F89): the manager and the owner the directory holds on the object
+    /// just created, read from it by objectGUID. Reported as read, never as asked for: a create can drop a manager or
+    /// an owner that fails its check, and the catalog must not record one the directory does not hold. Nulls when the
+    /// objectGUID is unknown or the read fails; the create is not affected.
+    /// </summary>
+    private static async Task<(string? ManagerDn, string? ManagedByDn)> ReadAnswersToAsync(IAdAccountCreateSink sink, Guid? objectGuid, CancellationToken ct)
+    {
+        if (objectGuid is not Guid g) return (null, null);
+        var held = await sink.ReadAttributesByGuidAsync(g.ToString(), new[] { "manager", "managedBy" }, ct);
+        if (held is null) return (null, null);
+        held.TryGetValue("manager", out var manager);
+        held.TryGetValue("managedBy", out var managedBy);
+        return (string.IsNullOrWhiteSpace(manager) ? null : manager, string.IsNullOrWhiteSpace(managedBy) ? null : managedBy);
+    }
 
     public static string BuildFailureResultJson(string ldapError) =>
         JsonSerializer.Serialize(new
@@ -693,6 +715,8 @@ public sealed class AdAgentCreateExecutor
             => _sink.ResetPasswordAsync(externalId, newPassword, requireChangeAtNextLogin, ct);
         public Task<SinkWriteResult> SetEnabledByGuidAsync(string objectGuid, bool enabled, CancellationToken ct)
             => _sink.SetEnabledByGuidAsync(objectGuid, enabled, ct);
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAttributesByGuidAsync(string objectGuid, IReadOnlyCollection<string> attributeNames, CancellationToken ct)
+            => _sink.ReadAttributesByGuidAsync(objectGuid, attributeNames, ct);
     }
 }
 
@@ -711,4 +735,6 @@ public interface IAdAccountCreateSink
     Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct);
     Task<ProvisionResult> ResetPasswordAsync(string externalId, string newPassword, bool requireChangeAtNextLogin, CancellationToken ct);
     Task<SinkWriteResult> SetEnabledByGuidAsync(string objectGuid, bool enabled, CancellationToken ct);
+    /// <summary>CREATE-ANSWERS-TO-01: first values of the named attributes on the object, or null when the read fails. Never throws.</summary>
+    Task<IReadOnlyDictionary<string, string?>?> ReadAttributesByGuidAsync(string objectGuid, IReadOnlyCollection<string> attributeNames, CancellationToken ct);
 }

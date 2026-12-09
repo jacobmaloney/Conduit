@@ -180,10 +180,41 @@ public class AdAgentCreateExecutorObjectTests
         public Task<Guid?> ReadObjectGuidByDnAsync(string distinguishedName, CancellationToken ct) => Task.FromResult(ReadBack);
         public Task<ProvisionResult> ResetPasswordAsync(string externalId, string newPassword, bool requireChangeAtNextLogin, CancellationToken ct) => throw new InvalidOperationException();
         public Task<SinkWriteResult> SetEnabledByGuidAsync(string objectGuid, bool enabled, CancellationToken ct) => throw new InvalidOperationException();
+
+        /// <summary>What the directory holds on the created object; null makes the read fail.</summary>
+        public Dictionary<string, string?>? Held = new(StringComparer.OrdinalIgnoreCase);
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAttributesByGuidAsync(string objectGuid, IReadOnlyCollection<string> attributeNames, CancellationToken ct)
+            => Task.FromResult<IReadOnlyDictionary<string, string?>?>(Held);
     }
 
     private static Task<(bool Success, string Message, string? ResultJson)> Provision(FakeSink sink, string payload, string cls, string? sam)
         => Build(Ou).ProvisionObjectAsync(Guid.NewGuid(), sink, Parse(payload), cls, sam, Ou, CancellationToken.None);
+
+    [Fact]
+    public async Task A_created_group_reports_the_owner_the_directory_holds_and_none_when_it_holds_none_or_cannot_be_read()
+    {
+        const string owner = "CN=Olive Owner,OU=People,DC=example,DC=test";
+        var payload = Payload("CreateGroup", sam: "g1", attributesJson: "{\"managedBy\":\"CN=Asked For,OU=People,DC=example,DC=test\"}");
+
+        // What is reported is what was read from the new object, not what the payload asked for.
+        var held = new FakeSink(); held.Held!["managedBy"] = owner;
+        var root = JsonDocument.Parse((await Provision(held, payload, "group", "g1")).ResultJson!).RootElement;
+        Assert.Equal(owner, root.GetProperty("managedByDn").GetString());
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("managerDn").ValueKind);
+
+        // The directory holds none (the create dropped it): none is reported, though the payload named one.
+        root = JsonDocument.Parse((await Provision(new FakeSink(), payload, "group", "g1")).ResultJson!).RootElement;
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("managedByDn").ValueKind);
+
+        // The read failed: the create still succeeds and reports none.
+        var (ok, _, json) = await Provision(new FakeSink { Held = null }, payload, "group", "g1");
+        Assert.True(ok);
+        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse(json!).RootElement.GetProperty("managedByDn").ValueKind);
+
+        // No objectGUID, no read: nothing can be said about the object.
+        var blind = new FakeSink { ReadBack = null }; blind.Held!["managedBy"] = owner;
+        Assert.Equal(JsonValueKind.Null, JsonDocument.Parse((await Provision(blind, payload, "group", "g1")).ResultJson!).RootElement.GetProperty("managedByDn").ValueKind);
+    }
 
     [Fact]
     public async Task A_created_OU_reports_the_DN_and_the_objectGUID_with_no_credential_claims()

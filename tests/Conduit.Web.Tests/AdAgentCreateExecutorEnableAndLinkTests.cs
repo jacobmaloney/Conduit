@@ -75,6 +75,11 @@ public class AdAgentCreateExecutorEnableAndLinkTests
             EnableCalls++;
             return Task.FromResult(EnableResult);
         }
+
+        /// <summary>What the directory holds on the created object; null makes the read fail.</summary>
+        public Dictionary<string, string?>? Held = new(StringComparer.OrdinalIgnoreCase);
+        public Task<IReadOnlyDictionary<string, string?>?> ReadAttributesByGuidAsync(string objectGuid, IReadOnlyCollection<string> attributeNames, CancellationToken ct)
+            => Task.FromResult<IReadOnlyDictionary<string, string?>?>(Held);
     }
 
     private static AdAgentCreateExecutor Executor()
@@ -492,5 +497,32 @@ public class AdAgentCreateExecutorEnableAndLinkTests
         Assert.False(root.GetProperty("accountEnabled").GetBoolean());
         Assert.False(root.GetProperty("passwordSet").GetBoolean());
         Assert.False(root.GetProperty("linked").GetBoolean());
+        // CREATE-ANSWERS-TO-01: no manager or owner is reported unless one was read from the directory.
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("managerDn").ValueKind);
+        Assert.Equal(JsonValueKind.Null, root.GetProperty("managedByDn").ValueKind);
+    }
+
+    [Fact]
+    public void A_create_reports_the_manager_and_owner_it_read_from_the_new_object_not_the_ones_it_was_asked_for()
+    {
+        var root = Root(AdAgentCreateExecutor.BuildSuccessResultJson(ReadBackGuid, Dn, "nora.quint", null,
+            managerDn: "CN=Mona Manager,OU=People,DC=example,DC=test", managedByDn: "CN=Olive Owner,OU=People,DC=example,DC=test"));
+        Assert.Equal("CN=Mona Manager,OU=People,DC=example,DC=test", root.GetProperty("managerDn").GetString());
+        Assert.Equal("CN=Olive Owner,OU=People,DC=example,DC=test", root.GetProperty("managedByDn").GetString());
+
+        // Both success paths read the new object by its objectGUID after the create; the payload's own names are never reported.
+        var crlf = string.Concat((char)13, (char)10);
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "AdAgentCreateExecutor.cs")).Replace(crlf, "\n");
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, "await ReadAnswersToAsync[(]sink, objectGuid, ct[)]").Count);
+        Assert.Contains("await sink.ReadAttributesByGuidAsync(g.ToString(), new[] { \"manager\", \"managedBy\" }, ct)", source);
+        Assert.DoesNotContain("managerDn: p.ManagerDn", source);
+        Assert.Contains("if (objectGuid is not Guid g) return (null, null);", source);
+    }
+
+    private static string RepoRoot()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
+        return dir!;
     }
 }
