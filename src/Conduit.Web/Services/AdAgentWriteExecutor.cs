@@ -548,6 +548,14 @@ public sealed class AdAgentWriteExecutor
             // A display name that reads as another one deceives like a rename does: the same character rule.
             if (!plainUser && canonical == "displayName" && !string.IsNullOrEmpty(shaped) && DisplayNameRefusal(shaped) is string nameRefusal)
                 return (false, $"ApplyObjectWrite: attribute 'displayName': {nameRefusal}");
+            // MANAGER-RESOLVED-01: a manager sent among the attributes is held to the rule SetManager keeps.
+            if (canonical == "manager" && !string.IsNullOrEmpty(shaped))
+            {
+                var (managerDn, managerRefusal) = await ResolveManagerAsync(sink, shaped, ct);
+                if (managerRefusal is not null)
+                    return (false, $"ApplyObjectWrite: attribute 'manager': {managerRefusal}");
+                shaped = managerDn;
+            }
             resolved.Add((canonical, shaped));
         }
 
@@ -623,12 +631,31 @@ public sealed class AdAgentWriteExecutor
             foreach (var entry in p.Attributes)
                 if (string.Equals(entry.Key, "manager", StringComparison.OrdinalIgnoreCase))
                     managerDn = JsonValueToString(entry.Value);
+        // Two keys that differ only in case (security review 2026-12-09) would let one name a manager and the other clear it.
+        if (p.Attributes is not null && p.Attributes.Keys.Count(k => string.Equals(k, "manager", StringComparison.OrdinalIgnoreCase)) > 1)
+            return (false, "ApplyObjectWrite: SetManager names the manager more than once.");
 
         // (3) only 'manager' is permitted for this operation.
         if (p.Attributes is not null)
             foreach (var k in p.Attributes.Keys)
                 if (!string.Equals(k, "manager", StringComparison.OrdinalIgnoreCase))
                     return (false, $"ApplyObjectWrite: SetManager only writes 'manager', not '{k}'.");
+
+        // MANAGER-RESOLVED-01 (UC040-F76): the manager named is looked up in the directory before it is written, the
+        // way a group's owner is. The value was written as it arrived: a name that no longer exists failed with the
+        // directory's own error, and a group or a computer could be named. What is written is the distinguished name
+        // the directory returned for it. Null or empty clears.
+        if (string.IsNullOrEmpty(managerDn))
+        {
+            managerDn = null;
+        }
+        else
+        {
+            var (resolvedDn, managerRefusal) = await ResolveManagerAsync(sink, managerDn, ct);
+            if (managerRefusal is not null)
+                return (false, $"ApplyObjectWrite: SetManager refused: {managerRefusal}");
+            managerDn = resolvedDn;
+        }
 
         var r = await sink.SetAttributeByGuidAsync(p.ObjectGuid!, "manager", managerDn, ct);
         if (r.Outcome == SinkWriteOutcome.Failed)
@@ -640,6 +667,29 @@ public sealed class AdAgentWriteExecutor
 
     /// <summary>The classes whose manager this channel sets: a user (a computer is one in the directory's class chain) and a contact.</summary>
     public static bool CanHaveManager(Func<string, bool> isClass) => isClass("user") || isClass("contact");
+
+    /// <summary>
+    /// MANAGER-RESOLVED-01: the directory's own distinguished name for the manager a caller named, or why it is refused.
+    /// One rule for both doors a manager value can arrive through (SetManager, and "manager" among SetAttributes).
+    /// A value the directory cannot find, or a read that fails, refuses: nothing is written unchecked.
+    /// </summary>
+    private static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(ActiveDirectorySink sink, string managerDn, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(managerDn))
+            return (null, "the manager named is blank.");
+        var managerGuid = await sink.ReadObjectGuidByDnAsync(managerDn, ct);
+        var manager = managerGuid is { } g ? await sink.ResolveByGuidAsync(g.ToString(), ct) : null;
+        if (manager is null)
+            return (null, "the manager named was not found in the directory, or could not be read.");
+        if (!CanBeManager(manager.IsClass))
+            return (null, "the manager named is not a user account or a contact.");
+        if (string.IsNullOrWhiteSpace(manager.DistinguishedName))
+            return (null, "the manager named has no distinguished name.");
+        return (manager.DistinguishedName, null);
+    }
+
+    /// <summary>Who can be named as a manager: a person's account or a contact. Not a computer (whose class chain also carries "user"), not a group.</summary>
+    public static bool CanBeManager(Func<string, bool> isClass) => (isClass("user") && !isClass("computer")) || isClass("contact");
 
     // ── SetGroupOwner (GROUP-OWNER-01) ───────────────────────────────────────
     // The owner of an EXISTING group: the directory's managedBy, which a create could already set and

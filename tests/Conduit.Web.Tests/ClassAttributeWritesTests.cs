@@ -120,4 +120,50 @@ public class ClassAttributeWritesTests
         Assert.Contains("string.Equals(entry.Key, \"manager\", StringComparison.OrdinalIgnoreCase)", body);
         Assert.DoesNotContain("TryGetValue(\"manager\"", body);
     }
+
+    // MANAGER-RESOLVED-01 (UC040-F76): who can be named as a manager.
+    [Theory]
+    [InlineData("user", true)]
+    [InlineData("contact", true)]
+    [InlineData("group", false)]
+    [InlineData("organizationalUnit", false)]
+    public void Only_a_user_account_or_a_contact_can_be_named_as_a_manager(string objectClass, bool expected)
+        => Assert.Equal(expected, AdAgentWriteExecutor.CanBeManager(c => string.Equals(c, objectClass, StringComparison.OrdinalIgnoreCase)));
+
+    [Fact]
+    public void A_computer_cannot_be_named_as_a_manager_though_its_class_chain_carries_user()
+        => Assert.False(AdAgentWriteExecutor.CanBeManager(c => c is "user" or "computer"));
+
+    [Fact]
+    public void The_manager_named_is_looked_up_in_the_directory_before_it_is_written()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var start = source.IndexOf("private async Task<(bool, string)> DoSetManagerAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static bool CanHaveManager(", start, StringComparison.Ordinal);
+        var body = source.Substring(start, end - start);
+        var lookup = body.IndexOf("await ResolveManagerAsync(sink, managerDn, ct)", StringComparison.Ordinal);
+        var refused = body.IndexOf("if (managerRefusal is not null)", StringComparison.Ordinal);
+        var resolved = body.IndexOf("managerDn = resolvedDn;", StringComparison.Ordinal);
+        var write = body.IndexOf("sink.SetAttributeByGuidAsync(p.ObjectGuid!, \"manager\", managerDn, ct)", StringComparison.Ordinal);
+        // Looked up, refused with the reason when it fails, the directory's own name taken, and only then the write.
+        Assert.True(lookup > 0 && lookup < refused && refused < resolved && resolved < write);
+        // A manager named twice (keys differing only in case) is refused before anything is read.
+        Assert.Contains("SetManager names the manager more than once.", body);
+
+        // The rule itself: found, of a class that can manage, and the directory's name for it. A miss refuses.
+        var ruleStart = source.IndexOf("private static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(", StringComparison.Ordinal);
+        var rule = source.Substring(ruleStart, source.IndexOf("public static bool CanBeManager(", ruleStart, StringComparison.Ordinal) - ruleStart);
+        var read = rule.IndexOf("sink.ReadObjectGuidByDnAsync(managerDn, ct)", StringComparison.Ordinal);
+        var notFound = rule.IndexOf("if (manager is null)", StringComparison.Ordinal);
+        var classCheck = rule.IndexOf("if (!CanBeManager(manager.IsClass))", StringComparison.Ordinal);
+        var given = rule.IndexOf("return (manager.DistinguishedName, null);", StringComparison.Ordinal);
+        Assert.True(read > 0 && read < notFound && notFound < classCheck && classCheck < given);
+
+        // The other door: a manager among SetAttributes goes through the same rule before the value is kept.
+        var attrStart = source.IndexOf("private async Task<(bool, string)> DoSetAttributesAsync(", StringComparison.Ordinal);
+        var attrs = source.Substring(attrStart, source.IndexOf("sink.ReadAttributesByGuidAsync(p.ObjectGuid!, resolved.Select", attrStart, StringComparison.Ordinal) - attrStart);
+        var viaRule = attrs.IndexOf("await ResolveManagerAsync(sink, shaped, ct)", StringComparison.Ordinal);
+        var kept = attrs.IndexOf("resolved.Add((canonical, shaped));", StringComparison.Ordinal);
+        Assert.True(viaRule > 0 && viaRule < kept);
+    }
 }
