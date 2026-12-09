@@ -615,8 +615,9 @@
             <h6 class="mb-3">@selectedProject.Name</h6>
             <BrandNotice Tone="BrandNoticeTone.Warning">
                 This clears the selected class's saved incremental cursor and skip-unchanged hashes,
-                then rereads and rewrites that population from the source. It does not delete the
-                connection, project, or target objects.
+                then rereads and rewrites that population from the source. Every other step of the
+                project runs too, as an ordinary run that reads only what changed. It does not delete
+                the connection, project, or target objects.
             </BrandNotice>
             <BrandSelectField Label="Object class" @bind-Value="fullSyncObjectClass">
                 <option value="">All object classes</option>
