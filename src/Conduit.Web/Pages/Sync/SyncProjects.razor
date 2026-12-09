@@ -4489,6 +4489,11 @@
             options.Add(new("device", "Device"));
             options.Add(new("m365usage", "M365 Usage (per-user)"));
         }
+        // STEP-CLASS-OPTIONS-01 (UC040): every class the source can be synced for, not only the first five. A project
+        // built at one tier could take another class only through "Add all" of a whole tier; one class could not be added.
+        foreach (var cls in WizardClassesForMode(Conduit.Sync.Templates.GenerationMode.Full))
+            if (!options.Any(o => string.Equals(o.Value, cls, StringComparison.OrdinalIgnoreCase)))
+                options.Add(new(cls, cls));
         if (!string.IsNullOrWhiteSpace(currentClass)
             && !options.Any(o => string.Equals(o.Value, currentClass, StringComparison.OrdinalIgnoreCase)))
         {

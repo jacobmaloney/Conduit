@@ -14,11 +14,16 @@ public sealed record AdQuery
     public int? MaximumRows { get; init; }
     public TimeSpan RequestTimeout { get; init; } = TimeSpan.FromSeconds(30);
 
+    /// <summary>Every container except a Group Policy object.</summary>
+    public const string ContainerFilter = "(&(objectClass=container)(!(objectClass=groupPolicyContainer)))";
+
     public static string FilterForClass(string objectClass) => objectClass.ToLowerInvariant() switch
     {
         "user" => "(&(objectClass=user)(objectCategory=person))",
         "group" => "(objectCategory=group)",
         "computer" => "(objectCategory=computer)",
+        // A Group Policy object is a subclass of container; it is read as its own class, never as a container (UC040-F58).
+        "container" => ContainerFilter,
         _ => $"(objectClass={Escape(objectClass)})"
     };
     public static string Escape(string value) => value.Replace("\\", "\\5c").Replace("*", "\\2a").Replace("(", "\\28").Replace(")", "\\29").Replace("\0", "\\00");

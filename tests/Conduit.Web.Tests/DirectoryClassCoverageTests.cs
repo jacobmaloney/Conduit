@@ -12,6 +12,13 @@ namespace Conduit.Web.Tests;
 /// </summary>
 public class DirectoryClassCoverageTests
 {
+    private static string RepoRoot()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Sync"))) dir = Path.GetDirectoryName(dir);
+        return dir!;
+    }
+
     private static string[] Sources(string objectClass) =>
         AttributeTemplateCatalog.Get("ActiveDirectory", objectClass)!.Select(e => e.SourceAttribute).ToArray();
 
@@ -63,5 +70,16 @@ public class DirectoryClassCoverageTests
         Assert.Contains("\"container\" => ContainerFilter,", source);
         Assert.DoesNotContain("\"container\" => \"(objectClass=container)\"", source);
         Assert.Contains("\"msds-passwordsettings\" => \"(objectClass=msDS-PasswordSettings)\",", source);
+        // A step with no filter of its own gets the reader's default for its class: the same rule.
+        Assert.Equal(SyncProjectGenerator.ContainerFilter, Conduit.Readers.ActiveDirectory.AdQuery.FilterForClass("container"));
+        Assert.Equal(SyncProjectGenerator.ContainerFilter, Conduit.Readers.ActiveDirectory.AdQuery.FilterForClass("Container"));
+        Assert.Equal("(objectClass=groupPolicyContainer)", Conduit.Readers.ActiveDirectory.AdQuery.FilterForClass("groupPolicyContainer"));
+    }
+
+    [Fact]
+    public void A_step_can_be_given_any_class_the_source_is_synced_for()
+    {
+        var page = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
+        Assert.Contains("foreach (var cls in WizardClassesForMode(Conduit.Sync.Templates.GenerationMode.Full))", page);
     }
 }
