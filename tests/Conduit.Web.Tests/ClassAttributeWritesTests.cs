@@ -151,7 +151,7 @@ public class ClassAttributeWritesTests
         Assert.Contains("SetManager names the manager more than once.", body);
 
         // The rule itself: found, of a class that can manage, and the directory's name for it. A miss refuses.
-        var ruleStart = source.IndexOf("private static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(", StringComparison.Ordinal);
+        var ruleStart = source.IndexOf("internal static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(", StringComparison.Ordinal);
         var rule = source.Substring(ruleStart, source.IndexOf("public static bool CanBeManager(", ruleStart, StringComparison.Ordinal) - ruleStart);
         var read = rule.IndexOf("sink.ReadObjectGuidByDnAsync(managerDn, ct)", StringComparison.Ordinal);
         var notFound = rule.IndexOf("if (manager is null)", StringComparison.Ordinal);
@@ -175,5 +175,93 @@ public class ClassAttributeWritesTests
         var start = source.IndexOf("private async Task<(bool, string)> DoResetPasswordAsync(", StringComparison.Ordinal);
         var body = source.Substring(start, source.IndexOf("_baseDnPolicy.GetScopeAsync", start, StringComparison.Ordinal) - start);
         Assert.Contains("if (!target.IsClass(\"user\") || target.IsClass(\"computer\"))", body);
+    }
+
+    // CREATE-MANAGER-CHECK-01 (UC040-F76): the manager named on a create passes the same rule as one set afterwards.
+    [Fact]
+    public void A_manager_that_passes_the_check_is_written_as_the_directorys_own_name()
+    {
+        var p = new AdAgentCreateExecutor.CreateAdAccountPayload { ManagerDn = "cn=boss,ou=people,dc=example,dc=test" };
+        Assert.Null(AdAgentCreateExecutor.ApplyManagerCheck(p, "CN=Boss,OU=People,DC=example,DC=test", null));
+        Assert.Equal("CN=Boss,OU=People,DC=example,DC=test", p.ManagerDn);
+    }
+
+    [Theory]
+    [InlineData(null, "the manager named is not a user account or a contact.", "No manager was set: the manager named is not a user account or a contact.")]
+    [InlineData(null, null, "No manager was set: the manager named was not found in the directory, or could not be read.")]
+    [InlineData("  ", null, "No manager was set: the manager named was not found in the directory, or could not be read.")]
+    // A refusal wins even when a name came back with it.
+    [InlineData("CN=PC1,DC=example,DC=test", "the manager named is not a user account or a contact.", "No manager was set: the manager named is not a user account or a contact.")]
+    public void A_manager_that_fails_the_check_is_not_written_and_the_result_says_why(string? resolved, string? refusal, string note)
+    {
+        var p = new AdAgentCreateExecutor.CreateAdAccountPayload { ManagerDn = "CN=PC1,DC=example,DC=test" };
+        Assert.Equal(note, AdAgentCreateExecutor.ApplyManagerCheck(p, resolved, refusal));
+        Assert.Null(p.ManagerDn);
+        // Nothing reaches the sink's create object.
+        Assert.False(AdAgentCreateExecutor.BuildCreateObject(p, "newuser", "OU=People,DC=example,DC=test").Attributes.ContainsKey("manager"));
+    }
+
+    [Fact]
+    public void The_create_checks_the_manager_before_it_provisions_and_only_through_the_shared_rule()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentCreateExecutor.cs")).Replace("\r\n", "\n");
+        var check = source.IndexOf("await AdAgentWriteExecutor.ResolveManagerAsync(sink, p.ManagerDn!, ct)", StringComparison.Ordinal);
+        var provision = source.IndexOf("await ProvisionAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink)", StringComparison.Ordinal);
+        Assert.True(check > 0 && provision > check, "the manager check must come before the create");
+        // A check that throws removes the manager too.
+        Assert.Contains("managerNote = ApplyManagerCheck(p, null, \"the manager named could not be checked.\");", source);
+        // The only place a create writes a manager is the checked field.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(source, @"attrs\[""manager""\] ="));
+    }
+
+    // CREATE-OWNER-CHECK-01: the owner a group create names passes the SetGroupOwner rule.
+    [Theory]
+    [InlineData(new[] { "user" }, true)]
+    [InlineData(new[] { "user", "computer" }, false)]
+    [InlineData(new[] { "group" }, false)]
+    [InlineData(new[] { "contact" }, false)]
+    public void Only_a_user_account_may_own_a_group(string[] classes, bool allowed) =>
+        Assert.Equal(allowed, AdAgentWriteExecutor.CanOwnGroup(Classes(classes)));
+
+    private static AdAgentCreateExecutor.CreateAdAccountPayload GroupCreateNaming(string key, string owner) => new()
+    {
+        Attributes = new() { ["description"] = System.Text.Json.JsonSerializer.SerializeToElement("d"), [key] = System.Text.Json.JsonSerializer.SerializeToElement(owner) }
+    };
+
+    [Fact]
+    public void An_owner_that_passes_the_check_is_written_as_the_directorys_own_name_whatever_the_keys_casing()
+    {
+        var p = GroupCreateNaming("MANAGEDBY", "cn=olive,dc=example,dc=test");
+        Assert.Equal("cn=olive,dc=example,dc=test", AdAgentCreateExecutor.OwnerNamed(p));
+        Assert.Null(AdAgentCreateExecutor.ApplyOwnerCheck(p, "CN=Olive,DC=example,DC=test", null));
+        var entry = Assert.Single(p.Attributes!, a => string.Equals(a.Key, "managedBy", StringComparison.OrdinalIgnoreCase));
+        Assert.Equal("CN=Olive,DC=example,DC=test", entry.Value!.Value.GetString());
+        Assert.True(p.Attributes!.ContainsKey("description"));
+    }
+
+    [Theory]
+    [InlineData(null, "the owner named is not a user account.", "No owner was set: the owner named is not a user account.")]
+    [InlineData(null, null, "No owner was set: the owner named was not found in the directory, or could not be read.")]
+    [InlineData("CN=PC1,DC=example,DC=test", "the owner named is not a user account.", "No owner was set: the owner named is not a user account.")]
+    public void An_owner_that_fails_the_check_is_not_written_and_the_result_says_why(string? resolved, string? refusal, string note)
+    {
+        var p = GroupCreateNaming("managedBy", "CN=PC1,DC=example,DC=test");
+        Assert.Equal(note, AdAgentCreateExecutor.ApplyOwnerCheck(p, resolved, refusal));
+        Assert.Null(AdAgentCreateExecutor.OwnerNamed(p));
+        Assert.False(AdAgentCreateExecutor.BuildObjectCreateObject(p, "group", "newgroup", "OU=Groups,DC=example,DC=test").Attributes.ContainsKey("managedBy"));
+    }
+
+    [Fact]
+    public void The_create_checks_the_owner_before_it_provisions_and_a_cancelled_check_creates_nothing()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentCreateExecutor.cs")).Replace("\r\n", "\n");
+        var check = source.IndexOf("await AdAgentWriteExecutor.ResolveOwnerByNameAsync(sink, ownerNamed, ct)", StringComparison.Ordinal);
+        var provision = source.IndexOf("await ProvisionObjectAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink)", StringComparison.Ordinal);
+        Assert.True(check > 0 && provision > check, "the owner check must come before the create");
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(source, "cancelled before the create. Nothing was created.").Count);
+        // The sink says so when a manager that passed the check is not there at the moment of the write.
+        var sink = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.ActiveDirectory", "ActiveDirectorySink.cs"));
+        Assert.Contains("the manager named was not found, so no manager was set", sink);
+        Assert.Contains("the manager could not be set on the new account", sink);
     }
 }

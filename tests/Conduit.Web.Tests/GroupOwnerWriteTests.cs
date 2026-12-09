@@ -54,7 +54,7 @@ public class GroupOwnerWriteTests
         var noAttributes = At("if (p.Attributes is { Count: > 0 })");
         var ownerOrClear = At("if (clear == hasOwner)");
         var resolveOwner = At("await sink.ResolveByGuidAsync(p.OwnerObjectGuid!, ct)");
-        var ownerIsUser = At("if (!owner.IsClass(\"user\") || owner.IsClass(\"computer\"))");
+        var ownerIsUser = At("if (!CanOwnGroup(owner.IsClass))");   // the rule itself: ClassAttributeWritesTests.Only_a_user_account_may_own_a_group
         var priorRead = At("await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { \"managedBy\" }, ct)");
         var write = At("await sink.SetAttributeByGuidAsync(p.ObjectGuid!, \"managedBy\", ownerDn, ct)");
 

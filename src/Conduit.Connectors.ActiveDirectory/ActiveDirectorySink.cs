@@ -1146,7 +1146,13 @@ public sealed class ActiveDirectorySink : IConnectorSink
                         // Manager link is best-effort on create — log and continue. The
                         // account is created; a follow-up AssignManager call can retry.
                         _logger.LogWarning(ex, "AD create succeeded but manager link failed for {Dn}", newDn);
+                        warning = JoinWarning(warning, "the manager could not be set on the new account");
                     }
+                }
+                else
+                {
+                    // Named and not found at the moment of the write: say so, a caller's note cannot.
+                    warning = JoinWarning(warning, "the manager named was not found, so no manager was set");
                 }
             }
 
@@ -1348,6 +1354,9 @@ public sealed class ActiveDirectorySink : IConnectorSink
     /// Resolve a free-form external id (DN, objectGUID, sAMAccountName, UPN)
     /// to an actual DN string. Mirrors the lookup chain in UpsertUser.
     /// </summary>
+    private static string JoinWarning(string? existing, string added) =>
+        string.IsNullOrWhiteSpace(existing) ? added : existing + "; " + added;
+
     private string? ResolveToDn(LdapConnection conn, string externalId)
     {
         if (string.IsNullOrWhiteSpace(externalId)) return null;

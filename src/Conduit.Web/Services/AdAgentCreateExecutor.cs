@@ -224,10 +224,57 @@ public sealed class AdAgentCreateExecutor
             return Fail("CreateAdAccount: " + SanitizeLdapError(ex.Message));
         }
 
+        // ── (5b) CREATE-MANAGER-CHECK-01 (UC040-F76): the manager named on a create passes the same rule as a manager
+        //         set afterwards (found in the directory, a user account or a contact). One that fails is NOT written;
+        //         the account is still created and the result says why, so the manager can be set as its own change.
+        string? managerNote = null;
+        if (objectClass == "user" && !string.IsNullOrWhiteSpace(p.ManagerDn))
+        {
+            try
+            {
+                var (managerDn, refusal) = await AdAgentWriteExecutor.ResolveManagerAsync(sink, p.ManagerDn!, ct);
+                managerNote = ApplyManagerCheck(p, managerDn, refusal);
+            }
+            catch (OperationCanceledException)
+            {
+                return Fail("CreateAdAccount: cancelled before the create. Nothing was created.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "CreateAdAccount {CommandId}: the manager named could not be checked.", commandId);
+                managerNote = ApplyManagerCheck(p, null, "the manager named could not be checked.");
+            }
+        }
+
+        // ── (5c) CREATE-OWNER-CHECK-01: the owner a group create names (managedBy in the attribute bag) passes the
+        //         SetGroupOwner rule: found in the directory and a user account. One that fails is not written.
+        string? ownerNote = null;
+        if (objectClass == "group" && OwnerNamed(p) is { } ownerNamed)
+        {
+            try
+            {
+                var (ownerDn, refusal) = await AdAgentWriteExecutor.ResolveOwnerByNameAsync(sink, ownerNamed, ct);
+                ownerNote = ApplyOwnerCheck(p, ownerDn, refusal);
+            }
+            catch (OperationCanceledException)
+            {
+                return Fail("CreateAdAccount: cancelled before the create. Nothing was created.");
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "CreateAdAccount {CommandId}: the owner named could not be checked.", commandId);
+                ownerNote = ApplyOwnerCheck(p, null, "the owner named could not be checked.");
+            }
+        }
+
         // ── (6)-(10) Search-before-create, the secure-channel refusal, the create, the read-back. ──
         if (objectClass == "user")
-            return await ProvisionAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink), p, sam!, targetOu!, ct);
-        return await ProvisionObjectAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink), p, objectClass, sam, targetOu!, ct);
+        {
+            var created = await ProvisionAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink), p, sam!, targetOu!, ct);
+            return created.Item1 && managerNote is not null ? (true, created.Item2 + " " + managerNote, created.Item3) : created;
+        }
+        var createdObject = await ProvisionObjectAsync(commandId, new ActiveDirectorySinkCreateAdapter(sink), p, objectClass, sam, targetOu!, ct);
+        return createdObject.Item1 && ownerNote is not null ? (true, createdObject.Item2 + " " + ownerNote, createdObject.Item3) : createdObject;
     }
 
     /// <summary>
@@ -401,6 +448,51 @@ public sealed class AdAgentCreateExecutor
     }
 
     // ── Pure helpers (unit-tested directly) ──────────────────────────────────
+
+    /// <summary>The owner a create names in its attribute bag (managedBy, any casing), or null when it names none.</summary>
+    public static string? OwnerNamed(CreateAdAccountPayload p)
+    {
+        if (p.Attributes is null) return null;
+        foreach (var kvp in p.Attributes)
+            if (string.Equals(kvp.Key, "managedBy", StringComparison.OrdinalIgnoreCase))
+            {
+                var value = JsonValueToString(kvp.Value);
+                if (!string.IsNullOrWhiteSpace(value)) return value;
+            }
+        return null;
+    }
+
+    /// <summary>
+    /// CREATE-OWNER-CHECK-01: put the outcome of the owner check on the request. Every managedBy entry is removed; an
+    /// owner that passed is put back as the directory's own distinguished name, and one that did not leaves the note.
+    /// </summary>
+    public static string? ApplyOwnerCheck(CreateAdAccountPayload p, string? resolvedDn, string? refusal)
+    {
+        if (p.Attributes is not null)
+            foreach (var key in p.Attributes.Keys.Where(k => string.Equals(k, "managedBy", StringComparison.OrdinalIgnoreCase)).ToList())
+                p.Attributes.Remove(key);
+        if (refusal is null && !string.IsNullOrWhiteSpace(resolvedDn))
+        {
+            (p.Attributes ??= new())["managedBy"] = JsonSerializer.SerializeToElement(resolvedDn);
+            return null;
+        }
+        return "No owner was set: " + (refusal ?? "the owner named was not found in the directory, or could not be read.");
+    }
+
+    /// <summary>
+    /// CREATE-MANAGER-CHECK-01: put the outcome of the manager check on the request. A manager that passed is replaced
+    /// by the directory's own distinguished name; one that did not is removed, and the note for the result is returned.
+    /// </summary>
+    public static string? ApplyManagerCheck(CreateAdAccountPayload p, string? resolvedDn, string? refusal)
+    {
+        if (refusal is null && !string.IsNullOrWhiteSpace(resolvedDn))
+        {
+            p.ManagerDn = resolvedDn;
+            return null;
+        }
+        p.ManagerDn = null;
+        return "No manager was set: " + (refusal ?? "the manager named was not found in the directory, or could not be read.");
+    }
 
     /// <summary>
     /// Build the sink's ConnectorObject from the request: sAM/UPN/displayName/targetOU + the passthrough

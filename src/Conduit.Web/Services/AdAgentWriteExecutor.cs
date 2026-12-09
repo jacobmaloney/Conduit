@@ -667,15 +667,38 @@ public sealed class AdAgentWriteExecutor
             : $"SetManager updated manager on {SafeDn(target)}.");
     }
 
+    /// <summary>Who may own a group: a user account. Not a group, and not a computer (whose class chain also carries "user").</summary>
+    public static bool CanOwnGroup(Func<string, bool> isClass) => isClass("user") && !isClass("computer");
+
+    /// <summary>
+    /// CREATE-OWNER-CHECK-01: the directory's own distinguished name for the owner a group create names, or why it is
+    /// refused. The same class rule as SetGroupOwner; a value the directory cannot find, or a read that fails, refuses.
+    /// </summary>
+    internal static async Task<(string? Dn, string? Refusal)> ResolveOwnerByNameAsync(ActiveDirectorySink sink, string ownerDn, CancellationToken ct)
+    {
+        if (string.IsNullOrWhiteSpace(ownerDn))
+            return (null, "the owner named is blank.");
+        var ownerGuid = await sink.ReadObjectGuidByDnAsync(ownerDn, ct);
+        var owner = ownerGuid is { } g ? await sink.ResolveByGuidAsync(g.ToString(), ct) : null;
+        if (owner is null)
+            return (null, "the owner named was not found in the directory, or could not be read.");
+        if (!CanOwnGroup(owner.IsClass))
+            return (null, "the owner named is not a user account.");
+        if (string.IsNullOrWhiteSpace(owner.DistinguishedName))
+            return (null, "the owner named has no distinguished name.");
+        return (owner.DistinguishedName, null);
+    }
+
     /// <summary>The classes whose manager this channel sets: a user (a computer is one in the directory's class chain) and a contact.</summary>
     public static bool CanHaveManager(Func<string, bool> isClass) => isClass("user") || isClass("contact");
 
     /// <summary>
     /// MANAGER-RESOLVED-01: the directory's own distinguished name for the manager a caller named, or why it is refused.
-    /// One rule for both doors a manager value can arrive through (SetManager, and "manager" among SetAttributes).
+    /// One rule for every door a manager value can arrive through (SetManager, "manager" among SetAttributes, and the
+    /// manager named on a create).
     /// A value the directory cannot find, or a read that fails, refuses: nothing is written unchecked.
     /// </summary>
-    private static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(ActiveDirectorySink sink, string managerDn, CancellationToken ct)
+    internal static async Task<(string? Dn, string? Refusal)> ResolveManagerAsync(ActiveDirectorySink sink, string managerDn, CancellationToken ct)
     {
         if (string.IsNullOrWhiteSpace(managerDn))
             return (null, "the manager named is blank.");
@@ -735,7 +758,7 @@ public sealed class AdAgentWriteExecutor
             var owner = await sink.ResolveByGuidAsync(p.OwnerObjectGuid!, ct);
             if (owner is null)
                 return (false, $"ApplyObjectWrite: ownerObjectGuid {p.OwnerObjectGuid} resolved to no AD object.");
-            if (!owner.IsClass("user") || owner.IsClass("computer"))
+            if (!CanOwnGroup(owner.IsClass))
                 return (false, "ApplyObjectWrite: SetGroupOwner refused: the owner is not a user account.");
             if (string.IsNullOrWhiteSpace(owner.DistinguishedName))
                 return (false, "ApplyObjectWrite: SetGroupOwner refused: the owner has no distinguished name.");
