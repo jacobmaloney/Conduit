@@ -43,7 +43,7 @@ public sealed class ActiveRolesSource : IConnectorSource
     public static readonly IReadOnlyList<string> SupportedObjectClasses = new[]
     {
         "user", "group", "computer", "contact", "organizationalUnit",
-        "container", "domainDNS", "groupPolicyContainer",
+        "container", "domainDNS", "groupPolicyContainer", "msDS-PasswordSettings",
         "msDS-GroupManagedServiceAccount", "msDS-ManagedServiceAccount",
         "foreignSecurityPrincipal", "trustedDomain", "serviceConnectionPoint",
         "printQueue", "subnet", "site", "siteLink", "pKICertificateTemplate",

@@ -310,6 +310,20 @@ public static class AttributeTemplateCatalog
             E("gPCFileSysPath", "GPCFileSysPath"),
             E("versionNumber", "VersionNumber", false, "Integer"),
             E("flags", "Flags", false, "Integer"));
+        // PASSWORD-SETTINGS-01 (UC040): a fine-grained password policy. The four time values are the directory's
+        // negative 100-nanosecond intervals and are stored as read; the pages word them.
+        AddAdInfra("msDS-PasswordSettings",
+            E("msDS-PasswordSettingsPrecedence", "PasswordSettingsPrecedence", false, "Integer"),
+            E("msDS-MinimumPasswordLength", "MinimumPasswordLength", false, "Integer"),
+            E("msDS-PasswordHistoryLength", "PasswordHistoryLength", false, "Integer"),
+            E("msDS-PasswordComplexityEnabled", "PasswordComplexityEnabled", false, "Boolean"),
+            E("msDS-PasswordReversibleEncryptionEnabled", "PasswordReversibleEncryptionEnabled", false, "Boolean"),
+            E("msDS-MinimumPasswordAge", "MinimumPasswordAge"),
+            E("msDS-MaximumPasswordAge", "MaximumPasswordAge"),
+            E("msDS-LockoutThreshold", "LockoutThreshold", false, "Integer"),
+            E("msDS-LockoutObservationWindow", "LockoutObservationWindow"),
+            E("msDS-LockoutDuration", "LockoutDuration"),
+            E("msDS-PSOAppliesTo", "PasswordSettingsAppliesTo"));
         AddAdInfra("msDS-GroupManagedServiceAccount",
             E("sAMAccountName", "Username"),
             E("dNSHostName", "DNSHostName"),
@@ -328,6 +342,7 @@ public static class AttributeTemplateCatalog
         AddAdInfra("serviceConnectionPoint",
             E("serviceClassName", "ServiceClassName"),
             E("serviceDNSName", "ServiceDNSName"),
+            E("serviceBindingInformation", "ServiceBindingInformation"),
             E("keywords", "Keywords"));
         AddAdInfra("printQueue",
             E("printerName", "PrinterName"),
@@ -447,7 +462,7 @@ public static class AttributeTemplateCatalog
         foreach (var objectClass in new[]
                  {
                      "Computer", "Contact", "OrganizationalUnit",
-                     "container", "domainDNS", "groupPolicyContainer",
+                     "container", "domainDNS", "groupPolicyContainer", "msDS-PasswordSettings",
                      "msDS-GroupManagedServiceAccount", "msDS-ManagedServiceAccount",
                      "foreignSecurityPrincipal", "trustedDomain", "serviceConnectionPoint",
                      "printQueue", "subnet", "site", "siteLink", "pKICertificateTemplate",

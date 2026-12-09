@@ -107,14 +107,14 @@ namespace Conduit.Sync.Templates
             _attributeMapService = attributeMapService;
         }
 
-        // ── Active Directory: Core(7) / Infrastructure(20) / Full(24) ──
+        // ── Active Directory: Core(7) / Infrastructure(21) / Full(25) ──
         // Core carries the directory's structure (OUs, containers, the domain root) with the people and groups in it: the
         // catalog's tree, scopes, rule containers and a leaver OU are named by their catalog row (UC017-F46, 2026-11-15).
         private static readonly string[] AdCore = { "user", "group", "computer", "contact", "organizationalUnit", "container", "domainDNS" };
         private static readonly string[] AdInfrastructure =
         {
             "organizationalUnit", "container", "domainDNS",
-            "groupPolicyContainer", "msDS-GroupManagedServiceAccount", "msDS-ManagedServiceAccount",
+            "groupPolicyContainer", "msDS-PasswordSettings", "msDS-GroupManagedServiceAccount", "msDS-ManagedServiceAccount",
             "foreignSecurityPrincipal", "trustedDomain",
             "serviceConnectionPoint", "printQueue", "subnet", "site", "siteLink",
             "pKICertificateTemplate", "msFVE-RecoveryInformation", "certificationAuthority",
@@ -715,6 +715,9 @@ namespace Conduit.Sync.Templates
             return candidate;
         }
 
+        /// <summary>The default filter of a container step: every container except a Group Policy object, which is read as its own class.</summary>
+        public const string ContainerFilter = "(&(objectClass=container)(!(objectClass=groupPolicyContainer)))";
+
         /// <summary>
         /// Per-connector default scope filter. AD uses LDAP objectCategory filters;
         /// directory-API connectors (Entra, SharePoint, SCIM, etc.) fetch-all with an
@@ -733,9 +736,12 @@ namespace Conduit.Sync.Templates
                 "computer" => "(&(objectClass=computer)(objectCategory=computer))",
                 "contact" => "(&(objectClass=contact)(objectCategory=person))",
                 "organizationalunit" => "(objectClass=organizationalUnit)",
-                "container" => "(objectClass=container)",
+                // CONTAINER-NOT-GPO-01 (UC040-F58): a Group Policy object is a subclass of container in the directory, so the
+                // plain filter read it too and stored it as a container. It has its own class and step.
+                "container" => ContainerFilter,
                 "domaindns" => "(objectClass=domainDNS)",
                 "grouppolicycontainer" => "(objectClass=groupPolicyContainer)",
+                "msds-passwordsettings" => "(objectClass=msDS-PasswordSettings)",
                 "msds-groupmanagedserviceaccount" => "(objectClass=msDS-GroupManagedServiceAccount)",
                 "msds-managedserviceaccount" => "(objectClass=msDS-ManagedServiceAccount)",
                 "foreignsecurityprincipal" => "(objectClass=foreignSecurityPrincipal)",
