@@ -25,4 +25,12 @@ public static class MappingAutoFill
         }
         return added;
     }
+
+    /// <summary>What "Add new rows only" did, in words for the operator: how many rows it appended, and that nothing is kept until the project is saved.</summary>
+    public static string AddedNote(int added) => added switch
+    {
+        0 => "This step already maps every attribute of the template; nothing was added.",
+        1 => "Added 1 mapping the step did not have. Save changes to keep it.",
+        _ => $"Added {added} mappings the step did not have. Save changes to keep them."
+    };
 }

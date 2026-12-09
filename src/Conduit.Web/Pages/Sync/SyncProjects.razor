@@ -2096,6 +2096,14 @@
                             <i class="fas fa-wand-magic-sparkles me-1"></i>Auto-map for this class
                         </button>
                     </div>
+                    @* STEP-AUTOFILL-NOTE-01 (UC040-F78): what Add new rows only did is said here, in the dialog the button is in.
+                       It was written to the project form's error line, which this dialog covers. *@
+                    @if (stepAutoFillNote is { } autoFillNote && autoFillNote.StepId == smStepId)
+                    {
+                        <div class="col-md-12">
+                            <BrandNotice Tone="BrandNoticeTone.Info" Icon="fas fa-circle-info" OnDismiss="() => stepAutoFillNote = null">@autoFillNote.Text</BrandNotice>
+                        </div>
+                    }
                     @if (SinkIsIdentityCenter)
                     {
                         <div class="col-md-12">
@@ -2606,6 +2614,7 @@
 
 @code {
     private BrandConfirmationModal? confirmModal, replaceOrAddModal;
+    private (Guid StepId, string Text)? stepAutoFillNote;
     // BRAND-MODAL-01: the Edit dialog's hero header, handed to BrandModal.Header (the wizard keeps the plain title).
     private RenderFragment EditHero => @<text>
         @* IC-parity GREEN hero header (exact IdentityCenter SyncProjectWizard markup):
@@ -4384,6 +4393,7 @@
             return;
         }
         formError = string.Empty;
+        stepAutoFillNote = null;
 
         var current = GetStepMappings(stepId);
         var hasEdits = current.Any(m =>
@@ -4395,11 +4405,8 @@
                 "Replace all swaps in the mapped set for the step's object class. Add new rows only keeps your mappings and adds the ones that are not there yet."))
         {
             var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);
-            if (missing.Count == 0)
-            {
-                formError = "This step already maps every attribute of the template; nothing was added.";
-                return;
-            }
+            stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));
+            if (missing.Count == 0) return;
             current.AddRange(missing);
             if (fromTemplate) templateMappingIds.UnionWith(missing.Select(m => m.Id));
             stepMappings[stepId] = current;

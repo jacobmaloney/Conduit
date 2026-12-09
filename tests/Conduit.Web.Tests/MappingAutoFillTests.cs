@@ -65,4 +65,23 @@ public class MappingAutoFillTests
         Assert.Contains("MappingAutoFill.MissingFrom(mappingForm, suggested)", page);
         Assert.DoesNotContain("Cancel keeps what is there.\", BrandConfirmationModal.ConfirmIntent.Caution, \"Replace mappings\"", page);
     }
+
+    // STEP-AUTOFILL-NOTE-01 (UC040-F78)
+    [Theory]
+    [InlineData(0, "This step already maps every attribute of the template; nothing was added.")]
+    [InlineData(1, "Added 1 mapping the step did not have. Save changes to keep it.")]
+    [InlineData(7, "Added 7 mappings the step did not have. Save changes to keep them.")]
+    public void Add_new_rows_only_says_what_it_did(int added, string expected)
+        => Assert.Equal(expected, MappingAutoFill.AddedNote(added));
+
+    [Fact]
+    public void The_result_is_shown_in_the_steps_own_dialog_not_on_the_form_behind_it()
+    {
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
+        var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
+        Assert.Contains("stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));", page);
+        Assert.Contains("@if (stepAutoFillNote is { } autoFillNote && autoFillNote.StepId == smStepId)", page);
+        Assert.DoesNotContain("formError = \"This step already maps every attribute", page);
+    }
 }
