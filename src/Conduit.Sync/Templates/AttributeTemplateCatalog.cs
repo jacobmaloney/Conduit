@@ -251,6 +251,14 @@ public static class AttributeTemplateCatalog
             E("co", "Country", sourceOnly: true),
             E("homePhone", "HomePhone", sourceOnly: true),
             E("facsimileTelephoneNumber", "Fax", sourceOnly: true),
+            // UC040: the rest of the contact dialog, under the user template's names. objectCategory is the row that
+            // says a contact was read with these, so an empty pager reads as empty and not as never read.
+            E("physicalDeliveryOfficeName", "Office"),
+            E("postOfficeBox", "postOfficeBox", sourceOnly: true),
+            E("pager", "pager", sourceOnly: true),
+            E("ipPhone", "ipPhone", sourceOnly: true),
+            E("info", "info", sourceOnly: true),
+            E("objectCategory", "objectCategory", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "OrganizationalUnit")] = new[]
         {
