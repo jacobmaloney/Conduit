@@ -191,6 +191,10 @@ public static class AttributeTemplateCatalog
             // so without this entry AD groups carry no members). AD member values are
             // DNs — IC leaves them unresolved pending DN->objectGUID reconciliation.
             E("member", "member"),
+            // UC040: the group dialog's Notes, and the security identifier whose row tells the property pages the group
+            // was read with them. SOURCE-ONLY, as on a user: read from the directory, never written to one by a sync.
+            E("info", "info", sourceOnly: true),
+            E("objectSid", "objectSid", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Computer")] = new[]
         {
@@ -261,6 +265,15 @@ public static class AttributeTemplateCatalog
             E("managedBy", "ManagerSourceId"),
             E("gPLink", "GPLink"),
             E("gPOptions", "GPOptions", false, "Integer"),
+            // UC040: the address on the OU dialog's General tab (an OU keeps its street in street, not streetAddress),
+            // and objectCategory, which every object has: its row tells the property pages the OU was read with them.
+            // SOURCE-ONLY: read from the directory, never written to one by a sync.
+            E("street", "street", sourceOnly: true),
+            E("l", "City", sourceOnly: true),
+            E("st", "State", sourceOnly: true),
+            E("postalCode", "PostalCode", sourceOnly: true),
+            E("co", "Country", sourceOnly: true),
+            E("objectCategory", "objectCategory", sourceOnly: true),
         };
 
         // ───────────────── AD infrastructure classes (baseline) ─────────────────
@@ -601,6 +614,10 @@ public static class AttributeTemplateCatalog
             E("ownerCount", "ownerCount", false, "Integer", sinkOnly: true),
             E("ownerIds", "ownerIds", sinkOnly: true),
             E("ownerNames", "ownerNames", sinkOnly: true),
+            // UC040: a directory group's notes and security identifier, stored as attributes of the object under the
+            // directory's own names. SINK-ONLY: IdentityCenter takes them and never hands them to a directory by a sync.
+            E("info", "info", sinkOnly: true),
+            E("objectSid", "objectSid", sinkOnly: true),
         };
 
         // ─────────────────────────────── EntraID ────────────────────────────────
