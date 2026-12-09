@@ -241,7 +241,7 @@ public sealed class AdAgentWriteExecutor
             return operation switch
             {
                 OpSetAttributes => await DoSetAttributesAsync(sink, target, p, sourceConnectionName, ct),
-                OpSetManager => await DoSetManagerAsync(sink, target, p, ct),
+                OpSetManager => await DoSetManagerAsync(sink, target, p, sourceConnectionName, ct),
                 OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, ct),
                 OpEnable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: true, ct),
                 OpDisable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: false, ct),
@@ -595,16 +595,34 @@ public sealed class AdAgentWriteExecutor
 
     // ── SetManager ─────────────────────────────────────────────────────────
     private async Task<(bool, string)> DoSetManagerAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string sourceConnectionName, CancellationToken ct)
     {
-        // (5) manager is a user attribute.
-        if (!target.IsClass("user"))
-            return (false, "ApplyObjectWrite: SetManager target is not a user object.");
+        // (5) manager is an attribute of a user and of a contact; no other class takes it here.
+        if (!CanHaveManager(target.IsClass))
+            return (false, "ApplyObjectWrite: SetManager target is not a user or a contact.");
+        // CONTACT-MANAGER-01 (UC040-F63): a contact, and a computer (security review 2026-12-09: it had no guard here
+        // while its attributes did), is written under the rule every class but a plain user is written under
+        // (CLASS-ATTRIBUTE-WRITES-01): inside the permitted base DNs and outside the blocked containers, and never
+        // when the directory protects the object.
+        var plainUser = target.IsClass("user") && !target.IsClass("computer");
+        if (!plainUser)
+        {
+            var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+            if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+                return (false, string.Concat("ApplyObjectWrite: SetManager refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+            var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+            if (guarded)
+                return (false, $"ApplyObjectWrite: SetManager refused: {reason}");
+        }
 
         // The manager DN arrives under attributes["manager"]; null clears it.
+        // Read by the same case-insensitive name the key check below accepts (security review 2026-12-09): a key
+        // spelled "Manager" passed that check and was then not found here, which cleared the manager.
         string? managerDn = null;
-        if (p.Attributes is not null && p.Attributes.TryGetValue("manager", out var mv))
-            managerDn = JsonValueToString(mv);
+        if (p.Attributes is not null)
+            foreach (var entry in p.Attributes)
+                if (string.Equals(entry.Key, "manager", StringComparison.OrdinalIgnoreCase))
+                    managerDn = JsonValueToString(entry.Value);
 
         // (3) only 'manager' is permitted for this operation.
         if (p.Attributes is not null)
@@ -619,6 +637,9 @@ public sealed class AdAgentWriteExecutor
             ? $"SetManager cleared manager on {SafeDn(target)}."
             : $"SetManager updated manager on {SafeDn(target)}.");
     }
+
+    /// <summary>The classes whose manager this channel sets: a user (a computer is one in the directory's class chain) and a contact.</summary>
+    public static bool CanHaveManager(Func<string, bool> isClass) => isClass("user") || isClass("contact");
 
     // ── SetGroupOwner (GROUP-OWNER-01) ───────────────────────────────────────
     // The owner of an EXISTING group: the directory's managedBy, which a create could already set and

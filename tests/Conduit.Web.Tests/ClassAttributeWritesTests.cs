@@ -89,4 +89,35 @@ public class ClassAttributeWritesTests
         Assert.Equal(accepted, AdAgentWriteExecutor.DisplayNameRefusal(value) is null);
 
     private static string Root([CallerFilePath] string here = "") => Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
+
+    // CONTACT-MANAGER-01 (UC040-F63): a contact's manager is set through the same operation as a user's.
+    [Theory]
+    [InlineData("user", true)]
+    [InlineData("contact", true)]
+    [InlineData("group", false)]
+    [InlineData("organizationalUnit", false)]
+    [InlineData("container", false)]
+    public void Only_a_user_or_a_contact_has_a_manager(string objectClass, bool expected)
+        => Assert.Equal(expected, AdAgentWriteExecutor.CanHaveManager(c => string.Equals(c, objectClass, StringComparison.OrdinalIgnoreCase)));
+
+    [Fact]
+    public void A_contacts_manager_is_set_only_inside_the_permitted_containers_and_never_on_a_protected_object()
+    {
+        var source = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var start = source.IndexOf("private async Task<(bool, string)> DoSetManagerAsync(", StringComparison.Ordinal);
+        var end = source.IndexOf("public static bool CanHaveManager(", start, StringComparison.Ordinal);
+        var body = source.Substring(start, end - start);
+        // A plain user is the only target written without them; both guards sit in the branch for everything else, before the write.
+        Assert.Contains("var plainUser = target.IsClass(\"user\") && !target.IsClass(\"computer\");", body);
+        var branch = body.IndexOf("if (!plainUser)", StringComparison.Ordinal);
+        var contained = body.IndexOf("BaseDnContainment.IsContained(target.DistinguishedName, permitted)", StringComparison.Ordinal);
+        var guarded = body.IndexOf("sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct)", StringComparison.Ordinal);
+        var write = body.IndexOf("sink.SetAttributeByGuidAsync(p.ObjectGuid!, \"manager\", managerDn, ct)", StringComparison.Ordinal);
+        Assert.True(branch > 0 && branch < contained && contained < guarded && guarded < write);
+        // The operation still writes nothing but the manager.
+        Assert.Contains("SetManager only writes 'manager'", body);
+        // The value is read by the same case-insensitive name the key check accepts, so a miscased key cannot clear a manager.
+        Assert.Contains("string.Equals(entry.Key, \"manager\", StringComparison.OrdinalIgnoreCase)", body);
+        Assert.DoesNotContain("TryGetValue(\"manager\"", body);
+    }
 }
