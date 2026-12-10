@@ -1415,6 +1415,46 @@ public sealed class ActiveDirectorySink : IConnectorSink
     }
 
     /// <summary>
+    /// MOVE-SOURCE-BOUNDS-01: the objects a move must not carry: one the directory protects (adminCount is 1, which
+    /// covers the privileged groups and their members) or a domain controller's account (by its account flags or its
+    /// primary group).
+    /// </summary>
+    public const string ProtectedObjectFilter =
+        "(|(adminCount=1)(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864)(primaryGroupID=516)(primaryGroupID=521))";
+
+    /// <summary>
+    /// MOVE-SOURCE-BOUNDS-01: TRUE when the object, or anything under it, matches <see cref="ProtectedObjectFilter"/>.
+    /// One subtree search, asked for a single entry. A search that fails or cannot be made answers TRUE (fail
+    /// closed), so a tree that could not be looked through is never moved.
+    /// </summary>
+    public async Task<(bool Held, string Reason)> SubtreeHoldsProtectedObjectAsync(string objectGuid, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId);
+            if (tenant is null) return (true, "the connection could not be read.");
+            var creds = await ReadCredsAsync();
+            if (creds is null) return (true, "the connection has no credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+            var target = ResolveByGuid(conn, objectGuid);
+            if (target is null) return (true, "the object was not found.");
+
+            var req = new SearchRequest(target.DistinguishedName, ProtectedObjectFilter, SearchScope.Subtree, new[] { "distinguishedName" }) { SizeLimit = 1 };
+            SearchResponse resp;
+            try { resp = (SearchResponse)conn.SendRequest(req); }
+            catch (DirectoryOperationException ex) when (ex.Response is SearchResponse { Entries.Count: > 0 }) { return (true, "it is, or holds, a protected object or a domain controller."); }
+            return resp.Entries.Count > 0
+                ? (true, "it is, or holds, a protected object or a domain controller.")
+                : (false, "");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD subtree protection search failed (tenant={TenantId}); refusing", _tenantId);
+            return (true, "what it holds could not be read, so nothing was moved.");
+        }
+    }
+
+    /// <summary>
     /// Password-reset privileged guard: TRUE when the target is AdminSDHolder-protected
     /// (adminCount=1 — covers members of Domain/Enterprise/Schema Admins, Administrators,
     /// operators via SDProp) or a well-known built-in principal. Such accounts are NEVER

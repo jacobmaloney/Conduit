@@ -252,11 +252,11 @@ public sealed class AdAgentWriteExecutor
                 OpSetManager => await DoSetManagerAsync(sink, target, p, sourceConnectionName, ct),
                 OpSetGroupOwner => await DoSetGroupOwnerAsync(sink, target, p, OpSetGroupOwner, sourceConnectionName, ct),
                 OpSetManagedBy => await DoSetGroupOwnerAsync(sink, target, p, OpSetManagedBy, sourceConnectionName, ct),
-                OpEnable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: true, ct),
-                OpDisable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: false, ct),
+                OpEnable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: true, sourceConnectionName, ct),
+                OpDisable => await DoEnableAsync(sink, target, p.ObjectGuid!, enabled: false, sourceConnectionName, ct),
                 OpAddGroupMember => await DoMembershipAsync(sink, target, p, add: true, ct),
                 OpRemoveGroupMember => await DoMembershipAsync(sink, target, p, add: false, ct),
-                OpMoveObject => await DoMoveObjectAsync(sink, p, sourceConnectionName, ct),
+                OpMoveObject => await DoMoveObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpResetPasswordScramble => await DoResetPasswordAsync(sink, target, p, sourceConnectionName, sealedMode: false, ct),
                 OpResetPasswordSealed => await DoResetPasswordAsync(sink, target, p, sourceConnectionName, sealedMode: true, ct),
                 OpDeleteObject => await DoDeleteObjectAsync(sink, target, p, sourceConnectionName, ct),
@@ -495,7 +495,7 @@ public sealed class AdAgentWriteExecutor
     /// must never be steerable to arbitrary parts of the directory. The RDN is preserved by the sink.
     /// </summary>
     private async Task<(bool, string)> DoMoveObjectAsync(
-        ActiveDirectorySink sink, ApplyObjectWritePayload p, string sourceConnectionName, CancellationToken ct)
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string sourceConnectionName, CancellationToken ct)
     {
         var targetOu = p.TargetOu?.Trim();
         if (string.IsNullOrEmpty(targetOu))
@@ -507,6 +507,39 @@ public sealed class AdAgentWriteExecutor
         if (!BaseDnContainment.IsContained(targetOu, permitted))
             return (false,
                 $"MoveObject: targetOu is not within any permitted creation base DN for connection '{sourceConnectionName}' — refusing the move (deny-all containment).");
+
+        // MOVE-SOURCE-BOUNDS-01 (security review 2026-12-10): only the destination was checked, so an object could be
+        // taken from anywhere the bind account reaches (a domain controller out of its container, a protected
+        // account, a tree from a blocked container) into a permitted one, changing which policies and delegations
+        // apply to it. The object moved now keeps the refusals a rename keeps: it lies strictly below a permitted
+        // base and outside every blocked container, it is not a privileged group, a protected or built-in account
+        // or a domain controller, and it does not hold a blocked container.
+        if (!BaseDnContainment.IsStrictlyBelow(target.DistinguishedName, permitted))
+            return (false, BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName) is string whySource
+                ? string.Concat("MoveObject refused: ", whySource)
+                : "MoveObject refused: a permitted container itself is not moved.");
+        if (HoldsBlockedContainer(target.DistinguishedName, permitted))
+            return (false, "MoveObject refused: the object holds a container where changes are blocked.");
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var whyGroup))
+            return (false, $"MoveObject refused: privileged group ({whyGroup}).");
+        // Second review 2026-12-10: the protection check is for every class (a group nested in a privileged one
+        // carries adminCount too), a built-in account is known by its RID as well as its name (a renamed Guest),
+        // and a container is looked through, because one move carries everything under it.
+        if (target.Rid is 500 or 501 or 502)
+            return (false, "MoveObject refused: the account is one of the directory's built-in accounts (Administrator, Guest, krbtgt).");
+        var (guarded, reason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+        if (guarded)
+            return (false, $"MoveObject refused: {reason}");
+        var (holdsProtected, whyHeld) = await sink.SubtreeHoldsProtectedObjectAsync(p.ObjectGuid!, ct);
+        if (holdsProtected)
+            return (false, $"MoveObject refused: {whyHeld}");
+        if (target.IsClass("computer"))
+        {
+            var flags = await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { "userAccountControl", "primaryGroupID" }, ct);
+            if (flags is null || !flags.TryGetValue("userAccountControl", out var uac) || !flags.TryGetValue("primaryGroupID", out var primaryGroup)
+                || !IsMemberComputerAccount(uac, primaryGroup))
+                return (false, "MoveObject refused: the computer is a domain controller, or its account flags could not be read.");
+        }
 
         var result = await sink.MoveAsync(p.ObjectGuid!, targetOu, ct);
         if (result.Outcome != ProvisionOutcome.Success)
@@ -832,12 +865,69 @@ public sealed class AdAgentWriteExecutor
     }
 
     // ── Enable / Disable ─────────────────────────────────────────────────────
-    private async Task<(bool, string)> DoEnableAsync(
-        ActiveDirectorySink sink, AdResolvedObject target, string objectGuid, bool enabled, CancellationToken ct)
+    /// <summary>
+    /// ACCOUNT-STATE-BOUNDS-01: why an account is not enabled or disabled from a console, or null when it may be.
+    /// The account's facts are read fresh from the directory; facts that could not be read refuse (fail closed).
+    /// A built-in account (Administrator, Guest, krbtgt: by RID or by name) is refused both ways. A protected
+    /// account (adminCount is 1) is refused for Enable only. A computer must be a member computer, both ways.
+    /// </summary>
+    public static string? AccountStateRefusal(bool enabling, bool isComputer, IReadOnlyDictionary<string, string?>? facts, uint? rid, string? samAccountName)
     {
+        if (facts is null) return "the account could not be read, so nothing was changed.";
+        if (rid is 500 or 501 or 502
+            || string.Equals(samAccountName, "Administrator", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(samAccountName, "Guest", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(samAccountName, "krbtgt", StringComparison.OrdinalIgnoreCase))
+            return "the account is one of the directory's built-in accounts (Administrator, Guest, krbtgt).";
+        // Every account carries userAccountControl. Its absence means the read returned nothing useful (the bind
+        // account may not read this object), and then a missing adminCount proves nothing.
+        if (!facts.TryGetValue("userAccountControl", out var uac) || !int.TryParse(uac, System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out _))
+            return "the account's flags could not be read, so nothing was changed.";
+        if (isComputer)
+        {
+            if (!facts.TryGetValue("primaryGroupID", out var primaryGroup) || !IsMemberComputerAccount(uac, primaryGroup))
+                return "the computer is a domain controller, or its account flags could not be read.";
+        }
+        facts.TryGetValue("adminCount", out var adminCount);
+        if (enabling && string.Equals(adminCount?.Trim(), "1", StringComparison.Ordinal))
+            return "the account is protected by the directory (adminCount is 1). A protected account is not enabled from here; it can be disabled.";
+        return null;
+    }
+
+    /// <summary>
+    /// MOVE-SOURCE-BOUNDS-01: true when a blocked container lies at or below the object, so moving the object would
+    /// carry the blocked container with it. A block that cannot be read counts as held (fail closed).
+    /// </summary>
+    public static bool HoldsBlockedContainer(string? sourceDn, CreationScope scope)
+    {
+        if (scope.Blocked is null) return false;
+        foreach (var blocked in scope.Blocked)
+        {
+            if (!BaseDnContainment.IsWellFormedDn(blocked)) return true;
+            if (BaseDnContainment.IsContained(blocked, new[] { sourceDn ?? string.Empty })) return true;
+        }
+        return false;
+    }
+
+    private async Task<(bool, string)> DoEnableAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, string objectGuid, bool enabled, string sourceConnectionName, CancellationToken ct)
+    {
+        var op = enabled ? "Enable" : "Disable";
         // (5) Enable/Disable only apply to a user account, never a group.
         if (!target.IsClass("user"))
-            return (false, $"ApplyObjectWrite: {(enabled ? "Enable" : "Disable")} target is not a user object.");
+            return (false, $"ApplyObjectWrite: {op} target is not a user object.");
+
+        // ACCOUNT-STATE-BOUNDS-01 (security review 2026-12-10; Jacob's two decisions the same day). Until now this
+        // operation reached every account the bind account can write: one in a blocked container, a protected
+        // administrator, krbtgt, a domain controller. It now keeps the refusals a password reset and an unlock keep,
+        // with one difference he chose: a protected account may be DISABLED (an administrator who leaves is cut
+        // off), never enabled; the three built-in accounts are refused both ways.
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false, string.Concat($"ApplyObjectWrite: {op} refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+        var facts = await sink.ReadAttributesByGuidAsync(objectGuid, new[] { "adminCount", "userAccountControl", "primaryGroupID" }, ct);
+        if (AccountStateRefusal(enabled, target.IsClass("computer"), facts, target.Rid, target.SamAccountName) is string refusal)
+            return (false, $"ApplyObjectWrite: {op} refused: {refusal}");
 
         // (9) the sink re-resolves the GUID again and flips ACCOUNTDISABLE.
         var r = await sink.SetEnabledByGuidAsync(objectGuid, enabled, ct);
