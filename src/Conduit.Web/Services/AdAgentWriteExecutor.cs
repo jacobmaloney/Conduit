@@ -47,6 +47,12 @@ public sealed class AdAgentWriteExecutor
     private const string OpSetGroupOwner = "SetGroupOwner";
     /// <summary>MANAGED-BY-01: set or clear who a group, an organizational unit or a computer is managed by (managedBy). SetGroupOwner under the same rules, for the three classes the directory's "Managed By" page serves.</summary>
     private const string OpSetManagedBy = "SetManagedBy";
+    /// <summary>SPN-WRITE-01: add one service principal name to an account. Its own operation: the attribute is multi-valued, so it is never on the SetAttributes list (a replace would drop the other names).</summary>
+    private const string OpAddServicePrincipalName = "AddServicePrincipalName";
+    /// <summary>SPN-WRITE-01: remove one service principal name from an account.</summary>
+    private const string OpRemoveServicePrincipalName = "RemoveServicePrincipalName";
+    /// <summary>The longest service principal name taken.</summary>
+    public const int MaxServicePrincipalNameLength = 256;
     private const string OpAddGroupMember = "AddGroupMember";
     private const string OpRemoveGroupMember = "RemoveGroupMember";
     private const string OpMoveObject = "MoveObject";
@@ -64,7 +70,7 @@ public sealed class AdAgentWriteExecutor
 
     private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
     {
-        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
+        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddServicePrincipalName, OpRemoveServicePrincipalName, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
         OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount, OpRenameObject,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
@@ -257,6 +263,8 @@ public sealed class AdAgentWriteExecutor
                 OpClearPasswordNeverExpires => await DoClearPasswordNeverExpiresAsync(sink, target, p.ObjectGuid!, ct),
                 OpUnlockAccount => await DoUnlockAccountAsync(sink, target, p.ObjectGuid!, sourceConnectionName, ct),
                 OpRenameObject => await DoRenameObjectAsync(sink, target, p, sourceConnectionName, ct),
+                OpAddServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: true, sourceConnectionName, ct),
+                OpRemoveServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: false, sourceConnectionName, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
             };
@@ -874,6 +882,108 @@ public sealed class AdAgentWriteExecutor
     }
 
     /// <summary>
+    /// SPN-WRITE-01 (IdentityCenter UC040-F87; Jacob 2026-12-10: "write through job server"): one service principal
+    /// name added to or removed from an account. A name on an account decides who a service ticket is issued for and
+    /// makes the account's password a target for offline guessing, so every class is held to the rule the classes
+    /// other than a plain user are written under: inside the permitted base DNs, never a protected or built-in
+    /// account, never a domain controller. The name's shape is checked here; that no other object holds it, by the sink.
+    /// </summary>
+    private async Task<(bool, string)> DoServicePrincipalNameAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, bool add, string sourceConnectionName, CancellationToken ct)
+    {
+        var op = add ? OpAddServicePrincipalName : OpRemoveServicePrincipalName;
+        // (5) an account: a user, a computer or a managed service account (all carry the user class). Not a group, a contact or a container.
+        if (!target.IsClass("user"))
+            return (false, $"ApplyObjectWrite: {op} target is not an account.");
+
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false, string.Concat($"ApplyObjectWrite: {op} refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+        var (guarded, guardReason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+        if (guarded)
+            return (false, $"ApplyObjectWrite: {op} refused: {guardReason}");
+        if (target.IsClass("computer"))
+        {
+            var flags = await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { "userAccountControl", "primaryGroupID" }, ct);
+            if (flags is null || !flags.TryGetValue("userAccountControl", out var uac) || !flags.TryGetValue("primaryGroupID", out var primaryGroup)
+                || !IsMemberComputerAccount(uac, primaryGroup))
+                return (false, $"ApplyObjectWrite: {op} refused: the computer is a domain controller, or its account flags could not be read.");
+        }
+
+        // (3) the name and nothing else.
+        if (p.Attributes is { Count: > 0 })
+            return (false, $"ApplyObjectWrite: {op} takes the name as servicePrincipalName and writes no other attribute.");
+        var name = p.ServicePrincipalName?.Trim();
+        if (!IsValidServicePrincipalName(name))
+            return (false, $"ApplyObjectWrite: {op} refused: the name is not a service principal name (service/host, service/host:port or service/host/name, up to {MaxServicePrincipalNameLength} characters; letters, digits and - . _ : $ only).");
+        // Security review 2026-12-10: the directory's own service classes are not given to an account from a console
+        // (HOST only to a computer). A removal of one is allowed: taking a wrong name off is the repair.
+        if (add && ReservedServiceClass(name!) is { } reserved && !(reserved.Equals("HOST", StringComparison.OrdinalIgnoreCase) && target.IsClass("computer")))
+            return (false, $"ApplyObjectWrite: {op} refused: the service class '{reserved}' is the directory's own and is not given to an account from a console.");
+        // Delegation, trust and managed service accounts, and any account in a privileged group by its own token
+        // groups (adminCount lags a new membership by up to an hour).
+        var (spnGuarded, spnGuardReason) = await sink.IsServicePrincipalNameGuardedAsync(p.ObjectGuid!, ServicePrincipalNamePrivilegedRids, ct);
+        if (spnGuarded)
+            return (false, $"ApplyObjectWrite: {op} refused: {spnGuardReason}");
+
+        var r = await sink.ModifyServicePrincipalNameByGuidAsync(p.ObjectGuid!, name!, add, ct);
+        if (r.Outcome == SinkWriteOutcome.Failed)
+            return (false, $"ApplyObjectWrite: {op} failed: {r.ErrorMessage}");
+        var already = r.Outcome == SinkWriteOutcome.Skipped;
+        return (true, add
+            ? (already ? $"{SafeDn(target)} already holds the service principal name." : $"Added the service principal name to {SafeDn(target)}.")
+            : (already ? $"{SafeDn(target)} did not hold the service principal name." : $"Removed the service principal name from {SafeDn(target)}."));
+    }
+
+    /// <summary>
+    /// A service principal name as the directory writes them: a service class, a host, and optionally a port or a
+    /// service name (class/host, class/host:port, class/host/name). No whitespace or control characters, no empty
+    /// part, at most two slashes, within the length taken.
+    /// </summary>
+    public static bool IsValidServicePrincipalName(string? name)
+    {
+        if (string.IsNullOrEmpty(name) || name.Length > MaxServicePrincipalNameLength) return false;
+        foreach (var c in name)
+            if (char.IsWhiteSpace(c) || char.IsControl(c) || char.GetUnicodeCategory(c) == System.Globalization.UnicodeCategory.Format) return false;
+        var parts = name.Split('/');
+        if (parts.Length is < 2 or > 3) return false;
+        foreach (var part in parts)
+            if (part.Length == 0) return false;
+        foreach (var c in parts[0])
+            if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.')) return false;
+        // The host and the service name: ASCII letters and digits and - . _ : $ only. No look-alike letters, and no
+        // semicolon (the catalog joins an account's names with one).
+        for (var i = 1; i < parts.Length; i++)
+            foreach (var c in parts[i])
+                if (!(char.IsAsciiLetterOrDigit(c) || c is '-' or '_' or '.' or ':' or '$')) return false;
+        return true;
+    }
+
+    /// <summary>
+    /// The service classes the directory registers for itself: the ticket-granting and password-change services, a
+    /// domain controller's directory, catalog, name and replication services, and HOST (which stands for every
+    /// built-in service on a computer).
+    /// </summary>
+    private static readonly HashSet<string> ReservedServiceClasses = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "krbtgt", "kadmin", "ldap", "GC", "DNS", "RestrictedKrbHost", "HOST", "E3514235-4B06-11D1-AB04-00C04FC2DCD2"
+    };
+
+    /// <summary>The name's service class when it is one the directory registers for itself; null otherwise.</summary>
+    public static string? ReservedServiceClass(string name)
+    {
+        var cls = name.Split('/')[0];
+        return ReservedServiceClasses.Contains(cls) ? cls : null;
+    }
+
+    /// <summary>
+    /// Well-known RIDs whose members are not given a service principal name from a console: Domain, Schema and
+    /// Enterprise Admins, Group Policy Creator Owners, the domain controller groups, and the built-in Administrators,
+    /// Account, Server, Print and Backup Operators.
+    /// </summary>
+    public static readonly IReadOnlyCollection<uint> ServicePrincipalNamePrivilegedRids = new HashSet<uint> { 512, 516, 518, 519, 520, 521, 544, 548, 549, 550, 551 };
+
+    /// <summary>
     /// RENAME-01: a user, group or contact gets a new name where it is. Not a computer, and not an organizational unit
     /// or a container: a container's name is part of every path under it, and a rename of one is a move of its subtree.
     /// The name is refused when it is empty, longer than the directory allows, or holds a control character; the sink
@@ -1042,6 +1152,8 @@ public sealed class AdAgentWriteExecutor
         [JsonPropertyName("ownerObjectGuid")] public string? OwnerObjectGuid { get; set; }
         // GROUP-OWNER-01: remove the owner. Explicit, so an omitted owner is a refusal and not a clear.
         [JsonPropertyName("clearOwner")] public bool? ClearOwner { get; set; }
+        // SPN-WRITE-01: the one service principal name to add or remove.
+        [JsonPropertyName("servicePrincipalName")] public string? ServicePrincipalName { get; set; }
         // EXCHANGE-RECIPIENTS-01: the recipient inputs, validated by ExchangeRecipientPlan before any cmdlet runs.
         [JsonPropertyName("alias")] public string? Alias { get; set; }
         [JsonPropertyName("primarySmtpAddress")] public string? PrimarySmtpAddress { get; set; }

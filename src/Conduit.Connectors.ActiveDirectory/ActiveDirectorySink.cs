@@ -816,6 +816,156 @@ public sealed class ActiveDirectorySink : IConnectorSink
     public async Task<SinkWriteResult> RemoveGroupMemberAsync(string groupObjectGuid, string memberObjectGuid, CancellationToken cancellationToken)
         => await ModifyMembershipByGuidAsync(groupObjectGuid, memberObjectGuid, DirectoryAttributeOperation.Delete, cancellationToken);
 
+    /// <summary>
+    /// SPN-WRITE-01: add or remove ONE service principal name on the GUID-resolved object, as a delta on the
+    /// multi-valued attribute (never a replace, which would drop the names the caller did not list). Idempotent: an
+    /// add of a name the object already holds and a removal of one it does not are Skipped.
+    /// An add first searches the domain for the name on another object and refuses when one holds it, or when that
+    /// search cannot be made: two accounts with one name break Kerberos for the service, and the directory does not
+    /// refuse the duplicate for an administrator. The search is the domain this connection binds to, not the forest.
+    /// The caller has validated the name's shape and its right to write it.
+    /// </summary>
+    public async Task<SinkWriteResult> ModifyServicePrincipalNameByGuidAsync(string objectGuid, string servicePrincipalName, bool add, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId)
+                ?? throw new InvalidOperationException("Tenant not found.");
+            var creds = await ReadCredsAsync()
+                ?? throw new InvalidOperationException("No 'ldap' credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+
+            var target = ResolveByGuid(conn, objectGuid);
+            if (target is null) return SinkWriteResult.Fail($"objectGUID '{objectGuid}' resolved to no AD object.");
+
+            if (add)
+            {
+                // The whole domain or nothing (security review 2026-12-10): a configured scope base would search
+                // less than the domain and call the name free.
+                var searchBase = QueryRootDseDefaultNamingContext(conn);
+                if (string.IsNullOrWhiteSpace(searchBase))
+                    return SinkWriteResult.Fail("the directory could not be searched for the name, so it was not added.");
+                SearchResponse held;
+                try
+                {
+                    // A name whose host is a domain controller is never given to another account: the controller
+                    // answers for every service class on its host through the directory's own aliases, and a name
+                    // on another account would take those tickets. Matched on the controller's DNS name and account
+                    // name (SERVER_TRUST_ACCOUNT or PARTIAL_SECRETS_ACCOUNT).
+                    var host = ServicePrincipalNameHost(servicePrincipalName);
+                    var shortHost = host.Split('.')[0];
+                    var controllers = (SearchResponse)conn.SendRequest(new SearchRequest(searchBase,
+                        $"(&(objectCategory=computer)(|(dNSHostName={EscapeFilter(host)})(sAMAccountName={EscapeFilter(shortHost)}$))(|(userAccountControl:1.2.840.113556.1.4.803:=8192)(userAccountControl:1.2.840.113556.1.4.803:=67108864)))",
+                        SearchScope.Subtree, new[] { "distinguishedName" }));
+                    foreach (SearchResultEntry entry in controllers.Entries)
+                        if (!string.Equals(entry.DistinguishedName, target.DistinguishedName, StringComparison.OrdinalIgnoreCase))
+                            return SinkWriteResult.Fail("the host in the name is a domain controller.");
+
+                    held = (SearchResponse)conn.SendRequest(new SearchRequest(searchBase,
+                        $"(servicePrincipalName={EscapeFilter(servicePrincipalName)})", SearchScope.Subtree, new[] { "distinguishedName" }));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "AD service principal name search failed (tenant={TenantId}); the add is refused.", _tenantId);
+                    return SinkWriteResult.Fail("the directory could not be searched for the name, so it was not added.");
+                }
+                foreach (SearchResultEntry entry in held.Entries)
+                    if (!string.Equals(entry.DistinguishedName, target.DistinguishedName, StringComparison.OrdinalIgnoreCase))
+                        return SinkWriteResult.Fail("the name is already registered on another object in this domain.");
+            }
+
+            var mod = new DirectoryAttributeModification
+            {
+                Name = "servicePrincipalName",
+                Operation = add ? DirectoryAttributeOperation.Add : DirectoryAttributeOperation.Delete
+            };
+            mod.Add(servicePrincipalName);
+            try
+            {
+                conn.SendRequest(new ModifyRequest(target.DistinguishedName, mod));
+                return SinkWriteResult.Ok(SinkWriteOutcome.Updated);
+            }
+            catch (DirectoryOperationException dex) when (add && dex.Response is { ResultCode: ResultCode.AttributeOrValueExists })
+            {
+                return SinkWriteResult.Ok(SinkWriteOutcome.Skipped);
+            }
+            catch (DirectoryOperationException dex) when (!add && dex.Response is { ResultCode: ResultCode.NoSuchAttribute })
+            {
+                return SinkWriteResult.Ok(SinkWriteOutcome.Skipped);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "AD service principal name {Op} failed (tenant={TenantId})", add ? "add" : "remove", _tenantId);
+            return SinkWriteResult.Fail(ex.Message);
+        }
+    }
+
+    /// <summary>The host of a service principal name: the part after the class, without a port. "MSSQLSvc/sql01.example.test:1433" gives "sql01.example.test".</summary>
+    public static string ServicePrincipalNameHost(string servicePrincipalName)
+    {
+        var parts = (servicePrincipalName ?? string.Empty).Split('/');
+        var host = parts.Length > 1 ? parts[1] : string.Empty;
+        var colon = host.IndexOf(':');
+        return colon >= 0 ? host[..colon] : host;
+    }
+
+    /// <summary>
+    /// SPN-WRITE-01 (security review 2026-12-10): why an account must not be given or lose a service principal name
+    /// from a console, beyond the protected-account guard; false with no reason when none applies. True, with the
+    /// reason, for: an account trusted for delegation or with constrained delegation set (a new name changes what it
+    /// can be delegated to); an inter-domain trust account; a managed service account (the directory writes its
+    /// names); a member, directly or through nesting, of a privileged group, read from the account's own token groups
+    /// so an account added to one within the hour (before the directory stamps adminCount) is caught. Unreadable
+    /// refuses.
+    /// </summary>
+    public async Task<(bool Guarded, string Reason)> IsServicePrincipalNameGuardedAsync(string objectGuid, IReadOnlyCollection<uint> privilegedRids, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (!Guid.TryParse(objectGuid, out var g)) return (true, "objectGuid is not a GUID.");
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId)
+                ?? throw new InvalidOperationException("Tenant not found.");
+            var creds = await ReadCredsAsync()
+                ?? throw new InvalidOperationException("No 'ldap' credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+
+            var resp = (SearchResponse)conn.SendRequest(new SearchRequest($"<GUID={g}>", "(objectClass=*)", SearchScope.Base,
+                new[] { "userAccountControl", "msDS-AllowedToDelegateTo", "objectClass", "tokenGroups" }));
+            if (resp.Entries.Count == 0) return (true, "target not found.");
+            var e = resp.Entries[0];
+
+            if (e.Attributes.Contains("objectClass"))
+                foreach (var cls in e.Attributes["objectClass"].GetValues(typeof(string)))
+                    if (cls is string c && (c.Equals("msDS-GroupManagedServiceAccount", StringComparison.OrdinalIgnoreCase) || c.Equals("msDS-ManagedServiceAccount", StringComparison.OrdinalIgnoreCase)))
+                        return (true, "the account is a managed service account; the directory writes its names.");
+
+            if (!e.Attributes.Contains("userAccountControl") || !int.TryParse(e.Attributes["userAccountControl"][0]?.ToString(), out var uac))
+                return (true, "the account's flags could not be read.");
+            const int TrustedForDelegation = 0x80000, TrustedToAuthForDelegation = 0x1000000, InterdomainTrust = 0x0800;
+            if ((uac & (TrustedForDelegation | TrustedToAuthForDelegation)) != 0 || e.Attributes.Contains("msDS-AllowedToDelegateTo"))
+                return (true, "the account is trusted for delegation.");
+            if ((uac & InterdomainTrust) != 0)
+                return (true, "the account is a trust account.");
+
+            if (!e.Attributes.Contains("tokenGroups"))
+                return (true, "the account's group membership could not be read.");
+            foreach (var raw in e.Attributes["tokenGroups"].GetValues(typeof(byte[])))
+            {
+                if (raw is not byte[] sid || sid.Length < 12) continue;
+                var rid = BitConverter.ToUInt32(sid, sid.Length - 4);
+                if (privilegedRids.Contains(rid))
+                    return (true, $"the account is a member of a privileged group (well-known RID {rid}).");
+            }
+            return (false, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD service principal name guard read failed (tenant={TenantId}); the change is refused.", _tenantId);
+            return (true, "the account could not be read, so the change is refused.");
+        }
+    }
+
     private async Task<SinkWriteResult> ModifyMembershipByGuidAsync(
         string groupObjectGuid, string memberObjectGuid, DirectoryAttributeOperation op, CancellationToken cancellationToken)
     {
