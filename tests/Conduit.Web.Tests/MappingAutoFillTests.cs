@@ -100,4 +100,25 @@ public class MappingAutoFillTests
         Assert.Contains("if (choice is null) return;", page);
         Assert.True(page.IndexOf("if (stepChoice is null) return;", StringComparison.Ordinal) < page.IndexOf("var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);", StringComparison.Ordinal));
     }
+
+    [Fact]
+    public void A_step_is_told_what_the_template_holds_that_it_does_not_map()
+    {
+        // STEP-TEMPLATE-GAINED-01 (IdentityCenter UC040-F70).
+        Assert.Null(MappingAutoFill.GainedNote(Array.Empty<string>(), "contact"));
+        Assert.Equal("The template for contact has 1 attribute this step does not map: pager. Auto-Fill Mappings, then Add new rows only, adds them.",
+            MappingAutoFill.GainedNote(new[] { "pager" }, "contact"));
+        Assert.Equal("The template for contact has 3 attributes this step does not map: pager, ipPhone, info. Auto-Fill Mappings, then Add new rows only, adds them.",
+            MappingAutoFill.GainedNote(new[] { "pager", "ipPhone", "info" }, "contact"));
+        Assert.Equal("The template for user has 7 attributes this step does not map: a, b, c, d, e and 2 more. Auto-Fill Mappings, then Add new rows only, adds them.",
+            MappingAutoFill.GainedNote(new[] { "a", "b", "c", "d", "e", "f", "g" }, "user"));
+
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
+        var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
+        // Only a step that owns its mappings, has rows, and takes them from a template.
+        Assert.Contains("@if (!mmInherit && TemplateGainedNote(mmStepId, mmRows) is { } mmGained)", page);
+        Assert.Contains("if (rows.Count == 0 || StepById(stepId) is not { } step) return null;", page);
+        Assert.Contains("if (Conduit.Web.Services.FileToPeopleMapping.Applies(src, snk, form.SinkTable)) return null;", page);
+    }
 }

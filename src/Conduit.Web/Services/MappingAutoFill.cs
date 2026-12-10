@@ -26,6 +26,22 @@ public static class MappingAutoFill
         return added;
     }
 
+    /// <summary>
+    /// STEP-TEMPLATE-GAINED-01 (IdentityCenter UC040-F70): what the template for a step's class holds that the step does
+    /// not map, in words for the operator; null when there is nothing. Names at most five targets, then counts the rest.
+    /// It states a difference, not a fault: a row removed on purpose is listed too.
+    /// </summary>
+    public static string? GainedNote(IReadOnlyList<string> unmappedTargets, string objectClass)
+    {
+        if (unmappedTargets.Count == 0) return null;
+        var named = string.Join(", ", unmappedTargets.Take(5));
+        var rest = unmappedTargets.Count - 5;
+        return string.Concat(
+            "The template for ", objectClass, unmappedTargets.Count == 1 ? " has 1 attribute this step does not map: " : string.Concat(" has ", unmappedTargets.Count, " attributes this step does not map: "),
+            named, rest > 0 ? string.Concat(" and ", rest, " more") : string.Empty,
+            ". Auto-Fill Mappings, then Add new rows only, adds them.");
+    }
+
     /// <summary>What "Add new rows only" did, in words for the operator: how many rows it appended, and that nothing is kept until the project is saved.</summary>
     public static string AddedNote(int added) => added switch
     {

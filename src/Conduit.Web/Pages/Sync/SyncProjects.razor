@@ -2013,6 +2013,12 @@
             {
                 <BrandNotice Tone="BrandNoticeTone.Info" Icon="fas fa-circle-info" OnDismiss="() => stepAutoFillNote = null" Class="mb-2">@mmAutoFillNote.Text</BrandNotice>
             }
+            @* STEP-TEMPLATE-GAINED-01 (UC040-F70): a step that owns its mappings is told what the template for its class
+               holds that it does not map (the template gained rows since the step was mapped, or a row was removed). *@
+            @if (!mmInherit && TemplateGainedNote(mmStepId, mmRows) is { } mmGained)
+            {
+                <BrandNotice Tone="BrandNoticeTone.Info" Icon="fas fa-circle-plus" Class="mb-2">@mmGained</BrandNotice>
+            }
 
             @* MAP-EDITOR-CONDUIT-01: the shared mapping editor. A row is "target attribute <- {source} | step | step", the
                saved source + transform chain written as one expression (MappingRowExpression), so what it shows is what runs. *@
@@ -4364,6 +4370,22 @@
     /// what makes object class a step-level decision — each step gets the mappings
     /// for its own class.
     /// </summary>
+    /// <summary>
+    /// STEP-TEMPLATE-GAINED-01 (UC040-F70): the sentence naming what the template for this step's class maps and the
+    /// step does not; null when nothing, when the step has no rows of its own yet, or when its rows do not come from a
+    /// template (a file of people is proposed from the file's own columns).
+    /// </summary>
+    private string? TemplateGainedNote(Guid stepId, IReadOnlyCollection<AttributeMapping> rows)
+    {
+        if (rows.Count == 0 || StepById(stepId) is not { } step) return null;
+        if (!tenantById.TryGetValue(form.SourceTenantId, out var src) || string.IsNullOrWhiteSpace(src.SystemType)) return null;
+        tenantById.TryGetValue(form.SinkTenantId, out var snk);
+        if (Conduit.Web.Services.FileToPeopleMapping.Applies(src, snk, form.SinkTable)) return null;
+        var stepClass = string.IsNullOrWhiteSpace(step.ObjectClass) ? "User" : step.ObjectClass!;
+        var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(rows, AttributeMapper.BuildMappings(src.SystemType, snk?.SystemType ?? string.Empty, stepClass));
+        return Conduit.Web.Services.MappingAutoFill.GainedNote(missing.Select(m => m.SinkAttribute ?? string.Empty).ToList(), stepClass);
+    }
+
     private async Task AutoMapStepForClass(Guid stepId)
     {
         var step = StepById(stepId);
