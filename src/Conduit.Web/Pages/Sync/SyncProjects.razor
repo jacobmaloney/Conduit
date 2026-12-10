@@ -4408,8 +4408,14 @@
         // STEP-AUTOFILL-ADD-01 (UC040-F70): a step that already has rows is asked the question the project form asks.
         // "Add new rows only" keeps every row as it is and appends what the template has gained since; nothing is saved
         // until Save changes either way.
-        if (hasEdits && !await replaceOrAddModal!.ShowAsync("Replace this step's mappings?",
-                "Replace all swaps in the mapped set for the step's object class. Add new rows only keeps your mappings and adds the ones that are not there yet."))
+        // CONFIRM-CHOICE-01 (UC040-F78): closing the question without choosing changes nothing. It used to answer the
+        // same as "Add new rows only".
+        bool? stepChoice = hasEdits
+            ? await replaceOrAddModal!.ShowChoiceAsync("Replace this step's mappings?",
+                "Replace all swaps in the mapped set for the step's object class. Add new rows only keeps your mappings and adds the ones that are not there yet.")
+            : true;
+        if (stepChoice is null) return;
+        if (stepChoice == false)
         {
             var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);
             stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));
@@ -5798,8 +5804,11 @@
         var replace = !hasEdits;
         if (hasEdits)
         {
-            replace = await replaceOrAddModal!.ShowAsync("Replace the existing mappings?",
+            // CONFIRM-CHOICE-01 (UC040-F78): closing the question without choosing changes nothing.
+            var choice = await replaceOrAddModal!.ShowChoiceAsync("Replace the existing mappings?",
                 "Replace all swaps in the auto-mapped set. Add new rows only keeps your mappings and adds the ones that are not there yet.");
+            if (choice is null) return;
+            replace = choice.Value;
         }
 
         if (replace)

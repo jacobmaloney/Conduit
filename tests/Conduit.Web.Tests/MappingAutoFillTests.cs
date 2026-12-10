@@ -86,4 +86,18 @@ public class MappingAutoFillTests
         Assert.Contains("@if (stepAutoFillNote is { } mmAutoFillNote && mmAutoFillNote.StepId == mmStepId)", page);
         Assert.DoesNotContain("formError = \"This step already maps every attribute", page);
     }
+
+    [Fact]
+    public void Closing_the_replace_or_add_question_without_choosing_changes_nothing()
+    {
+        // CONFIRM-CHOICE-01 (IdentityCenter UC040-F78): the close button used to answer the same as "Add new rows only".
+        var dir = AppContext.BaseDirectory;
+        while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
+        var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
+        Assert.DoesNotContain("replaceOrAddModal!.ShowAsync(", page);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(page, "replaceOrAddModal![.]ShowChoiceAsync[(]").Count);
+        Assert.Contains("if (stepChoice is null) return;", page);
+        Assert.Contains("if (choice is null) return;", page);
+        Assert.True(page.IndexOf("if (stepChoice is null) return;", StringComparison.Ordinal) < page.IndexOf("var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);", StringComparison.Ordinal));
+    }
 }
