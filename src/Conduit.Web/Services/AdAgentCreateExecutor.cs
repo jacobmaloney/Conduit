@@ -91,8 +91,16 @@ public sealed class AdAgentCreateExecutor
         "displayName", "manager", "managerExternalId"
     };
 
-    private static bool IsRejectedAttributeKey(string key) =>
-        ForbiddenAttributeKeys.Contains(key) || ReservedStructuralKeys.Contains(key);
+    // CREATE-NO-MEMBERS-01 (2026-12-10): the sink's group add reads "member" / "members" from the object it is handed
+    // (the sync engine's group create sets them). From a create COMMAND that would be a membership written with none
+    // of the membership operation's checks (the member resolved by objectGUID, the privileged-group rule, the caller's
+    // right to manage the group's members). A console create never names members; they are added afterwards, by
+    // AddGroupMember.
+    private static readonly HashSet<string> MembershipKeys = new(StringComparer.OrdinalIgnoreCase) { "member", "members" };
+
+    /// <summary>True for a bag key a create command may not carry: password and enable shapes, location and identity keys, and members.</summary>
+    public static bool IsRejectedAttributeKey(string key) =>
+        ForbiddenAttributeKeys.Contains(key) || ReservedStructuralKeys.Contains(key) || MembershipKeys.Contains(key);
 
     private readonly IEnumerable<IConnectorAdapter> _adapters;
     private readonly SinkConnectionCredentialMapRepository _credentialMap;
@@ -174,7 +182,7 @@ public sealed class AdAgentCreateExecutor
             foreach (var key in p.Attributes.Keys)
             {
                 if (IsRejectedAttributeKey(key))
-                    return Fail($"CreateAdAccount: attribute '{key}' is not permitted in the bag (password/enable/UAC or location/identity keys are rejected — those come from the validated request fields).");
+                    return Fail($"CreateAdAccount: attribute '{key}' is not permitted in the bag (password/enable/UAC, location/identity and member keys are rejected — those come from the validated request fields, and members are added as their own change).");
             }
         }
 

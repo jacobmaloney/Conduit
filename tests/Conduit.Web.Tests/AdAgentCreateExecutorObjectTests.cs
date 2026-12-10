@@ -193,6 +193,24 @@ public class AdAgentCreateExecutorObjectTests
     private static Task<(bool Success, string Message, string? ResultJson)> Provision(FakeSink sink, string payload, string cls, string? sam)
         => Build(Ou).ProvisionObjectAsync(Guid.NewGuid(), sink, Parse(payload), cls, sam, Ou, CancellationToken.None);
 
+    [Theory]
+    [InlineData("member")]
+    [InlineData("Member")]
+    [InlineData("members")]
+    [InlineData("MEMBERS")]
+    public async Task A_create_command_cannot_name_members(string key)
+    {
+        // CREATE-NO-MEMBERS-01: refused before any directory call, and never handed to the sink's add.
+        Assert.True(AdAgentCreateExecutor.IsRejectedAttributeKey(key));
+        var payload = Payload("CreateGroup", sam: "g1", attributesJson: "{\"" + key + "\":\"CN=Somebody,OU=People,DC=example,DC=test\"}");
+        var (ok, msg, _) = await Run(payload);
+        Assert.False(ok);
+        Assert.Contains("attribute '" + key + "' is not permitted in the bag", msg);
+
+        var built = AdAgentCreateExecutor.BuildObjectCreateObject(Parse(payload), "group", "g1", Ou);
+        Assert.DoesNotContain(built.Attributes.Keys, k => k.StartsWith("member", StringComparison.OrdinalIgnoreCase));
+    }
+
     [Fact]
     public async Task A_created_group_reports_the_owner_the_directory_holds_and_none_when_it_holds_none_or_cannot_be_read()
     {
