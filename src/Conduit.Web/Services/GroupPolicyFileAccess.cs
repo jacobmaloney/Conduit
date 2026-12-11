@@ -14,6 +14,44 @@ public sealed record GroupPolicyFolderEntry(string Name, bool IsDirectory, bool 
 /// <summary>One file as read: its bytes; or its size when it is over the cap; or the plain reason it was not read at all.</summary>
 public sealed record GroupPolicyFileContent(byte[]? Content, long Size, string? Refusal = null);
 
+/// <summary>
+/// One file as read through for a record of the policy: its size and SHA-256 (lower-case hex), and its bytes when it
+/// is small enough to keep; or the plain reason it was not read at all. A file too large to read through has no hash.
+/// </summary>
+public sealed record GroupPolicyFileDigest(long Size, string? Sha256, byte[]? Content, string? Refusal = null)
+{
+    /// <summary>
+    /// Reads <paramref name="stream"/> to its end a buffer at a time, hashing as it goes. The bytes are held only
+    /// while the file is no larger than <paramref name="keepBytes"/>; past <paramref name="hashBytes"/> the read
+    /// stops and the file has no hash. Never more than one buffer beyond the kept bytes is in memory.
+    /// </summary>
+    public static GroupPolicyFileDigest FromStream(Stream stream, int keepBytes, long hashBytes)
+    {
+        using var hash = System.Security.Cryptography.IncrementalHash.CreateHash(System.Security.Cryptography.HashAlgorithmName.SHA256);
+        var buffer = new byte[81920];
+        var kept = keepBytes > 0 ? new MemoryStream() : null;
+        try
+        {
+            long total = 0;
+            int read;
+            while ((read = stream.Read(buffer, 0, buffer.Length)) > 0)
+            {
+                total += read;
+                if (total > hashBytes) return new GroupPolicyFileDigest(stream.CanSeek ? Math.Max(stream.Length, total) : total, null, null);
+                hash.AppendData(buffer, 0, read);
+                if (kept is null) continue;
+                if (total > keepBytes) { kept.Dispose(); kept = null; }
+                else kept.Write(buffer, 0, read);
+            }
+            return new GroupPolicyFileDigest(total, Convert.ToHexString(hash.GetHashAndReset()).ToLowerInvariant(), kept?.ToArray());
+        }
+        finally
+        {
+            kept?.Dispose();
+        }
+    }
+}
+
 /// <summary>A policy's folder that is not read at all, with the plain reason an operator is shown.</summary>
 public sealed class GroupPolicyReadRefusedException : Exception
 {
@@ -44,6 +82,13 @@ public interface IGroupPolicyFileAccess
     /// regular file is refused, a file over <paramref name="maxBytes"/> is not read and reports its size.
     /// </summary>
     GroupPolicyFileContent Read(string path, int maxBytes);
+
+    /// <summary>
+    /// A file's size and hash, and its bytes when it is at most <paramref name="keepBytes"/>. Opened once and judged
+    /// on that one handle exactly as <see cref="Read"/> does; read through a buffer at a time, so a file too large
+    /// to keep is never held. A file over <paramref name="hashBytes"/> reports its size and no hash.
+    /// </summary>
+    GroupPolicyFileDigest Digest(string path, int keepBytes, long hashBytes);
 }
 
 /// <summary>
@@ -125,6 +170,18 @@ public sealed class WindowsGroupPolicyFileAccess : IGroupPolicyFileAccess
         return new GroupPolicyFileContent(content, size);
     }
 
+    public GroupPolicyFileDigest Digest(string path, int keepBytes, long hashBytes)
+    {
+        using var handle = OpenForRead(path);
+        // Judged on the handle that was opened, as Read does.
+        var attributes = File.GetAttributes(handle);
+        if ((attributes & FileAttributes.ReparsePoint) != 0) return new GroupPolicyFileDigest(0, null, null, LinkRefusal);
+        if ((attributes & (FileAttributes.Directory | FileAttributes.Device)) != 0) return new GroupPolicyFileDigest(0, null, null, NotAFileRefusal);
+        using var stream = new FileStream(handle, FileAccess.Read, bufferSize: 1, isAsync: false);
+        if (stream.Length > hashBytes) return new GroupPolicyFileDigest(stream.Length, null, null);
+        return GroupPolicyFileDigest.FromStream(stream, keepBytes, hashBytes);
+    }
+
     /// <summary>
     /// One handle, for reading only. On Windows the file is opened WITHOUT following a link (the handle is then the
     /// link itself and its attributes say so); elsewhere a link is refused before the open.
@@ -199,6 +256,17 @@ public sealed record GroupPolicyReadLimits(
     int MaxDirectories = 500,
     int MaxEntriesPerDirectory = 2000);
 
+/// <summary>What the walk of one policy's folder found: the files with their listed sizes, what could not be listed, and whether a cap was hit.</summary>
+public sealed class GroupPolicyFolderListing
+{
+    public List<(string Relative, long Size)> Files { get; } = new();
+    public List<GroupPolicyPartError> Errors { get; } = new();
+    /// <summary>True when any cap was hit (depth, folders, entries of one folder, files).</summary>
+    public bool Truncated { get; set; }
+    /// <summary>True when the list of files itself is short (every cap but depth).</summary>
+    public bool OtherContentTruncated { get; set; }
+}
+
 /// <summary>
 /// UC041: the walk of one policy's folder into <see cref="GroupPolicySettings"/>. Under the accepted root only; the
 /// root itself must be an ordinary folder and no link is ever followed; depth, folder count, entries per folder, file
@@ -215,8 +283,14 @@ public static class GroupPolicyFolderReader
     public const string RootIsLinkRefusal = "The policy's folder is a link to another place, so it is not read.";
     public const string RootMissingRefusal = "The policy's folder was not found on the domain's policies share.";
 
-    /// <param name="ct">Checked before every folder listing, every entry and every file read: a read given up at its deadline stops at the next one.</param>
-    public static GroupPolicySettings Read(IGroupPolicyFileAccess files, string root, GroupPolicyReadLimits? limits = null, CancellationToken ct = default)
+    /// <summary>
+    /// THE walk of a policy's folder, shared by the settings read and the record of a version: every file under the
+    /// accepted root with its listed size, under the caps, and what could not be listed or followed. The root is
+    /// judged first (<see cref="GroupPolicyReadRefusedException"/>); a root that will not list leaves as it is, so the
+    /// caller may try another identity.
+    /// </summary>
+    /// <param name="ct">Checked before every folder listing and every entry.</param>
+    public static GroupPolicyFolderListing List(IGroupPolicyFileAccess files, string root, GroupPolicyReadLimits? limits = null, CancellationToken ct = default)
     {
         limits ??= new GroupPolicyReadLimits();
         ct.ThrowIfCancellationRequested();
@@ -226,8 +300,8 @@ public static class GroupPolicyFolderReader
         if (rootEntry is null) throw new GroupPolicyReadRefusedException(RootMissingRefusal);
         if (rootEntry.IsLink || !rootEntry.IsDirectory) throw new GroupPolicyReadRefusedException(RootIsLinkRefusal);
 
-        var settings = new GroupPolicySettings();
-        var found = new List<(string Relative, long Size)>();
+        var settings = new GroupPolicyFolderListing();
+        var found = settings.Files;
         var pending = new Queue<(string Relative, int Depth)>();
         pending.Enqueue((string.Empty, 0));
         var counted = 0;
@@ -305,6 +379,17 @@ public static class GroupPolicyFolderReader
                 found.Add((path, entry.Size));
             }
         }
+        return settings;
+    }
+
+    /// <param name="ct">Checked before every folder listing, every entry and every file read: a read given up at its deadline stops at the next one.</param>
+    public static GroupPolicySettings Read(IGroupPolicyFileAccess files, string root, GroupPolicyReadLimits? limits = null, CancellationToken ct = default)
+    {
+        limits ??= new GroupPolicyReadLimits();
+        var listing = List(files, root, limits, ct);
+        var settings = new GroupPolicySettings { Truncated = listing.Truncated, OtherContentTruncated = listing.OtherContentTruncated };
+        settings.Errors.AddRange(listing.Errors);
+        var found = listing.Files;
 
         foreach (var (relative, size) in found)
         {

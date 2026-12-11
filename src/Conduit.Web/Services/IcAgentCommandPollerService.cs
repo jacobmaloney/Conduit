@@ -54,6 +54,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandConvertDynamicGroupToStatic = "ConvertDynamicGroupToStatic";
     private const string CommandPreviewDynamicGroupRule = "PreviewDynamicGroupRule";
     private const string CommandReadGroupPolicySettings = "ReadGroupPolicySettings";
+    private const string CommandCaptureGroupPolicy = "CaptureGroupPolicy";
     private const string SqlDiscoverySystemType = "SqlDiscovery";
 
     private static readonly string[] DefaultCapabilities = { "AdIdentitySync", "SqlDiscovery", "AdDynamicGroups" };
@@ -500,6 +501,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message, resultJson) = await ReadGroupPolicySettingsAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, CommandCaptureGroupPolicy, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message, resultJson) = await CaptureGroupPolicyAsync(client, baseUrl, command.Id, command.PayloadJson, ct);
+        }
         else
         {
             success = false;
@@ -678,6 +683,21 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentGroupPolicyExecutor>();
         return await executor.ExecuteAsync(commandId, payloadJson, ct);
+    }
+
+    /// <summary>
+    /// UC041: CaptureGroupPolicy, READ-ONLY toward the directory and the share: one Group Policy object as found, for
+    /// a stored version. The resolution, the path rule, the bounded walk and the hashing live in
+    /// AdAgentGroupPolicyExecutor; this shim only gives it the way to hand a file's bytes to IdentityCenter, on the
+    /// same channel and key the command was claimed with. Neither the payload nor a file's bytes are logged here.
+    /// </summary>
+    private async Task<(bool Success, string Message, string? ResultJson)> CaptureGroupPolicyAsync(HttpClient client, string baseUrl, Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentGroupPolicyExecutor>();
+        // Paced under IdentityCenter's request limit; "slow down" is waited out and the file sent again (GroupPolicyBlobUploader).
+        var uploader = new GroupPolicyBlobUploader(client, baseUrl, commandId);
+        return await executor.CaptureAsync(commandId, payloadJson, uploader.UploadAsync, ct);
     }
 
     /// <summary>Like <see cref="PostAsync"/> but says why: the status code (0 when no answer came back) and up to 300 characters of the response body, or the exception's message. The body is the server's reason, never the command's payload.</summary>

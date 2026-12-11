@@ -21,7 +21,7 @@ public class GroupPolicyReadTests
 {
     private const string Guid1 = "{31B2F340-016D-11D2-945F-00C04FB984F9}";
     private const string PolicyDn = "CN=" + Guid1 + ",CN=Policies,CN=System,DC=example,DC=test";
-    private const string Root = @"\\example.test\SysVol\example.test\Policies\" + Guid1;
+    internal const string Root = @"\\example.test\SysVol\example.test\Policies\" + Guid1;
 
     // ── gPLink ───────────────────────────────────────────────────────────────
 
@@ -449,7 +449,7 @@ public class GroupPolicyReadTests
 
     // ── The folder walk, over a fake ─────────────────────────────────────────
 
-    private sealed class FakeFiles : IGroupPolicyFileAccess
+    internal sealed class FakeFiles : IGroupPolicyFileAccess
     {
         private readonly Dictionary<string, byte[]> _files = new(StringComparer.OrdinalIgnoreCase);
         private readonly HashSet<string> _links = new(StringComparer.OrdinalIgnoreCase);
@@ -472,8 +472,14 @@ public class GroupPolicyReadTests
         /// <summary>Cancels this source when the walk asks for its N-th listing: a deadline that passes mid-walk.</summary>
         public (CancellationTokenSource Source, int AtListing)? CancelAt { get; set; }
 
+        /// <summary>How deep the caller is inside <see cref="Run"/> right now: above zero while work runs under the file access's sign-in.</summary>
+        public int InsideRun { get; private set; }
+        /// <summary>How often the share was touched with no <see cref="Run"/> around it.</summary>
+        public int TouchesOutsideRun { get; private set; }
+
         private void Touch()
         {
+            if (InsideRun == 0) TouchesOutsideRun++;
             if (RefuseEveryIdentity || (RefuseFirstIdentity && !SecondIdentity)) throw new UnauthorizedAccessException("Access to the path is denied.");
         }
 
@@ -493,14 +499,21 @@ public class GroupPolicyReadTests
         public FakeFiles Outside(string path, byte[] content) { _files[path] = content; return this; }
 
         // The real retry decision (WindowsGroupPolicyFileAccess.RunWithFallback); only the Windows sign-in itself is stood in for.
-        public T Run<T>(Conduit.Connectors.ActiveDirectory.AdLogonCredential? credential, Func<T> work) =>
-            WindowsGroupPolicyFileAccess.RunWithFallback(credential, work, (_, again) =>
+        public T Run<T>(Conduit.Connectors.ActiveDirectory.AdLogonCredential? credential, Func<T> work)
+        {
+            InsideRun++;
+            try
             {
-                SecondIdentityRuns++;
-                SecondIdentity = true;
-                try { return again(); }
-                finally { SecondIdentity = false; }
-            });
+                return WindowsGroupPolicyFileAccess.RunWithFallback(credential, work, (_, again) =>
+                {
+                    SecondIdentityRuns++;
+                    SecondIdentity = true;
+                    try { return again(); }
+                    finally { SecondIdentity = false; }
+                });
+            }
+            finally { InsideRun--; }
+        }
 
         public IEnumerable<GroupPolicyFolderEntry> List(string directory)
         {
@@ -542,6 +555,20 @@ public class GroupPolicyReadTests
             if (LinkFiles.Contains(path)) return new GroupPolicyFileContent(null, 0, WindowsGroupPolicyFileAccess.LinkRefusal);
             var content = _files[path];
             return content.Length > maxBytes ? new GroupPolicyFileContent(null, content.Length) : new GroupPolicyFileContent(content, content.Length);
+        }
+
+        /// <summary>Every path read through for a record, in order, with the most bytes that read was allowed to hold.</summary>
+        public List<(string Path, int KeepBytes)> Digested { get; } = new();
+
+        // The real read-through (GroupPolicyFileDigest.FromStream) over the fake's bytes; only the open is stood in for.
+        public GroupPolicyFileDigest Digest(string path, int keepBytes, long hashBytes)
+        {
+            Digested.Add((path, keepBytes));
+            Touch();
+            if (Unreadable.Contains(path)) throw new UnauthorizedAccessException("no");
+            if (LinkFiles.Contains(path)) return new GroupPolicyFileDigest(0, null, null, WindowsGroupPolicyFileAccess.LinkRefusal);
+            using var stream = new MemoryStream(_files[path], writable: false);
+            return GroupPolicyFileDigest.FromStream(stream, keepBytes, hashBytes);
         }
     }
 
@@ -1144,7 +1171,11 @@ public class GroupPolicyReadTests
         // The root is described by its attributes, never by an exists-check that reads a refusal as "not there".
         Assert.Contains("attributes = File.GetAttributes(path);", FileAccessSource);
         Assert.DoesNotContain(".Exists", FileAccessSource);
-        Assert.Contains("read = Task.Run(() => files.Run(credential, () => GroupPolicyFolderReader.Read(files, root, null, stop)), CancellationToken.None);", Executor);
+        // The settings read and the record of a version run under the one gate and clock, as the service and then the stored sign-in.
+        Assert.Contains("RunWithinAsync(files, credential, stop => GroupPolicyFolderReader.Read(files, root, null, stop), timeout, ct, gate);", Executor);
+        Assert.Contains("HoldWithinAsync(stop => Task.FromResult(files.Run(credential, () => work(stop))), timeout, ct, gate);", Executor);
+        Assert.Contains("read = Task.Run(() => work(stop), CancellationToken.None);", Executor);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(Executor, @"Task\.Run\("));
         Assert.Contains("if (!gate.TryEnter())\n            throw new GroupPolicyReadRefusedException(BusyText);", Executor);
         Assert.Contains("[SupportedOSPlatform(\"windows\")]", FileAccessSource);
         Assert.Contains("private const int Logon32LogonNewCredentials = 9;", FileAccessSource);
