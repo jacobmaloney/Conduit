@@ -316,12 +316,31 @@ public static class AttributeTemplateCatalog
         AddAdInfra("domainDNS",
             E("dc", "DomainComponent"),
             E("ms-DS-MachineAccountQuota", "MachineAccountQuota", false, "Integer"),
-            E("gPLink", "GPLink"),
-            E("gPOptions", "GPOptions", false, "Integer"));
+            E("gPLink", "GPLink", sourceOnly: true),
+            E("gPOptions", "GPOptions", false, "Integer", sourceOnly: true),
+            // Jacob 2026-12-11: "the sync project templates should have everything possible in the complete mapping
+            // template". The domain's own password and lockout policy (what the Default Domain Policy sets takes effect
+            // here) and its level. The ages and durations are the directory's negative 100-nanosecond intervals, stored
+            // as read. SOURCE-ONLY: read from the directory, never written to one by a sync.
+            E("minPwdLength", "MinPwdLength", false, "Integer", sourceOnly: true),
+            E("pwdHistoryLength", "PwdHistoryLength", false, "Integer", sourceOnly: true),
+            E("pwdProperties", "PwdProperties", false, "Integer", sourceOnly: true),
+            E("minPwdAge", "MinPwdAge", sourceOnly: true),
+            E("maxPwdAge", "MaxPwdAge", sourceOnly: true),
+            E("lockoutThreshold", "LockoutThreshold", false, "Integer", sourceOnly: true),
+            E("lockoutDuration", "LockoutDuration", sourceOnly: true),
+            E("lockOutObservationWindow", "LockOutObservationWindow", sourceOnly: true),
+            E("msDS-Behavior-Version", "DomainFunctionalLevel", false, "Integer", sourceOnly: true));
+        // UC041: everything the directory keeps on a policy object. The extension lists say which kinds of setting
+        // each half holds; the filter names a WMI filter. SOURCE-ONLY, as above.
         AddAdInfra("groupPolicyContainer",
             E("gPCFileSysPath", "GPCFileSysPath"),
             E("versionNumber", "VersionNumber", false, "Integer"),
-            E("flags", "Flags", false, "Integer"));
+            E("flags", "Flags", false, "Integer"),
+            E("gPCFunctionalityVersion", "GPCFunctionalityVersion", false, "Integer", sourceOnly: true),
+            E("gPCMachineExtensionNames", "MachineExtensions", sourceOnly: true),
+            E("gPCUserExtensionNames", "UserExtensions", sourceOnly: true),
+            E("gPCWQLFilter", "GPCWQLFilter", sourceOnly: true));
         // PASSWORD-SETTINGS-01 (UC040): a fine-grained password policy. The four time values are the directory's
         // negative 100-nanosecond intervals and are stored as read; the pages word them.
         AddAdInfra("msDS-PasswordSettings",
@@ -364,7 +383,12 @@ public static class AttributeTemplateCatalog
         AddAdInfra("subnet",
             E("siteObject", "SiteObject"),
             E("location", "Location"));
-        AddAdInfra("site");
+        // UC041: a site can carry Group Policy links and block inheritance, as a unit and the domain can.
+        AddAdInfra("site",
+            E("gPLink", "GPLink", sourceOnly: true),
+            E("gPOptions", "GPOptions", false, "Integer", sourceOnly: true),
+            E("location", "Location", sourceOnly: true),
+            E("managedBy", "ManagerSourceId", sourceOnly: true));
         AddAdInfra("siteLink",
             E("cost", "Cost", false, "Integer"),
             E("replInterval", "ReplInterval", false, "Integer"),

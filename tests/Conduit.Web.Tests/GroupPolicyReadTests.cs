@@ -1043,12 +1043,28 @@ public class GroupPolicyReadTests
     [Theory]
     [InlineData("OrganizationalUnit")]
     [InlineData("domainDNS")]
+    [InlineData("site")]
     public void The_sync_reads_policy_links_and_blocked_inheritance_on(string objectClass)
     {
         var entries = Conduit.Sync.Templates.AttributeTemplateCatalog.Get(Conduit.Sync.Templates.AttributeTemplateCatalog.Systems.ActiveDirectory, objectClass);
         Assert.NotNull(entries);
         Assert.Contains(entries!, e => e.SourceAttribute == "gPLink" && e.Canonical == "GPLink");
         Assert.Contains(entries!, e => e.SourceAttribute == "gPOptions" && e.Canonical == "GPOptions" && e.DataType == "Integer");
+    }
+
+    // Jacob 2026-12-11: "the sync project templates should have everything possible in the complete mapping template".
+    [Theory]
+    [InlineData("groupPolicyContainer", "gPCFileSysPath,versionNumber,flags,gPCFunctionalityVersion,gPCMachineExtensionNames,gPCUserExtensionNames,gPCWQLFilter,displayName,description")]
+    [InlineData("domainDNS", "minPwdLength,pwdHistoryLength,pwdProperties,minPwdAge,maxPwdAge,lockoutThreshold,lockoutDuration,lockOutObservationWindow,msDS-Behavior-Version")]
+    public void The_template_carries_everything_the_directory_keeps_for(string objectClass, string attributes)
+    {
+        var entries = Conduit.Sync.Templates.AttributeTemplateCatalog.Get(Conduit.Sync.Templates.AttributeTemplateCatalog.Systems.ActiveDirectory, objectClass);
+        Assert.NotNull(entries);
+        foreach (var name in attributes.Split(','))
+            Assert.Contains(entries!, e => e.SourceAttribute == name);
+        // Policy and domain settings are read, never written to a directory by a sync.
+        foreach (var name in new[] { "gPCWQLFilter", "minPwdLength", "lockoutThreshold" })
+            Assert.DoesNotContain(entries!, e => e.SourceAttribute == name && !e.SourceOnly);
     }
 
     // ── Source pins: what cannot run without a directory and a share ─────────
