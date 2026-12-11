@@ -311,9 +311,13 @@ public static class AttributeTemplateCatalog
         }
 
         AddAdInfra("container");
+        // UC041: the domain carries Group Policy links too (the Default Domain Policy is linked here, not on an
+        // organizational unit), and may block inheritance. Without them a policy linked at the domain read as linked nowhere.
         AddAdInfra("domainDNS",
             E("dc", "DomainComponent"),
-            E("ms-DS-MachineAccountQuota", "MachineAccountQuota", false, "Integer"));
+            E("ms-DS-MachineAccountQuota", "MachineAccountQuota", false, "Integer"),
+            E("gPLink", "GPLink"),
+            E("gPOptions", "GPOptions", false, "Integer"));
         AddAdInfra("groupPolicyContainer",
             E("gPCFileSysPath", "GPCFileSysPath"),
             E("versionNumber", "VersionNumber", false, "Integer"),

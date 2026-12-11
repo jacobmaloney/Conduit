@@ -1036,6 +1036,21 @@ public class GroupPolicyReadTests
         Assert.DoesNotContain("the-secret-value", $"{credential}");
     }
 
+    // ── The sync reads the links wherever a policy can be linked ───────────────────
+
+    // Lab, 2026-12-11: the domain's own link (the Default Domain Policy) was not in the catalog, because the
+    // domain's attribute list had no gPLink. The policy read as linked nowhere.
+    [Theory]
+    [InlineData("OrganizationalUnit")]
+    [InlineData("domainDNS")]
+    public void The_sync_reads_policy_links_and_blocked_inheritance_on(string objectClass)
+    {
+        var entries = Conduit.Sync.Templates.AttributeTemplateCatalog.Get(Conduit.Sync.Templates.AttributeTemplateCatalog.Systems.ActiveDirectory, objectClass);
+        Assert.NotNull(entries);
+        Assert.Contains(entries!, e => e.SourceAttribute == "gPLink" && e.Canonical == "GPLink");
+        Assert.Contains(entries!, e => e.SourceAttribute == "gPOptions" && e.Canonical == "GPOptions" && e.DataType == "Integer");
+    }
+
     // ── Source pins: what cannot run without a directory and a share ─────────
 
     private static string Read(string relative, [CallerFilePath] string thisFile = "") =>
