@@ -53,6 +53,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandSetDynamicGroupRules = "SetDynamicGroupRules";
     private const string CommandConvertDynamicGroupToStatic = "ConvertDynamicGroupToStatic";
     private const string CommandPreviewDynamicGroupRule = "PreviewDynamicGroupRule";
+    private const string CommandReadGroupPolicySettings = "ReadGroupPolicySettings";
     private const string SqlDiscoverySystemType = "SqlDiscovery";
 
     private static readonly string[] DefaultCapabilities = { "AdIdentitySync", "SqlDiscovery", "AdDynamicGroups" };
@@ -495,6 +496,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message, resultJson) = await DynamicGroupAsync(command.Id, command.PayloadJson, CommandPreviewDynamicGroupRule, ct);
         }
+        else if (string.Equals(command.CommandType, CommandReadGroupPolicySettings, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message, resultJson) = await ReadGroupPolicySettingsAsync(command.Id, command.PayloadJson, ct);
+        }
         else
         {
             success = false;
@@ -660,6 +665,18 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentBrowseExecutor>();
+        return await executor.ExecuteAsync(commandId, payloadJson, ct);
+    }
+
+    /// <summary>
+    /// UC041: ReadGroupPolicySettings, READ-ONLY: one Group Policy object's settings, read from its directory object
+    /// and its folder on the domain's policies share. The parse, the tenant resolution, the path rule and the bounded
+    /// read live in AdAgentGroupPolicyExecutor, resolved from a per-command DI scope. The raw payload is NEVER logged here.
+    /// </summary>
+    private async Task<(bool Success, string Message, string? ResultJson)> ReadGroupPolicySettingsAsync(Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentGroupPolicyExecutor>();
         return await executor.ExecuteAsync(commandId, payloadJson, ct);
     }
 

@@ -49,6 +49,24 @@ public sealed record AdResolvedObject(
 }
 
 /// <summary>
+/// A connection's stored directory sign-in, handed to a Windows sign-in outside LDAP (UC041). It prints as its
+/// account name only: the password never reaches a log line or an interpolated string.
+/// </summary>
+public sealed class AdLogonCredential
+{
+    public AdLogonCredential(string username, string password)
+    {
+        Username = username;
+        Password = password;
+    }
+
+    public string Username { get; }
+    public string Password { get; }
+
+    public override string ToString() => Username;
+}
+
+/// <summary>
 /// AD sink via System.DirectoryServices.Protocols. Pumps ConnectorObjects into
 /// AD as create-or-update. Idempotent: looks up by sAMAccountName / userPrincipalName
 /// / distinguishedName / objectGUID and either ADDs or MODIFYs.
@@ -628,6 +646,17 @@ public sealed class ActiveDirectorySink : IConnectorSink
         var creds = await ReadCredsAsync()
             ?? throw new InvalidOperationException("No 'ldap' credential.");
         return Bind(tenant.Domain, creds, out _);
+    }
+
+    /// <summary>
+    /// UC041: the connection's stored directory sign-in, for the one caller that needs it outside LDAP: the Group
+    /// Policy file read, which signs in to the domain's policies share as this account when the service's own
+    /// identity is refused there. Null when the connection stores none. Never logged, never put in a result.
+    /// </summary>
+    public async Task<AdLogonCredential?> ReadLogonCredentialAsync()
+    {
+        var creds = await ReadCredsAsync();
+        return creds is null ? null : new AdLogonCredential(creds.Username, creds.Password);
     }
 
     /// <summary>
