@@ -168,6 +168,13 @@ public static class AttributeTemplateCatalog
             E("accountExpires", "accountExpires", sourceOnly: true),
             E("lockoutTime", "lockoutTime", sourceOnly: true),
             E("objectSid", "objectSid", sourceOnly: true),
+            // UC042 (address list hygiene): the Exchange alias says the object is a mail recipient, the flag whether it is
+            // hidden from the address lists (and so from the Microsoft 365 organization chart), the details its recipient type.
+            // SOURCE-ONLY: read from the directory, never written to one by a sync; a domain without the Exchange schema
+            // returns none of them.
+            E("mailNickname", "mailNickname", sourceOnly: true),
+            E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sourceOnly: true),
+            E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Group")] = new[]
         {
@@ -195,6 +202,13 @@ public static class AttributeTemplateCatalog
             // was read with them. SOURCE-ONLY, as on a user: read from the directory, never written to one by a sync.
             E("info", "info", sourceOnly: true),
             E("objectSid", "objectSid", sourceOnly: true),
+            // UC042 (address list hygiene): the Exchange alias says the object is a mail recipient, the flag whether it is
+            // hidden from the address lists (and so from the Microsoft 365 organization chart), the details its recipient type.
+            // SOURCE-ONLY: read from the directory, never written to one by a sync; a domain without the Exchange schema
+            // returns none of them.
+            E("mailNickname", "mailNickname", sourceOnly: true),
+            E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sourceOnly: true),
+            E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Computer")] = new[]
         {
@@ -259,6 +273,10 @@ public static class AttributeTemplateCatalog
             E("ipPhone", "ipPhone", sourceOnly: true),
             E("info", "info", sourceOnly: true),
             E("objectCategory", "objectCategory", sourceOnly: true),
+            // UC042: a mail contact is in the address lists like a user (see the user template).
+            E("mailNickname", "mailNickname", sourceOnly: true),
+            E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sourceOnly: true),
+            E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "OrganizationalUnit")] = new[]
         {
@@ -607,6 +625,11 @@ public static class AttributeTemplateCatalog
             E("accountExpires", "accountExpires", sinkOnly: true),
             E("lockoutTime", "lockoutTime", sinkOnly: true),
             E("objectSid", "objectSid", sinkOnly: true),
+            // UC042: address list hygiene, under the directory's own names (IdentityCenter's AddressListQueries reads them).
+            // SINK-ONLY: IdentityCenter hides a recipient through the agent's own write, never by handing these to a sync.
+            E("mailNickname", "mailNickname", sinkOnly: true),
+            E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sinkOnly: true),
+            E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sinkOnly: true),
             // Hybrid-twin keys (AD <-> Entra correlation). These land in IC's ObjectAttributes
             // under the Graph spelling; the typed Objects columns (Username, Email, IsActive)
             // do not tell IC whether the value came from on-prem or the cloud. The Entra User
@@ -669,6 +692,10 @@ public static class AttributeTemplateCatalog
             // directory's own names. SINK-ONLY: IdentityCenter takes them and never hands them to a directory by a sync.
             E("info", "info", sinkOnly: true),
             E("objectSid", "objectSid", sinkOnly: true),
+            // UC042: a mail-enabled group is in the address lists like a user (see the User template).
+            E("mailNickname", "mailNickname", sinkOnly: true),
+            E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sinkOnly: true),
+            E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sinkOnly: true),
         };
 
         // ─────────────────────────────── EntraID ────────────────────────────────

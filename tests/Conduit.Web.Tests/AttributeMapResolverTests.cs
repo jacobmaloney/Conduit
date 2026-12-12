@@ -25,8 +25,8 @@ public class AttributeMapResolverTests
     [Fact]
     public void AdUserAndIcUserTemplates_HaveTheExpectedSize()
     {
-        Assert.Equal(47, AttributeTemplateCatalog.Get(Ad, "User")!.Count);   // +21, the directory dialog's attributes (AD-USER-PAGES-02)
-        Assert.Equal(55, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +21, their sink side (AD-USER-PAGES-02)
+        Assert.Equal(50, AttributeTemplateCatalog.Get(Ad, "User")!.Count);   // +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042)
+        Assert.Equal(58, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +21, their sink side (AD-USER-PAGES-02); +3 address lists (UC042)
     }
 
     [Theory]
@@ -53,7 +53,7 @@ public class AttributeMapResolverTests
         var mappings = AttributeMapResolver.Resolve(Ad, Ic, "User", out var dropped);
 
         Assert.Empty(dropped);
-        Assert.Equal(47, mappings.Count);
+        Assert.Equal(50, mappings.Count);   // +3 address lists (UC042)
     }
 
     // ATTRIBUTE-CLEAR-01 (the Granite walk, 2026-11-05): an AD user's description reaches IC's Description column, so
