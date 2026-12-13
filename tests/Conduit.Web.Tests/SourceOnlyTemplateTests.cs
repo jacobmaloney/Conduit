@@ -37,6 +37,22 @@ public class SourceOnlyTemplateTests
         Assert.Contains(mappings, m => m.SourceAttribute == "department");
     }
 
+    // UC043 slice 2: an admin group is one whose member has a configured employeeType; the directory's value must reach
+    // IdentityCenter's EmployeeType, and no sync may write it back to a directory.
+    [Fact]
+    public void Employee_type_flows_from_the_directory_to_IdentityCenter_and_never_to_a_directory()
+    {
+        var toIc = AttributeMapResolver.Resolve(Ad, Ic, "User", out var dropped);
+        Assert.Empty(dropped);
+        // IdentityCenter's side keeps its own spelling ("employeeType", as "department"); its ingest lands it on EmployeeType.
+        Assert.Contains(toIc, m => m.SourceAttribute == "employeeType" && string.Equals(m.SinkAttribute, "employeeType", StringComparison.OrdinalIgnoreCase));
+
+        var toAd = AttributeMapResolver.Resolve(Ad, Ad, "User", out _);
+        Assert.DoesNotContain(toAd, m => m.SourceAttribute == "employeeType" || m.SinkAttribute == "employeeType");
+        var icToAd = AttributeMapResolver.Resolve(Ic, Ad, "User", out _);
+        Assert.DoesNotContain(icToAd, m => m.SinkAttribute == "employeeType");
+    }
+
     [Theory]
     [InlineData("scriptPath")]
     [InlineData("profilePath")]

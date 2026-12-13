@@ -175,6 +175,11 @@ public static class AttributeTemplateCatalog
             E("mailNickname", "mailNickname", sourceOnly: true),
             E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sourceOnly: true),
             E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sourceOnly: true),
+            // UC043 slice 2 (2026-12-13): a group is an admin group when a member's employeeType is on the configured
+            // list; IdentityCenter's full user template already carried it, this one did not, so no AD user ever had one in
+            // the catalog (the lab: 9 users with a value in the directory, 0 in the catalog). Lands on the typed
+            // EmployeeType column. SOURCE-ONLY: read from the directory, never written to one by a sync.
+            E("employeeType", "EmployeeType", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Group")] = new[]
         {
