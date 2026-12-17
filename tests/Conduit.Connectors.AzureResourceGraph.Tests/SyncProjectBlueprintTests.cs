@@ -290,7 +290,7 @@ public class SyncProjectBlueprintTests
         var bp = SyncProjectBlueprintCatalog.GetById("m365-license-usage")!;
         var project = ExpandOne(bp);
 
-        Assert.Equal(new[] { "user", "m365usage", "site" }, MappingClasses(project));
+        Assert.Equal(new[] { "user", "license", "m365usage" }, MappingClasses(project));
     }
 
     [Fact]

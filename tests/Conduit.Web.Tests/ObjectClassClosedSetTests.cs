@@ -134,6 +134,22 @@ public class ObjectClassClosedSetTests
         Assert.Contains("trustedDomain", ex.Message);
     }
 
+    // BLUEPRINT-CLASSES-READABLE-01: a blueprint asked an Entra ID connection for "site", which only a SharePoint
+    // connection reads, so every run of a project made from it ended Partial. Every class an Entra ID project can be
+    // generated with, by mode or by a blueprint's own list, is one the Entra ID source reads.
+    [Fact]
+    public void EntraIDSource_closed_set_covers_every_generated_and_blueprint_class()
+    {
+        var generator = new SyncProjectGenerator(null!);
+        foreach (var mode in Enum.GetValues<GenerationMode>())
+        foreach (var cls in generator.GetObjectClasses("EntraID", mode))
+            Conduit.Connectors.EntraID.EntraIDSource.EnsureSupportedObjectClass(cls);
+
+        foreach (var blueprint in SyncProjectBlueprintCatalog.All.Where(b => b.SourceSystemType == "EntraID" && b.ExplicitClasses is not null))
+        foreach (var cls in blueprint.ExplicitClasses!)
+            Conduit.Connectors.EntraID.EntraIDSource.EnsureSupportedObjectClass(cls);
+    }
+
     [Fact]
     public void ActiveRolesSource_closed_set_covers_every_generated_class()
     {

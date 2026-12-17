@@ -143,21 +143,23 @@ public static class SyncProjectBlueprintCatalog
             Id = "m365-license-usage",
             Name = "Microsoft 365 License & Usage",
             Description =
-                "Focused on license and usage signal: users, Microsoft 365 usage reports, and "
-                + "SharePoint sites. Rides the same Entra ID connection.",
+                "Focused on license and usage signal: users, the licenses assigned to them, and "
+                + "Microsoft 365 usage reports. Rides the same Entra ID connection.",
             SourceSystemType = "EntraID",
-            ExplicitClasses = new[] { "user", "m365usage", "site" },
+            // BLUEPRINT-CLASSES-READABLE-01: this list named "site", which only a SharePoint connection reads; every run of
+            // a project made from it ended Partial with "EntraID source does not support object class 'site'". Sites
+            // belong to the SharePoint blueprint below. The licenses the name promises are read by this connection.
+            ExplicitClasses = new[] { "user", "license", "m365usage" },
             DefaultCronSchedule = DailyCron,
             Notes = new[]
             {
                 DisplayConcealedNamesPrereq,
-                "Requires the Reports.Read.All and Sites.Read.All Graph scopes (plus the base "
-                    + "directory scopes for users)."
+                "Requires the Reports.Read.All Graph scope (plus the base directory scopes for users "
+                    + "and their licenses)."
             },
             ClassAdvisories = new Dictionary<string, string>
             {
-                ["m365usage"] = DisplayConcealedNamesPrereq,
-                ["site"] = "Requires the Sites.Read.All scope."
+                ["m365usage"] = DisplayConcealedNamesPrereq
             }
         },
         new SyncProjectBlueprint
