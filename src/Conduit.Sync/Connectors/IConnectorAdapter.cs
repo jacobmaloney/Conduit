@@ -642,6 +642,33 @@ public static class MemberScopeRule
         $"    Group memberships: left out {membersNotHeld} membership(s) whose member this project does not read. " +
         "Some classes are read from chosen containers only, so this is expected and is not a failure. " +
         "To include them, widen the scope of the step that reads those members.";
+
+    /// <summary>
+    /// EMPTY-GROUP-RECONCILE-01 (UC040-F59): whether a group's member list goes to the sink. A list with members
+    /// always does. An empty one does only from a source that always reads the member list and fails the read when
+    /// it is incomplete: the directory source. Another source that sends an empty list is not believed, because one
+    /// that could not read a roster (a refused call) sends the same thing; such a group is left out, so the sink
+    /// never takes "not read" for "empty" and removes members that are still there.
+    /// </summary>
+    public static bool MemberListGoesToSink(int memberCount, bool sourceAlwaysReadsMembers) =>
+        memberCount > 0 || sourceAlwaysReadsMembers;
+
+    /// <summary>The fewest groups a run must have read before "every one of them is empty" is treated as suspect.</summary>
+    public const int AllEmptySuspectFloor = 5;
+
+    /// <summary>
+    /// True when every group a run read came back with no members and there were enough of them to matter. An
+    /// account that lost the right to read member lists gets exactly this answer from the directory, so the empty
+    /// lists are held back and the run says so, rather than every membership being removed on that account's word.
+    /// </summary>
+    public static bool AllEmptyIsSuspect(int groupsRead, int groupsEmpty) =>
+        groupsRead >= AllEmptySuspectFloor && groupsEmpty == groupsRead;
+
+    /// <summary>The run-log warning for empty lists that were held back.</summary>
+    public static string AllEmptyHeldLine(int groupsEmpty) =>
+        $"    Group memberships: all {groupsEmpty} group(s) read in this run came back with no members. That is what the directory answers " +
+        "when the account may not read member lists, so no group was reported as empty and no membership was removed. " +
+        "If the groups really are empty, they are reported at the next run that also reads a group with members.";
 }
 
 /// <summary>

@@ -1468,7 +1468,10 @@ public sealed class SyncProjectOrchestrator
                 var memberIds = CoerceToStringList(memberVal);
                 if (sourceIsActiveDirectory)
                     wellKnownPrincipalEdges += memberIds.RemoveAll(IsWellKnownForeignPrincipal);
-                if (memberIds.Count > 0)
+                // EMPTY-GROUP-RECONCILE-01 (UC040-F59): a group read with no members is named to the sink too, so the
+                // members it lost are reconciled away and its count says zero. It was left out, and a group whose
+                // last member left kept that member on the sink side for good.
+                if (MemberScopeRule.MemberListGoesToSink(memberIds.Count, sourceIsActiveDirectory))
                     groupMembershipBuffer.Add(new GroupMembership(sinkObj.SourceId, memberIds));
             }
 
@@ -1814,6 +1817,13 @@ public sealed class SyncProjectOrchestrator
         // edges — it can never look like a delete or a membership shrink. Membership is
         // additive; tombstones are destructive, so tombstones keep the complete-read
         // gate and this does not. Best-effort — failures are logged and the run proceeds.
+        // EMPTY-GROUP-RECONCILE-01: every group empty is what an account that may not read member lists is told.
+        var emptyGroupsRead = groupMembershipBuffer.Count(g => g.MemberSourceIds.Count == 0);
+        if (MemberScopeRule.AllEmptyIsSuspect(groupMembershipBuffer.Count, emptyGroupsRead))
+        {
+            await Log(run, "Warning", MemberScopeRule.AllEmptyHeldLine(emptyGroupsRead));
+            groupMembershipBuffer.Clear();
+        }
         if (groupMembershipBuffer.Count > 0
             && sink is IGroupMembershipEmittingSink memSink
             && !ct.IsCancellationRequested)
@@ -1860,7 +1870,7 @@ public sealed class SyncProjectOrchestrator
                     edges = await memSink.EmitGroupMembershipsAsync(icUpsertSource, groupMembershipBuffer, ct);
                 }
                 await Log(run, "Info",
-                    $"    Group memberships: pushed {edges} edge(s) across {groupMembershipBuffer.Count} group(s).");
+                    $"    Group memberships: pushed {edges} edge(s) across {groupMembershipBuffer.Count} group(s){(emptyGroupsRead > 0 ? $", {emptyGroupsRead} of them read with no members" : string.Empty)}.");
                 if (MemberScopeRule.LeftOutLine(membersNotHeld) is string leftOut)
                     await Log(run, "Warning", leftOut);
                 if (wellKnownPrincipalEdges > 0)

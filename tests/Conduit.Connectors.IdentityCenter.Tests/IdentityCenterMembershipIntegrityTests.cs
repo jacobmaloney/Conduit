@@ -175,6 +175,44 @@ public class IdentityCenterMembershipIntegrityTests
                 .EmitGroupMembershipsAsync("fixture", Edges(1), membersOutsideReadScopeExpected: true, default));
     }
 
+    /// <summary>
+    /// EMPTY-GROUP-RECONCILE-01 (UC040-F59): a run whose groups all read empty uploads no members and still names the
+    /// groups in one reconcile, each with a count of zero, so the members they lost are removed on the other side.
+    /// </summary>
+    [Fact]
+    public async Task Groups_read_with_no_members_are_reconciled_with_a_count_of_zero_and_nothing_is_uploaded()
+    {
+        var handler = new CapturingHandler(_ => new(HttpStatusCode.OK) { Content = new StringContent("{\"groupsResolved\":2,\"groupsUnresolved\":0,\"membershipsRemoved\":3,\"memberCountsStored\":2}") });
+        var groups = new GroupMembership[] { new("group-a", Array.Empty<string>()), new("group-b", Array.Empty<string>()) };
+        var outcome = await Sink(handler).EmitGroupMembershipsAsync("fixture", groups, membersOutsideReadScopeExpected: false, default);
+        Assert.Equal(new GroupMembershipOutcome(0, 0), outcome);
+        Assert.Equal(1, handler.Calls);
+        Assert.EndsWith("/api/objects/group-memberships/reconcile", handler.Urls[0]);
+        using var doc = JsonDocument.Parse(handler.Bodies[0]);
+        Assert.Equal(new[] { "group-a", "group-b" }, doc.RootElement.GetProperty("groupSourceUniqueIds").EnumerateArray().Select(e => e.GetString()!).ToArray());
+        Assert.Equal(new[] { ("group-a", 0, 0), ("group-b", 0, 0) }, doc.RootElement.GetProperty("memberCounts").EnumerateArray()
+            .Select(e => (e.GetProperty("groupSourceUniqueId").GetString()!, e.GetProperty("membersAtSource").GetInt32(), e.GetProperty("membersNotHeld").GetInt32())).ToArray());
+    }
+
+    [Theory]
+    [InlineData(3, false, true)]    // a list with members always goes
+    [InlineData(0, true, true)]     // the directory source always reads the list: no value is no members
+    [InlineData(0, false, false)]   // any other source: an empty list is what a refused roster call looks like too
+    public void An_empty_member_list_goes_to_the_sink_only_from_a_source_that_always_reads_it(int members, bool alwaysReads, bool goes) =>
+        Assert.Equal(goes, MemberScopeRule.MemberListGoesToSink(members, alwaysReads));
+
+    [Theory]
+    [InlineData(5, 5, true)]     // every group empty: what an account that may not read member lists is told
+    [InlineData(200, 200, true)]
+    [InlineData(4, 4, false)]    // too few to tell
+    [InlineData(200, 199, false)]
+    [InlineData(0, 0, false)]
+    public void Every_group_empty_is_held_back_and_said(int read, int empty, bool suspect)
+    {
+        Assert.Equal(suspect, MemberScopeRule.AllEmptyIsSuspect(read, empty));
+        Assert.Contains("no membership was removed", MemberScopeRule.AllEmptyHeldLine(7));
+    }
+
     [Fact]
     public void The_rule_and_its_run_log_line()
     {
