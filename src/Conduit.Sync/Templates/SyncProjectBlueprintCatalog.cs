@@ -142,8 +142,8 @@ public static class SyncProjectBlueprintCatalog
         + "warning naming it; the others still run.";
     private const string IntuneActionsNote =
         "Device actions (check in now, restart, retire, wipe, Autopilot group tag) are not part of this project: "
-        + "IdentityCenter sends each one as an approved command, and retire and wipe also need a step-up and the "
-        + "device's serial number. They need DeviceManagementManagedDevices.PrivilegedOperations.All and, for the "
+        + "IdentityCenter sends each one as an approved command. Retire, wipe and the group tag also need a step-up; "
+        + "retire and wipe need the device's serial number, and only a company-owned device is wiped. They need DeviceManagementManagedDevices.PrivilegedOperations.All and, for the "
         + "group tag, DeviceManagementServiceConfig.ReadWrite.All.";
     private const string Tier4Scopes =
         "Applications: Application.Read.All, and Directory.Read.All for application assignments and "
@@ -307,9 +307,10 @@ public static class SyncProjectBlueprintCatalog
             Name = "Azure Resources and Access",
             Description =
                 "Azure subscriptions and every resource in them, with SQL license type, edition and "
-                + "cores, and who holds which Azure role on each subscription, resource group and resource.",
+                + "cores, who holds which Azure role on each subscription, resource group and resource, and what "
+                + "each resource cost last month and this month so far.",
             SourceSystemType = "AzureResourceGraph",
-            ExplicitClasses = new[] { "azuresubscription", "azureresource", "azureroleassignment" },
+            ExplicitClasses = new[] { "azuresubscription", "azureresource", "azureroleassignment", "azurecost" },
             DefaultCronSchedule = DailyCron,
             Notes = new[]
             {
@@ -317,7 +318,10 @@ public static class SyncProjectBlueprintCatalog
                     + "management-group scope you want to inventory.",
                 "Source-only: Azure Resource Graph never emits deletions.",
                 "Role assignments name the holder by Entra object id; run an Entra ID project too to see "
-                    + "who that is."
+                    + "who that is.",
+                "Costs: last month and this month so far, per resource, from Cost Management. The service "
+                    + "principal also needs the Cost Management Reader role on each subscription; a subscription "
+                    + "without it is skipped with a warning."
             }
         },
         new SyncProjectBlueprint

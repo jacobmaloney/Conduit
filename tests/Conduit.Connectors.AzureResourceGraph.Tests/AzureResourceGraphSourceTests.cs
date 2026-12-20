@@ -1,3 +1,4 @@
+using System.Linq;
 using System.Net;
 using System.Text;
 using Conduit.Connectors.AzureResourceGraph;
@@ -404,6 +405,128 @@ public class AzureResourceGraphSourceTests
     }
 
     // ─── helpers ────────────────────────────────────────────────────────────
+
+    // ─── costs (AZURE-COST-01) ──────────────────────────────────────────────
+
+    private const string SubA = "11111111-1111-1111-1111-111111111111";
+    private const string SubB = "22222222-2222-2222-2222-222222222222";
+
+    private static async Task<List<ConnectorObject>> DrainCostsAsync(AzureResourceGraphSource source, HttpClient http, DateTime now)
+    {
+        var list = new List<ConnectorObject>();
+        await foreach (var o in source.EnumerateCostsAsync(http, "fake-token", new SyncProjectScope(),
+            Array.Empty<string>(), Array.Empty<string>(), now, CancellationToken.None))
+            list.Add(o);
+        return list;
+    }
+
+    private static string SubscriptionsPage(params string[] ids) =>
+        "{ \"data\": [" + string.Join(",", ids.Select(id =>
+            $"{{ \"id\": \"/subscriptions/{id}\", \"name\": \"s\", \"subscriptionId\": \"{id}\" }}")) + "] }";
+
+    private static string CostPage(string rowsJson, string? nextLink = null) =>
+        "{ \"properties\": { " + (nextLink is null ? "" : $"\"nextLink\": \"{nextLink}\", ")
+        + "\"columns\": [ {\"name\":\"Cost\",\"type\":\"Number\"}, {\"name\":\"ResourceId\",\"type\":\"String\"}, {\"name\":\"Currency\",\"type\":\"String\"} ], "
+        + "\"rows\": " + rowsJson + " } }";
+
+    [Fact]
+    public async Task Costs_are_read_per_resource_for_last_month_and_this_month_to_date()
+    {
+        var vm = $"/subscriptions/{SubA}/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/VM1";
+        var bodies = new List<string>();
+        var handler = new StubHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA));
+            Assert.Contains($"/subscriptions/{SubA}/providers/Microsoft.CostManagement/query", url);
+            bodies.Add(body);
+            return body.Contains("TheLastMonth")
+                ? Json(CostPage($"[[ 123.456, \"{vm}\", \"USD\" ]]"))
+                : Json(CostPage($"[[ 40.1, \"{vm}\", \"USD\" ]]"));
+        });
+        using var http = new HttpClient(handler);
+        var rows = await DrainCostsAsync(NewSource(handler), http, new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Equal(2, rows.Count);
+        var last = rows.Single(r => (string)r.Attributes["month"]! == "2026-11");
+        Assert.Equal("azurecost", last.ObjectClass);
+        Assert.Equal($"{vm.ToLowerInvariant()}|2026-11", last.SourceId);
+        Assert.Equal(vm, last.Attributes["resourceId"]);          // the resource's own id, as the inventory row has it
+        Assert.Equal("VM1 2026-11", last.Attributes["displayName"]);
+        Assert.Equal("123.46", last.Attributes["cost"]);
+        Assert.Equal("USD", last.Attributes["currency"]);
+        Assert.Equal("Last month", last.Attributes["period"]);
+        var mtd = rows.Single(r => (string)r.Attributes["month"]! == "2026-12");
+        Assert.Equal("40.1", mtd.Attributes["cost"]);
+        Assert.Equal("Month to date", mtd.Attributes["period"]);
+
+        Assert.All(bodies, b => Assert.Contains("\"type\":\"ActualCost\"", b));
+        Assert.All(bodies, b => Assert.Contains("\"name\":\"ResourceId\"", b));
+    }
+
+    [Fact]
+    public async Task A_subscription_without_cost_access_is_skipped_and_the_next_is_still_read()
+    {
+        var vm = $"/subscriptions/{SubB}/resourceGroups/rg/providers/Microsoft.Web/sites/app1";
+        var handler = new StubHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA, SubB));
+            if (url.Contains(SubA)) return new HttpResponseMessage(HttpStatusCode.Forbidden);
+            return Json(CostPage($"[[ 5, \"{vm}\", \"EUR\" ]]"));
+        });
+        using var http = new HttpClient(handler);
+        var rows = await DrainCostsAsync(NewSource(handler), http, new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+
+        Assert.Equal(2, rows.Count);                               // two months of subscription B
+        Assert.All(rows, r => Assert.Equal(SubB, r.Attributes["subscriptionId"]));
+        Assert.All(rows, r => Assert.Equal("EUR", r.Attributes["currency"]));
+    }
+
+    [Fact]
+    public async Task Cost_pages_follow_nextLink_on_the_ARM_host_only()
+    {
+        var next = $"https://management.azure.com/subscriptions/{SubA}/providers/Microsoft.CostManagement/query?api-version=2023-11-01&$skiptoken=P2";
+        var handler = new StubHandler(req =>
+        {
+            Assert.Equal("management.azure.com", req.RequestUri!.Host);
+            var url = req.RequestUri!.ToString();
+            var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
+            if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA));
+            if (!body.Contains("TheLastMonth")) return Json(CostPage("[]"));
+            return url.Contains("skiptoken")
+                ? Json(CostPage("[[ 2, \"/subscriptions/x/resourceGroups/rg/providers/p/t/b\", \"USD\" ]]"))
+                : Json(CostPage("[[ 1, \"/subscriptions/x/resourceGroups/rg/providers/p/t/a\", \"USD\" ]]", next));
+        });
+        using var http = new HttpClient(handler);
+        var rows = await DrainCostsAsync(NewSource(handler), http, new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc));
+        Assert.Equal(new[] { "a 2026-11", "b 2026-11" }, rows.Select(r => (string)r.Attributes["displayName"]!));
+    }
+
+    [Fact]
+    public async Task A_nextLink_to_another_host_is_refused_before_the_token_is_sent()
+    {
+        var handler = new StubHandler(req =>
+        {
+            var url = req.RequestUri!.ToString();
+            if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA));
+            return Json(CostPage("[[ 1, \"/subscriptions/x/r/a\", \"USD\" ]]", "https://evil.example.com/steal"));
+        });
+        using var http = new HttpClient(handler);
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(
+            () => DrainCostsAsync(NewSource(handler), http, new DateTime(2026, 12, 20, 0, 0, 0, DateTimeKind.Utc)));
+        Assert.Contains("non-ARM host", ex.Message);
+    }
+
+    [Fact]
+    public void Charges_not_tied_to_a_resource_are_kept_under_the_subscription()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse(CostPage("[[ 9.999, \"\", \"USD\" ]]"));
+        var o = Assert.Single(AzureResourceGraphSource.ParseCostRows(doc.RootElement, SubA, new DateTime(2026, 11, 1), "Last month"));
+        Assert.Equal($"/subscriptions/{SubA}", o.Attributes["resourceId"]);
+        Assert.Equal("10.00", o.Attributes["cost"]);
+    }
 
     private static HttpResponseMessage Json(string body) =>
         new(HttpStatusCode.OK) { Content = new StringContent(body, Encoding.UTF8, "application/json") };

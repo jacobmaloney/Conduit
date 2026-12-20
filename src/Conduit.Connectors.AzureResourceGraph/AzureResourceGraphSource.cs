@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -68,6 +69,11 @@ public sealed class AzureResourceGraphSource : IConnectorSource
     public const string SubscriptionClass = "azuresubscription";
     public const string ResourceClass = "azureresource";
     public const string RoleAssignmentClass = "azureroleassignment";
+    public const string CostClass = "azurecost";
+
+    // AZURE-COST-01: Cost Management, per subscription. Needs the Cost Management Reader role (or Reader on the
+    // billing scope) on each subscription; a subscription that refuses is skipped with a warning.
+    private const string CostApiVersion = "2023-11-01";
 
     private readonly Guid _tenantId;
     private readonly CredentialProtector _protector;
@@ -107,7 +113,8 @@ public sealed class AzureResourceGraphSource : IConnectorSource
             string.Equals(objectClass, RoleAssignmentClass, StringComparison.OrdinalIgnoreCase) ? RoleAssignmentsKql :
             null;
 
-        if (kql is null) yield break; // unknown class — emit nothing (matches discovery-style sources)
+        var isCost = string.Equals(objectClass, CostClass, StringComparison.OrdinalIgnoreCase);
+        if (kql is null && !isCost) yield break; // unknown class — emit nothing (matches discovery-style sources)
 
         var creds = await AzureResourceGraphCredentialReader.ReadAsync(_protector, _tenantId)
             ?? throw new InvalidOperationException($"No '{AzureResourceGraphCredentialReader.CredentialName}' credential stored for tenant {_tenantId}.");
@@ -117,8 +124,149 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         using var http = CreateHttpClient();
         var token = await AcquireTokenAsync(creds, cancellationToken);
 
-        await foreach (var obj in EnumeratePagesAsync(http, token, kql, scope, subscriptions, managementGroups, objectClass, cancellationToken))
+        if (isCost)
+        {
+            await foreach (var obj in EnumerateCostsAsync(http, token, scope, subscriptions, managementGroups, DateTime.UtcNow, cancellationToken))
+                yield return obj;
+            yield break;
+        }
+
+        await foreach (var obj in EnumeratePagesAsync(http, token, kql!, scope, subscriptions, managementGroups, objectClass, cancellationToken))
             yield return obj;
+    }
+
+    // ─── costs (AZURE-COST-01) ────────────────────────────────────────────
+
+    /// <summary>
+    /// Cost per resource for last month and this month so far, one row per (resource, month). The subscriptions are
+    /// the ones the subscription query returns for this scope, so the cost read covers exactly what the inventory
+    /// covers. Test seam: takes a ready HttpClient + token and the current date.
+    /// </summary>
+    internal async IAsyncEnumerable<ConnectorObject> EnumerateCostsAsync(
+        HttpClient http,
+        string token,
+        SyncProjectScope scope,
+        IReadOnlyList<string> subscriptions,
+        IReadOnlyList<string> managementGroups,
+        DateTime utcNow,
+        [EnumeratorCancellation] CancellationToken cancellationToken)
+    {
+        var subscriptionIds = new List<string>();
+        await foreach (var sub in EnumeratePagesAsync(http, token, SubscriptionsKql, new SyncProjectScope(), subscriptions, managementGroups, SubscriptionClass, cancellationToken))
+        {
+            if (sub.Attributes.TryGetValue("subscriptionId", out var v) && Guid.TryParse(v?.ToString(), out var g))
+                subscriptionIds.Add(g.ToString());
+        }
+
+        var thisMonth = new DateTime(utcNow.Year, utcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        var periods = new[]
+        {
+            (Timeframe: "TheLastMonth", Month: thisMonth.AddMonths(-1), Label: "Last month"),
+            (Timeframe: "MonthToDate", Month: thisMonth, Label: "Month to date")
+        };
+
+        var emitted = 0;
+        foreach (var subscriptionId in subscriptionIds)
+        {
+            foreach (var period in periods)
+            {
+                string? url = $"https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.CostManagement/query?api-version={CostApiVersion}";
+                var body = BuildCostQueryBody(period.Timeframe);
+                var pages = 0;
+                while (url is not null && pages++ < MaxPages)
+                {
+                    JsonDocument? doc;
+                    try
+                    {
+                        doc = await PostJsonAsync(http, token, url, body, CostClass, cancellationToken);
+                    }
+                    catch (ForbiddenException)
+                    {
+                        _logger.LogWarning(
+                            "AzureResourceGraph: skipping costs for subscription {SubscriptionId}: the service principal lacks Cost Management Reader there (403).",
+                            subscriptionId);
+                        break;
+                    }
+                    if (doc is null) break;
+
+                    using (doc)
+                    {
+                        foreach (var obj in ParseCostRows(doc.RootElement, subscriptionId, period.Month, period.Label))
+                        {
+                            if (scope.MaxObjects.HasValue && emitted >= scope.MaxObjects.Value) yield break;
+                            emitted++;
+                            yield return obj;
+                        }
+                        url = doc.RootElement.TryGetProperty("properties", out var props)
+                              && props.TryGetProperty("nextLink", out var next) && next.ValueKind == JsonValueKind.String
+                              && !string.IsNullOrEmpty(next.GetString())
+                            ? next.GetString()
+                            : null;
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>Actual cost summed per resource id over one timeframe. Static: nothing from outside goes into it.</summary>
+    internal static string BuildCostQueryBody(string timeframe) =>
+        "{\"type\":\"ActualCost\",\"timeframe\":\"" + timeframe + "\",\"dataset\":{\"granularity\":\"None\","
+        + "\"aggregation\":{\"totalCost\":{\"name\":\"Cost\",\"function\":\"Sum\"}},"
+        + "\"grouping\":[{\"type\":\"Dimension\",\"name\":\"ResourceId\"}]}}";
+
+    /// <summary>
+    /// Reads a Cost Management query result: columns are named in properties.columns, rows are arrays in that order.
+    /// Rows with no resource id (charges not tied to a resource) are kept under the subscription itself.
+    /// </summary>
+    internal static IEnumerable<ConnectorObject> ParseCostRows(JsonElement root, string subscriptionId, DateTime month, string periodLabel)
+    {
+        if (!root.TryGetProperty("properties", out var props)) yield break;
+        if (!props.TryGetProperty("columns", out var columns) || columns.ValueKind != JsonValueKind.Array) yield break;
+        if (!props.TryGetProperty("rows", out var rows) || rows.ValueKind != JsonValueKind.Array) yield break;
+
+        int costIdx = -1, resourceIdx = -1, currencyIdx = -1, i = 0;
+        foreach (var c in columns.EnumerateArray())
+        {
+            var name = c.TryGetProperty("name", out var n) ? n.GetString() : null;
+            if (string.Equals(name, "Cost", StringComparison.OrdinalIgnoreCase) || string.Equals(name, "totalCost", StringComparison.OrdinalIgnoreCase)) costIdx = i;
+            else if (string.Equals(name, "ResourceId", StringComparison.OrdinalIgnoreCase)) resourceIdx = i;
+            else if (string.Equals(name, "Currency", StringComparison.OrdinalIgnoreCase)) currencyIdx = i;
+            i++;
+        }
+        if (costIdx < 0) yield break;
+
+        var monthKey = month.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture);
+        foreach (var row in rows.EnumerateArray())
+        {
+            if (row.ValueKind != JsonValueKind.Array) continue;
+            var cells = row.EnumerateArray().ToList();
+            if (costIdx >= cells.Count || cells[costIdx].ValueKind != JsonValueKind.Number) continue;
+            var cost = cells[costIdx].GetDecimal();
+
+            var resourceId = resourceIdx >= 0 && resourceIdx < cells.Count && cells[resourceIdx].ValueKind == JsonValueKind.String
+                ? cells[resourceIdx].GetString() : null;
+            if (string.IsNullOrWhiteSpace(resourceId)) resourceId = $"/subscriptions/{subscriptionId}";
+            var currency = currencyIdx >= 0 && currencyIdx < cells.Count && cells[currencyIdx].ValueKind == JsonValueKind.String
+                ? cells[currencyIdx].GetString() : null;
+
+            var key = $"{resourceId.ToLowerInvariant()}|{monthKey}";
+            var lastSlash = resourceId.TrimEnd('/').LastIndexOf('/');
+            var name = lastSlash >= 0 ? resourceId.TrimEnd('/')[(lastSlash + 1)..] : resourceId;
+            var attrs = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["objectClass"] = CostClass,
+                ["id"] = key,
+                ["displayName"] = $"{name} {monthKey}",
+                // The resource's own id, as the azureresource row carries it, so cost joins to the inventory.
+                ["resourceId"] = resourceId,
+                ["subscriptionId"] = subscriptionId,
+                ["month"] = monthKey,
+                ["period"] = periodLabel,
+                ["cost"] = Math.Round(cost, 2).ToString(System.Globalization.CultureInfo.InvariantCulture)
+            };
+            Set(attrs, "currency", currency);
+            yield return new ConnectorObject { SourceId = key, ObjectClass = CostClass, Attributes = attrs };
+        }
     }
 
     /// <summary>
@@ -269,12 +417,22 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         int top = PageSize)
     {
         var body = BuildRequestBody(kql, subscriptions, managementGroups, skipToken, top);
+        return await PostJsonAsync(http, token, ArgEndpoint, body, objectClass, cancellationToken);
+    }
 
+    /// <summary>
+    /// POSTs a JSON body to an ARM URL. Attaches the bearer token only after <see cref="ArgHttp.IsArmHost"/> passes
+    /// (a nextLink from a response is checked the same way). Honors 429 Retry-After with capped retries; throws
+    /// <see cref="ForbiddenException"/> on 403 so the caller can skip.
+    /// </summary>
+    private async Task<JsonDocument?> PostJsonAsync(
+        HttpClient http, string token, string url, string body, string objectClass, CancellationToken cancellationToken)
+    {
         for (var attempt = 0; ; attempt++)
         {
             cancellationToken.ThrowIfCancellationRequested();
 
-            using var request = new HttpRequestMessage(HttpMethod.Post, ArgEndpoint)
+            using var request = new HttpRequestMessage(HttpMethod.Post, url)
             {
                 Content = new StringContent(body, Encoding.UTF8, "application/json")
             };
@@ -290,7 +448,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
             if (response.StatusCode == (HttpStatusCode)429)
             {
                 if (attempt >= MaxThrottleRetries)
-                    throw new HttpRequestException($"Azure Resource Graph throttled (429) after {MaxThrottleRetries} retries for class {objectClass}.");
+                    throw new HttpRequestException($"Azure throttled (429) after {MaxThrottleRetries} retries for class {objectClass}.");
                 var delay = ResolveRetryAfter(response);
                 _logger.LogWarning(
                     "AzureResourceGraph: throttled (429) on class {ObjectClass}, retry {Attempt}/{Max} after {Delay}s.",

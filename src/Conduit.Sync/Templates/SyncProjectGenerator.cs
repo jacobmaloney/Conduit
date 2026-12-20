@@ -161,7 +161,7 @@ namespace Conduit.Sync.Templates
         // SQL Discovery emits exactly one class: scanned SQL hosts as computers.
         private static readonly string[] SqlDiscoveryClasses = { "computer" };
         // Azure Resource Graph: subscriptions + resources (same set Core/Full).
-        private static readonly string[] AzureResourceGraphClasses = { "azuresubscription", "azureresource", "azureroleassignment" };
+        private static readonly string[] AzureResourceGraphClasses = { "azuresubscription", "azureresource", "azureroleassignment", "azurecost" };
 
         // ── Fallback for connectors with no dedicated set (Emulator, Csv, IdentityCenter) ──
         private static readonly string[] GenericCore = { "user", "group" };

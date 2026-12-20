@@ -1218,6 +1218,19 @@ public static class AttributeTemplateCatalog
         // AZURE-ACCESS-01: one row per Azure role assignment. Like azureresource it has no IdentityCenter template,
         // so every row passes through under its own name into ObjectAttributes. principalId is the Entra object id of
         // whoever holds the role, the same value as that object's SourceUniqueId in IdentityCenter.
+        // AZURE-COST-01: one row per (resource, month): last month and this month so far. resourceId is the
+        // azureresource row's id, so cost joins to the inventory; month is yyyy-MM; cost is in the billing currency.
+        c[(Systems.AzureResourceGraph, "azurecost")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("resourceId", "resourceId"),
+            E("subscriptionId", "subscriptionId"),
+            E("month", "month"),
+            E("period", "period"),
+            E("cost", "cost"),   // invariant-culture number, two decimals
+            E("currency", "currency"),
+        };
         c[(Systems.AzureResourceGraph, "azureroleassignment")] = new[]
         {
             E("id", "SourceUniqueId", true),
