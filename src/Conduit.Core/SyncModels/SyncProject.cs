@@ -159,6 +159,12 @@ public class SyncProjectScope
     /// </summary>
     public List<string>? RequestedAttributes { get; set; }
     /// <summary>
+    /// Run-local hint (NOT persisted): the Mapping step's own free-form Configuration JSON, stamped by the
+    /// orchestrator just before the read so a source can honour per-step settings (GRAPH-COLLECTION-01: the Entra
+    /// source reads a custom Graph collection's path from it). Null outside a step. Never round-tripped to the DB.
+    /// </summary>
+    public string? StepConfiguration { get; set; }
+    /// <summary>
     /// Run-local hint (NOT persisted): read the included bases one level deep, not as subtrees. Set by
     /// <see cref="SyncRunPartition.ApplyTo"/> for the container that is the base itself; the AD source maps it to
     /// the LDAP OneLevel scope. Never round-tripped to the DB.

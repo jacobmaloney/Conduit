@@ -1404,6 +1404,9 @@ public sealed class SyncProjectOrchestrator
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
         scope.RequestedAttributes = mappedSourceAttrs.Count > 0 ? mappedSourceAttrs : null;
+        // GRAPH-COLLECTION-01: hand the step's own settings to the source (in-memory, not persisted), so a
+        // per-step source option such as a Graph collection's path reaches the read.
+        scope.StepConfiguration = step?.Configuration;
 
         // V23: read THIS step's object class (resolved by the caller as
         // step.ObjectClass ?? project.ObjectClass), not the project-level one. Each

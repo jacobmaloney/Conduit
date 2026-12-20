@@ -47,6 +47,7 @@ public sealed record SyncRunPartition(
             MaxObjects = scope.MaxObjects,
             IncludeDeleted = scope.IncludeDeleted,
             RequestedAttributes = scope.RequestedAttributes,
+            StepConfiguration = scope.StepConfiguration,
             CreatedAt = scope.CreatedAt,
             LastModified = scope.LastModified,
             ContainerOnly = OneLevel,

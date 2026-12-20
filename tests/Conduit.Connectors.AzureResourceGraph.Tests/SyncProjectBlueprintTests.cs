@@ -84,9 +84,9 @@ public class SyncProjectBlueprintTests
         StepsOf(p).Where(s => s.Step.StepType == WorkflowStepTypes.Mapping).ToList();
 
     [Fact]
-    public void Catalog_ShipsThe19CuratedBlueprints_WithUniqueIdsAndNames()
+    public void Catalog_ShipsThe20CuratedBlueprints_WithUniqueIdsAndNames()
     {
-        Assert.Equal(19, SyncProjectBlueprintCatalog.All.Count);
+        Assert.Equal(20, SyncProjectBlueprintCatalog.All.Count);   // GRAPH-COLLECTION-01: + Entra ID 7
         foreach (var id in new[]
         {
             "entra-standard", "m365-license-usage", "entra-devices-roles",

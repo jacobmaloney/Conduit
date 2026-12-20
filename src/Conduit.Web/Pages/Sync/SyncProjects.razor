@@ -2098,6 +2098,52 @@
                         </BrandSelectField>
                         <small class="icb-form-help text-muted">Each step in a project can target a different class.</small>
                     </div>
+                    @if (SourceIsEntra && Conduit.Sync.Templates.GraphCollections.IsGraphClass(smStep.ObjectClass))
+                    {
+                        @* GRAPH-COLLECTION-01: what a Graph collection step reads. A built-in entry needs nothing here;
+                           a path of your own goes in the step's settings, next to its tags. *@
+                        var gcEntry = Conduit.Sync.Templates.GraphCollections.Find(smStep.ObjectClass!);
+                        <div class="col-md-12">
+                            <BrandNotice Tone="BrandNoticeTone.Info" Icon="fas fa-diagram-project">
+                                @if (gcEntry is not null)
+                                {
+                                    <span>@GraphEntryNote(gcEntry)</span>
+                                }
+                                else
+                                {
+                                    <span>Reads any Microsoft Graph collection with this connection's permissions. Every field arrives under its own name; fields that look like a secret are left out.</span>
+                                }
+                            </BrandNotice>
+                        </div>
+                        <div class="col-md-4">
+                            <BrandTextField Label="Collection name" MaxLength="40"
+                                            @bind-Value:get="GraphStepName(smStep)" @bind-Value:set="v => SetGraphStepName(smStep, v)"
+                                            Placeholder="securityalerts" />
+                        </div>
+                        <div class="col-md-8">
+                            <BrandTextField Label="Graph path" MaxLength="300"
+                                            @bind-Value:get="GraphStepPath(smStep)" @bind-Value:set="v => SetGraphStepPath(smStep, v)"
+                                            Placeholder="@(gcEntry?.Path ?? "/security/alerts_v2")" />
+                        </div>
+                        <div class="col-md-4">
+                            <BrandSelectField Label="Graph version" Size="IdentityCenter.Brand.Models.BrandFieldSize.Small"
+                                              @bind-Value:get="GraphStepVersion(smStep)" @bind-Value:set="v => SetGraphStepVersion(smStep, v)">
+                                <option value="v1.0">v1.0</option>
+                                <option value="beta">beta</option>
+                            </BrandSelectField>
+                        </div>
+                        <div class="col-md-8">
+                            <BrandTextField Label="Filter (optional)" MaxLength="500"
+                                            @bind-Value:get="GraphStepFilter(smStep)" @bind-Value:set="v => SetGraphStepFilter(smStep, v)"
+                                            Placeholder="status eq 'new'" />
+                        </div>
+                        @if (GraphStepProblem(smStep) is { } gcProblem)
+                        {
+                            <div class="col-md-12">
+                                <BrandNotice Tone="BrandNoticeTone.Warning" Icon="fas fa-triangle-exclamation">@gcProblem</BrandNotice>
+                            </div>
+                        }
+                    }
                     <div class="col-md-5 d-flex flex-column">
                         @* Spacer label matches the Object Class label height so the button
                            top-aligns with the select input (not the column bottom). *@
@@ -3211,6 +3257,49 @@
             ? System.Text.Json.JsonSerializer.Serialize(bag)
             : null;
         MarkWorkflowsDirty();
+    }
+
+    // ── GRAPH-COLLECTION-01: a Graph collection step's own settings ─────────────────
+    private static string GraphStepName(WorkflowStep step) =>
+        Conduit.Sync.Templates.GraphCollections.IsGraphClass(step.ObjectClass)
+            ? step.ObjectClass![Conduit.Sync.Templates.GraphCollections.ClassPrefix.Length..]
+            : string.Empty;
+
+    /// <summary>Renames the step's class to graph.&lt;name&gt;; a name Graph classes cannot carry is left as it was.</summary>
+    private void SetGraphStepName(WorkflowStep step, string? name)
+    {
+        var candidate = Conduit.Sync.Templates.GraphCollections.ClassFor((name ?? string.Empty).Trim().ToLowerInvariant());
+        if (!Conduit.Sync.Templates.GraphCollections.IsGraphClass(candidate)) return;
+        step.ObjectClass = candidate;
+        MarkWorkflowsDirty();
+    }
+
+    private static string GraphEntryNote(Conduit.Sync.Templates.GraphCollection entry) =>
+        $"{entry.Title}, read from {entry.Path}. Needs {entry.Scope}" +
+        (entry.Licence is null ? "" : $" and {entry.Licence}") +
+        ". Every field arrives under its own name. Leave the path blank to use this one.";
+
+    private static string GraphStepPath(WorkflowStep step) => GraphStepSetting(step, "path") ?? string.Empty;
+    private void SetGraphStepPath(WorkflowStep step, string? v) => SetGraphStepSetting(step, "path", v);
+    private static string GraphStepVersion(WorkflowStep step) => GraphStepSetting(step, "version") ?? "v1.0";
+    private void SetGraphStepVersion(WorkflowStep step, string? v) => SetGraphStepSetting(step, "version", v == "v1.0" ? null : v);
+    private static string GraphStepFilter(WorkflowStep step) => GraphStepSetting(step, "filter") ?? string.Empty;
+    private void SetGraphStepFilter(WorkflowStep step, string? v) => SetGraphStepSetting(step, "filter", v);
+
+    private static string? GraphStepSetting(WorkflowStep step, string key) =>
+        Conduit.Sync.Templates.GraphCollections.GetSetting(step.Configuration, key);
+
+    private void SetGraphStepSetting(WorkflowStep step, string key, string? value)
+    {
+        step.Configuration = Conduit.Sync.Templates.GraphCollections.WithSetting(step.Configuration, key, value);
+        MarkWorkflowsDirty();
+    }
+
+    /// <summary>The reason this step could not run as set, in the words the run would fail with; null when it can.</summary>
+    private static string? GraphStepProblem(WorkflowStep step)
+    {
+        Conduit.Sync.Templates.GraphCollections.Resolve(step.ObjectClass ?? string.Empty, step.Configuration, out var error);
+        return error;
     }
 
     private string GetStepTagsCsv(WorkflowStep step) => string.Join(", ", GetStepTags(step));
@@ -4523,6 +4612,14 @@
         foreach (var cls in WizardClassesForMode(Conduit.Sync.Templates.GenerationMode.Full))
             if (!options.Any(o => string.Equals(o.Value, cls, StringComparison.OrdinalIgnoreCase)))
                 options.Add(new(cls, cls));
+        // GRAPH-COLLECTION-01: an Entra source reads any Microsoft Graph collection: the built-in list by name, or
+        // a path of your own.
+        if (SourceIsEntra)
+        {
+            foreach (var gc in Conduit.Sync.Templates.GraphCollections.Catalog)
+                options.Add(new(Conduit.Sync.Templates.GraphCollections.ClassFor(gc.Name), $"Graph: {gc.Title}"));
+            options.Add(new(Conduit.Sync.Templates.GraphCollections.ClassFor("custom"), "Graph collection: your own path…"));
+        }
         if (!string.IsNullOrWhiteSpace(currentClass)
             && !options.Any(o => string.Equals(o.Value, currentClass, StringComparison.OrdinalIgnoreCase)))
         {

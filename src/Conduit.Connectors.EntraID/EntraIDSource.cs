@@ -18,6 +18,7 @@ using GraphDirectoryObject = Microsoft.Graph.Models.DirectoryObject;
 using GraphGroup = Microsoft.Graph.Models.Group;
 using GraphUser = Microsoft.Graph.Models.User;
 using Conduit.Sync.Orchestration;
+using Conduit.Sync.Templates;
 using static Conduit.Connectors.EntraID.GraphRead;
 
 namespace Conduit.Connectors.EntraID;
@@ -70,6 +71,8 @@ public sealed class EntraIDSource : IConnectorSource
 
     public static void EnsureSupportedObjectClass(string objectClass)
     {
+        // GRAPH-COLLECTION-01: any graph.<name> class, read by the generic Graph collection reader.
+        if (GraphCollections.IsGraphClass(objectClass)) return;
         foreach (var supported in SupportedObjectClasses)
             if (string.Equals(objectClass, supported, StringComparison.OrdinalIgnoreCase)) return;
         throw new NotSupportedException(
@@ -86,6 +89,17 @@ public sealed class EntraIDSource : IConnectorSource
         var filter = string.IsNullOrWhiteSpace(scope.QueryExpression) ? null : scope.QueryExpression;
         var pageSize = scope.PageSize > 0 && scope.PageSize <= 999 ? scope.PageSize : 999;
         var emitted = 0;
+
+        if (GraphCollections.IsGraphClass(objectClass))
+        {
+            await foreach (var obj in NewGraphCollectionRead(client, objectClass, scope, out _, out _).WithCancellation(cancellationToken))
+            {
+                if (scope.MaxObjects.HasValue && emitted >= scope.MaxObjects.Value) yield break;
+                emitted++;
+                yield return obj;
+            }
+            yield break;
+        }
 
         if (string.Equals(objectClass, "Group", StringComparison.OrdinalIgnoreCase))
         {
@@ -390,6 +404,11 @@ public sealed class EntraIDSource : IConnectorSource
         var completion = new ReadCompletion();
         IAsyncEnumerable<ConnectorObject> stream;
 
+        if (GraphCollections.IsGraphClass(objectClass))
+        {
+            // GRAPH-COLLECTION-01: no delta; a full read each run, complete only when the reader reached the last page.
+            return EnumerateGraphCollectionAsync(objectClass, scope, cancellationToken);
+        }
         if (string.Equals(objectClass, "Group", StringComparison.OrdinalIgnoreCase))
         {
             stream = EnumerateGroupsDeltaAsync(cursor?.Token, holder, cancellationToken);
@@ -520,6 +539,44 @@ public sealed class EntraIDSource : IConnectorSource
         string.Equals(objectClass, "conditionalAccessPolicy", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(objectClass, "oAuth2PermissionGrant", StringComparison.OrdinalIgnoreCase) ||
         string.Equals(objectClass, "domain", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// GRAPH-COLLECTION-01: a Graph collection step. The read is complete only when the reader reached the last page
+    /// and the run did not stop it at MaxObjects: a refused read (403, missing licence) emits nothing and is NOT
+    /// complete, so delete-detection never removes what IdentityCenter already holds because of it.
+    /// </summary>
+    private async Task<SyncEnumerationResult> EnumerateGraphCollectionAsync(
+        string objectClass, SyncProjectScope scope, CancellationToken cancellationToken)
+    {
+        var client = await CreateClientAsync();
+        var read = NewGraphCollectionRead(client, objectClass, scope, out var reader, out var spec);
+        var completion = new ReadCompletion();
+        // Security review: a filtered read, or a path of the step's own, is never the whole collection, so nothing it
+        // did not see is treated as deleted.
+        var whole = GraphCollections.IsWholeCatalogRead(objectClass, spec);
+        return new SyncEnumerationResult
+        {
+            Objects = DrainFullWithCompletionAsync(read, scope, completion, cancellationToken),
+            ResolveNewCursor = () => null,
+            IsIncremental = false,
+            WasCompleteRead = () => whole && completion.IsComplete && reader.Complete
+        };
+    }
+
+    /// <summary>
+    /// Resolves what the step reads (its own settings, else the catalog) and starts the reader. A step whose path is
+    /// missing or refused throws with the reason, so it fails visibly instead of reading nothing.
+    /// </summary>
+    private IAsyncEnumerable<ConnectorObject> NewGraphCollectionRead(
+        GraphServiceClient client, string objectClass, SyncProjectScope scope, out GraphCollectionReader reader,
+        out GraphCollectionSpec spec)
+    {
+        spec = GraphCollections.Resolve(objectClass, scope.StepConfiguration, out var error)
+               ?? throw new InvalidOperationException(error);
+        var scopeHint = GraphCollections.Find(objectClass)?.Scope ?? "the permission this Graph path needs";
+        reader = new GraphCollectionReader(client, _logger);
+        return reader.ReadAsync(objectClass, spec, scopeHint, CancellationToken.None);
+    }
 
     /// <summary>
     /// Delta-path entry for the extended directory classes: defers to the full

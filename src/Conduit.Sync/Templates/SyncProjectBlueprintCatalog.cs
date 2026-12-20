@@ -149,6 +149,11 @@ public static class SyncProjectBlueprintCatalog
             "intuneapp", "autopilotdevice", "intuneroleassignment"
         }).ToArray();
 
+    // GRAPH-COLLECTION-01: tier 7 is tier 6 plus every collection of the built-in Graph list (security, roles and
+    // PIM, governance, sign-in policy, the recycle bin, Teams and sites, service health, more Intune). Each is read
+    // by the generic Graph collection reader and passes through under its own field names.
+    private static readonly string[] EntraTier7 = EntraTier6.Concat(GraphCollections.CatalogClasses).ToArray();
+
     private const string Tier1Scopes =
         "Users and groups: User.Read.All, Group.Read.All, and AuditLog.Read.All with Entra ID P1 or P2 "
         + "for last sign-in. Without AuditLog.Read.All Microsoft Graph refuses the whole user read.";
@@ -166,6 +171,12 @@ public static class SyncProjectBlueprintCatalog
         + "DeviceManagementApps.Read.All for apps, DeviceManagementServiceConfig.Read.All for Autopilot, "
         + "DeviceManagementRBAC.Read.All for Intune admin roles. A class whose scope is missing is skipped with a "
         + "warning naming it; the others still run.";
+    private const string Tier7Scopes =
+        "The Graph collections: each needs its own read permission (security alerts SecurityAlert.Read.All, "
+        + "incidents SecurityIncident.Read.All, PIM RoleEligibilitySchedule.Read.Directory, access reviews "
+        + "AccessReview.Read.All, service health ServiceHealth.Read.All, and so on) and some need a licence "
+        + "(Defender, Entra ID P1 or P2). A collection the tenant cannot read is skipped with the reason in the run "
+        + "log; it never removes what IdentityCenter already holds.";
     private const string IntuneActionsNote =
         "Device actions (check in now, restart, retire, wipe, Autopilot group tag) are not part of this project: "
         + "IdentityCenter sends each one as an approved command. Retire, wipe and the group tag also need a step-up; "
@@ -297,6 +308,30 @@ public static class SyncProjectBlueprintCatalog
                 ["mfaregistration"] = "Requires AuditLog.Read.All and Entra ID P1 or P2.",
                 ["detectedapp"] = "Reads the device list of each app found: one extra call per app."
             }
+        },
+        new SyncProjectBlueprint
+        {
+            Id = "entra-everything-graph",
+            Name = "Entra ID 7 - Everything Graph Offers",
+            Description =
+                "Intune devices and everything before it, plus what Microsoft Graph holds beyond them: security "
+                + "alerts, incidents and Secure Score; every role assignment and PIM eligibility; access reviews, "
+                + "access packages, terms of use and lifecycle workflows; sign-in policy and tenant settings; deleted "
+                + "users and groups; Teams, SharePoint sites and service health; more of Intune. Each arrives under "
+                + "its own field names.",
+            SourceSystemType = "EntraID",
+            ExplicitClasses = EntraTier7,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[]
+            {
+                Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes, Tier5Scopes, Tier6Scopes, Tier7Scopes,
+                IntuneActionsNote,
+                DisplayConcealedNamesPrereq,
+                SignInLogPrereq
+            },
+            ClassAdvisories = GraphCollections.Catalog
+                .Where(c => c.Licence is not null)
+                .ToDictionary(c => GraphCollections.ClassFor(c.Name), c => $"Needs {c.Licence} and {c.Scope}.")
         },
         new SyncProjectBlueprint
         {
