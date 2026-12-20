@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
@@ -1102,6 +1103,12 @@ public sealed class EntraIDSource : IConnectorSource
         "accountEnabled", "onPremisesSamAccountName", "onPremisesDistinguishedName",
         "onPremisesImmutableId", "onPremisesSyncEnabled",
         "createdDateTime", "mailNickname", "proxyAddresses", "faxNumber",
+        // ENTRA-USER-FIELDS-01: guest or member and how the account came to be, where it is licensed,
+        // the HR dates and organisation, and the fifteen extension attributes. All are readable with
+        // User.Read.All. employeeLeaveDateTime is left out on purpose: it needs
+        // User-LifeCycleInfo.Read.All, and a $select the app may not read fails the whole user read.
+        "userType", "externalUserState", "creationType", "usageLocation", "preferredLanguage",
+        "employeeHireDate", "employeeOrgData", "lastPasswordChangeDateTime", "onPremisesExtensionAttributes",
         // signInActivity requires the AuditLog.Read.All app scope (consented) and
         // Entra ID P1+ — if the scope were missing Graph 403s the whole user read.
         "signInActivity"
@@ -1194,7 +1201,7 @@ public sealed class EntraIDSource : IConnectorSource
         "isInitial", "supportedServices"
     };
 
-    private static ConnectorObject ConvertUser(GraphUser u)
+    internal static ConnectorObject ConvertUser(GraphUser u)
     {
         var attrs = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
         {
@@ -1269,6 +1276,31 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["whenCreated"] = u.CreatedDateTime.Value.ToString("o");
         Set(attrs, "lastSignInDateTime", u.SignInActivity?.LastSignInDateTime?.ToString("o"));
         Set(attrs, "lastNonInteractiveSignInDateTime", u.SignInActivity?.LastNonInteractiveSignInDateTime?.ToString("o"));
+
+        // ENTRA-USER-FIELDS-01. Dates go out in UTC: IdentityCenter's import converts them with
+        // TRY_CONVERT(datetime2, ...), which drops an offset rather than applying it.
+        Set(attrs, "userType", u.UserType);
+        Set(attrs, "externalUserState", u.ExternalUserState);
+        Set(attrs, "creationType", u.CreationType);
+        Set(attrs, "usageLocation", u.UsageLocation);
+        Set(attrs, "preferredLanguage", u.PreferredLanguage);
+        Set(attrs, "employeeHireDate", u.EmployeeHireDate?.UtcDateTime.ToString("o"));
+        Set(attrs, "lastPasswordChangeDateTime", u.LastPasswordChangeDateTime?.UtcDateTime.ToString("o"));
+        Set(attrs, "division", u.EmployeeOrgData?.Division);
+        Set(attrs, "costCenter", u.EmployeeOrgData?.CostCenter);
+        var ext = u.OnPremisesExtensionAttributes;
+        if (ext != null)
+        {
+            string?[] values =
+            {
+                ext.ExtensionAttribute1, ext.ExtensionAttribute2, ext.ExtensionAttribute3, ext.ExtensionAttribute4,
+                ext.ExtensionAttribute5, ext.ExtensionAttribute6, ext.ExtensionAttribute7, ext.ExtensionAttribute8,
+                ext.ExtensionAttribute9, ext.ExtensionAttribute10, ext.ExtensionAttribute11, ext.ExtensionAttribute12,
+                ext.ExtensionAttribute13, ext.ExtensionAttribute14, ext.ExtensionAttribute15
+            };
+            for (var i = 0; i < values.Length; i++)
+                Set(attrs, "extensionAttribute" + (i + 1).ToString(CultureInfo.InvariantCulture), values[i]);
+        }
 
         return new ConnectorObject
         {

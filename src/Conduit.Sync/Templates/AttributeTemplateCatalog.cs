@@ -648,6 +648,29 @@ public static class AttributeTemplateCatalog
             E("OnPremisesSamAccountName", "OnPremisesSamAccountName", sinkAttribute: "onPremisesSamAccountName", sinkOnly: true),
             E("Mail", "Mail", sinkAttribute: "mail", sinkOnly: true),
             E("AccountEnabled", "AccountEnabled", false, "Boolean", sinkAttribute: "accountEnabled", sinkOnly: true),
+            // ENTRA-USER-FIELDS-01: the Entra user fields with no typed Objects column land in ObjectAttributes under
+            // these names. SINK-ONLY like the rest of this block: IdentityCenter is a destination for them.
+            E("UserType", "UserType", sinkOnly: true),
+            E("ExternalUserState", "ExternalUserState", sinkOnly: true),
+            E("CreationType", "CreationType", sinkOnly: true),
+            E("UsageLocation", "UsageLocation", sinkOnly: true),
+            E("PreferredLanguage", "PreferredLanguage", sinkOnly: true),
+            E("EmployeeHireDate", "EmployeeHireDate", false, "DateTime", sinkOnly: true),
+            E("extensionAttribute1", "extensionAttribute1", sinkOnly: true),
+            E("extensionAttribute2", "extensionAttribute2", sinkOnly: true),
+            E("extensionAttribute3", "extensionAttribute3", sinkOnly: true),
+            E("extensionAttribute4", "extensionAttribute4", sinkOnly: true),
+            E("extensionAttribute5", "extensionAttribute5", sinkOnly: true),
+            E("extensionAttribute6", "extensionAttribute6", sinkOnly: true),
+            E("extensionAttribute7", "extensionAttribute7", sinkOnly: true),
+            E("extensionAttribute8", "extensionAttribute8", sinkOnly: true),
+            E("extensionAttribute9", "extensionAttribute9", sinkOnly: true),
+            E("extensionAttribute10", "extensionAttribute10", sinkOnly: true),
+            E("extensionAttribute11", "extensionAttribute11", sinkOnly: true),
+            E("extensionAttribute12", "extensionAttribute12", sinkOnly: true),
+            E("extensionAttribute13", "extensionAttribute13", sinkOnly: true),
+            E("extensionAttribute14", "extensionAttribute14", sinkOnly: true),
+            E("extensionAttribute15", "extensionAttribute15", sinkOnly: true),
         };
         c[(Systems.IdentityCenter, "Group")] = new[]
         {
@@ -741,6 +764,42 @@ public static class AttributeTemplateCatalog
             E("onPremisesSamAccountName", "OnPremisesSamAccountName"),
             E("mail", "Mail"),
             E("accountEnabled", "AccountEnabled", false, "Boolean"),
+            // ENTRA-USER-FIELDS-01. SOURCE-ONLY: read into IdentityCenter for governance, never handed to an Entra
+            // write. For a synced user Entra refuses most of these anyway; the directory they came from owns them.
+            // Office and the address were selected and read all along but had no row here, so the canonical join
+            // dropped them before IdentityCenter saw them.
+            E("officeLocation", "Office", sourceOnly: true),
+            E("streetAddress", "StreetAddress", sourceOnly: true),
+            E("city", "City", sourceOnly: true),
+            E("state", "State", sourceOnly: true),
+            E("postalCode", "PostalCode", sourceOnly: true),
+            E("country", "Country", sourceOnly: true),
+            E("division", "Division", sourceOnly: true),
+            E("costCenter", "CostCenter", sourceOnly: true),
+            // Guest or member; for a guest, whether the invitation was accepted.
+            E("userType", "UserType", sourceOnly: true),
+            E("externalUserState", "ExternalUserState", sourceOnly: true),
+            E("creationType", "CreationType", sourceOnly: true),
+            E("usageLocation", "UsageLocation", sourceOnly: true),
+            E("preferredLanguage", "PreferredLanguage", sourceOnly: true),
+            E("employeeHireDate", "EmployeeHireDate", false, "DateTime", sourceOnly: true),
+            // The typed PasswordLastSet column AD fills, so password-age policies cover cloud accounts too.
+            E("lastPasswordChangeDateTime", "PasswordLastSet", false, "DateTime", sourceOnly: true),
+            E("extensionAttribute1", "extensionAttribute1", sourceOnly: true),
+            E("extensionAttribute2", "extensionAttribute2", sourceOnly: true),
+            E("extensionAttribute3", "extensionAttribute3", sourceOnly: true),
+            E("extensionAttribute4", "extensionAttribute4", sourceOnly: true),
+            E("extensionAttribute5", "extensionAttribute5", sourceOnly: true),
+            E("extensionAttribute6", "extensionAttribute6", sourceOnly: true),
+            E("extensionAttribute7", "extensionAttribute7", sourceOnly: true),
+            E("extensionAttribute8", "extensionAttribute8", sourceOnly: true),
+            E("extensionAttribute9", "extensionAttribute9", sourceOnly: true),
+            E("extensionAttribute10", "extensionAttribute10", sourceOnly: true),
+            E("extensionAttribute11", "extensionAttribute11", sourceOnly: true),
+            E("extensionAttribute12", "extensionAttribute12", sourceOnly: true),
+            E("extensionAttribute13", "extensionAttribute13", sourceOnly: true),
+            E("extensionAttribute14", "extensionAttribute14", sourceOnly: true),
+            E("extensionAttribute15", "extensionAttribute15", sourceOnly: true),
         };
         c[(Systems.EntraID, "Group")] = new[]
         {

@@ -26,7 +26,7 @@ public class AttributeMapResolverTests
     public void AdUserAndIcUserTemplates_HaveTheExpectedSize()
     {
         Assert.Equal(51, AttributeTemplateCatalog.Get(Ad, "User")!.Count);   // +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042); +1 employeeType (UC043)
-        Assert.Equal(58, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +21, their sink side (AD-USER-PAGES-02); +3 address lists (UC042)
+        Assert.Equal(79, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +21, their sink side (AD-USER-PAGES-02); +3 address lists (UC042); +21 Entra user fields (ENTRA-USER-FIELDS-01)
     }
 
     [Theory]
