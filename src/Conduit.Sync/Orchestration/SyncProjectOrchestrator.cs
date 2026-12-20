@@ -385,7 +385,7 @@ public sealed class SyncProjectOrchestrator
                                 WorkflowStepTypes.UsageReportSync    => await GovernanceMarkerSkipAsync(ctx, step, ctx.SinkAdapter.Capabilities.SupportsUsageReportIngest, "M365 usage report ingest",  cancellationToken),
                                 WorkflowStepTypes.AppRoleSync        => await GovernanceMarkerSkipAsync(ctx, step, ctx.SinkAdapter.Capabilities.SupportsAppRoleIngest,     "app-role assignment ingest", cancellationToken),
                                 WorkflowStepTypes.GroupMembership    => await GovernanceMarkerSkipAsync(ctx, step, ctx.SinkAdapter.Capabilities.SupportsGroupMembership,   "group membership ingest",   cancellationToken),
-                                _                                    => StepResult.Skipped($"Unknown StepType '{step.StepType}' — skipped.")
+                                _                                    => StepResult.NotRunHere(step.Name, step.StepType)
                             };
                         }
                         catch (OperationCanceledException) { throw; }
@@ -410,6 +410,10 @@ public sealed class SyncProjectOrchestrator
                         if (stepResult.EmittedBatch is not null) lastBatch = stepResult.EmittedBatch;
                         if (stepResult.PersonMatches is not null) lastMatches = stepResult.PersonMatches;
 
+                        if (stepResult.SkipReason is { Length: > 0 } skipReason)
+                            await Log(run.Id, "Info", $"  Step '{step.Name}' skipped: {skipReason}");
+                        if (stepResult.Delta.Failed > 0 && stepResult.ErrorMessage is { Length: > 0 } stepError)
+                            await Log(run.Id, "Error", $"  Step '{step.Name}': {stepError}");
                         await Log(run.Id, "Info",
                             $"  Step '{step.Name}' done. +Read={stepResult.Delta.Read} +Created={stepResult.Delta.Created} +Updated={stepResult.Delta.Updated} +Skipped={stepResult.Delta.Skipped} +Failed={stepResult.Delta.Failed}.");
 
@@ -579,7 +583,22 @@ public sealed class SyncProjectOrchestrator
         /// <summary>Match results keyed by ConnectorObject.SourceId. Set by PersonMatch.</summary>
         public Dictionary<string, PersonMatchResult>? PersonMatches { get; init; }
 
-        public static StepResult Skipped(string _) => new() { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
+        /// <summary>Why the step was skipped, in words; written to the run's log (it was thrown away before).</summary>
+        public string? SkipReason { get; init; }
+
+        public static StepResult Skipped(string reason) => new() { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0), SkipReason = reason };
+
+        /// <summary>
+        /// UNRUNNABLE-STEP-01 (lab test 2026-12-19: an IdentityCenter HR import step sent here read nothing and the run said
+        /// Succeeded): a step of a kind this job server does not run fails the run by name. It is never a quiet skip, because
+        /// then a project whose only step cannot run here reports a green run that did nothing.
+        /// </summary>
+        public static StepResult NotRunHere(string stepName, string stepType) => new()
+        {
+            Delta = new SyncStepDelta(0, 0, 0, 0, 1, 0),
+            ErrorMessage = $"Step '{stepName}' is a {stepType} step, which this job server does not run, so nothing was read or written. "
+                + "Run this project where that step runs, or replace the step with one this job server runs.",
+        };
     }
 
     // ─── Step executors ──────────────────────────────────────────────────────

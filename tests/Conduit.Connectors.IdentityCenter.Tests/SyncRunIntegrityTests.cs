@@ -48,6 +48,47 @@ public class SyncRunIntegrityTests
         Assert.Equal(expected, progress.Complete().Status);
     }
 
+    // UNRUNNABLE-STEP-01 (lab test 2026-12-19): a project whose only step was skipped read and wrote nothing and still
+    // reported Succeeded. A run where every step was skipped fails, saying so.
+    [Fact]
+    public void A_run_where_every_step_was_skipped_fails_with_the_reason()
+    {
+        var progress = new SyncRunProgress();
+        progress.Add(new(0, 0, 0, 1, 0, 0), false, false, null);
+        progress.Add(new(0, 0, 0, 1, 0, 0), false, false, null);
+        var result = progress.Complete();
+        Assert.Equal("Failed", result.Status);
+        Assert.Contains("Every step of this run was skipped", result.ErrorMessage);
+
+        // A skipped marker step beside a step that read rows changes nothing.
+        var normal = new SyncRunProgress();
+        normal.Add(new(45, 0, 0, 45, 0, 0), true, false, null);
+        normal.Add(new(0, 0, 0, 1, 0, 0), false, false, null);
+        Assert.Equal("Succeeded", normal.Complete().Status);
+    }
+
+    [Fact]
+    public void A_step_this_job_server_does_not_run_fails_the_run_by_name_and_its_reasons_are_logged()
+    {
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Sync", "Orchestration", "SyncProjectOrchestrator.cs")).Replace("\r\n", "\n");
+        Assert.Contains("_                                    => StepResult.NotRunHere(step.Name, step.StepType)", source);
+        Assert.DoesNotContain("Unknown StepType", source);
+        Assert.Contains("is a {stepType} step, which this job server does not run, so nothing was read or written.", source);
+        Assert.Contains("await Log(run.Id, \"Info\", $\"  Step '{step.Name}' skipped: {skipReason}\");", source);
+        Assert.Contains("await Log(run.Id, \"Error\", $\"  Step '{step.Name}': {stepError}\");", source);
+        Assert.DoesNotContain("public static StepResult Skipped(string _)", source);
+
+        // The failed step fails the run with its own sentence.
+        var progress = new SyncRunProgress();
+        progress.Add(new(0, 0, 0, 0, 1, 0), false, false, "Step 'Import Identities from Conduit' is a HRImport step, which this job server does not run, so nothing was read or written.");
+        var result = progress.Complete();
+        Assert.Equal("Failed", result.Status);
+        Assert.Contains("HRImport step, which this job server does not run", result.ErrorMessage);
+    }
+
+    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string thisFile = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", ".."));
+
     [Theory]
     [InlineData(false, "Failed")]
     [InlineData(true, "Succeeded")]

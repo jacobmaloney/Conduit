@@ -66,6 +66,10 @@ public sealed class SyncRunProgress
             return new("Failed", "Source enumeration returned 0 objects. Check the connection credential, BaseDN, and LDAP filter — a truthful 0-record run is treated as a failure to avoid a silent green success.");
         if (!_anyStep)
             return new("Failed", "No workflow steps executed — the project has no enabled Mapping step. Nothing was synced.");
+        // UNRUNNABLE-STEP-01: steps ran, but none read, wrote or failed anything — every one was skipped. That is not a
+        // success a person can trust; say so.
+        if (SucceededSteps == 0 && Read == 0 && Created == 0 && Updated == 0 && !_incremental && !PartialRead)
+            return new("Failed", "Every step of this run was skipped, so nothing was read or written. The run log says why each step was skipped.");
         return new("Succeeded", null);
     }
 }
