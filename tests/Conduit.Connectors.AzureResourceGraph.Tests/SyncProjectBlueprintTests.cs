@@ -274,13 +274,13 @@ public class SyncProjectBlueprintTests
     }
 
     [Fact]
-    public void AzureResourceInventory_Expands_To_ExactTwoClasses_WithMappings()
+    public void AzureResourcesAndAccess_Expands_To_ExactThreeClasses_WithMappings()
     {
         var bp = SyncProjectBlueprintCatalog.GetById("azure-resource-inventory")!;
         var project = ExpandOne(bp);
 
         var actual = MappingClasses(project);
-        Assert.Equal(new[] { "azuresubscription", "azureresource" }, actual);
+        Assert.Equal(new[] { "azuresubscription", "azureresource", "azureroleassignment" }, actual);
         Assert.All(MappingStepsOf(project), s => Assert.True(s.Mappings.Count > 0,
             $"class {s.Step.ObjectClass} should have > 0 mappings"));
     }

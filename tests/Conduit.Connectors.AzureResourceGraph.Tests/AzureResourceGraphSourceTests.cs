@@ -20,12 +20,12 @@ public class AzureResourceGraphSourceTests
         new(Guid.NewGuid(), protector: null!, NullLogger<AzureResourceGraphSource>.Instance, handler);
 
     private static async Task<List<ConnectorObject>> DrainAsync(
-        AzureResourceGraphSource source, HttpClient http, string kql, bool isResource,
+        AzureResourceGraphSource source, HttpClient http, string kql,
         string objectClass, SyncProjectScope? scope = null)
     {
         var list = new List<ConnectorObject>();
         await foreach (var o in source.EnumeratePagesAsync(
-            http, "fake-token", kql, isResource, scope ?? new SyncProjectScope(),
+            http, "fake-token", kql, scope ?? new SyncProjectScope(),
             Array.Empty<string>(), Array.Empty<string>(), objectClass, CancellationToken.None))
         {
             list.Add(o);
@@ -74,6 +74,127 @@ public class AzureResourceGraphSourceTests
         Assert.DoesNotContain("}", AzureResourceGraphSource.SubscriptionsKql);
         Assert.DoesNotContain("{", AzureResourceGraphSource.ResourcesKql);
         Assert.DoesNotContain("}", AzureResourceGraphSource.ResourcesKql);
+        Assert.DoesNotContain("{", AzureResourceGraphSource.RoleAssignmentsKql);
+        Assert.DoesNotContain("}", AzureResourceGraphSource.RoleAssignmentsKql);
+    }
+
+    // ─── role assignments (AZURE-ACCESS-01) ─────────────────────────────────
+
+    [Fact]
+    public void Role_assignments_join_role_names_on_the_definition_guid_not_the_full_id()
+    {
+        // A built-in role's definition sits at the tenant root, while an assignment names it under its
+        // subscription: the full ids never match, the last segment always does.
+        var kql = AzureResourceGraphSource.RoleAssignmentsKql;
+        Assert.StartsWith("AuthorizationResources | where type =~ 'microsoft.authorization/roleassignments'", kql);
+        Assert.Contains("join kind=leftouter", kql);
+        Assert.Contains("on roleDefinitionGuid", kql);
+        Assert.DoesNotContain("on roleDefinitionId", kql);
+    }
+
+    [Fact]
+    public async Task Role_assignment_row_names_the_role_the_holder_and_where_it_applies()
+    {
+        const string page = """
+        { "data": [ {
+            "id": "/subscriptions/s1/providers/Microsoft.Authorization/roleAssignments/ra1",
+            "subscriptionId": "s1",
+            "principalId": "9a8b7c6d-0000-1111-2222-333344445555",
+            "principalType": "User",
+            "scope": "/subscriptions/s1/resourceGroups/payroll",
+            "roleDefinitionId": "/subscriptions/s1/providers/microsoft.authorization/roledefinitions/8e3af657-a8ff-443c-a75c-2fe8c4bcb635",
+            "roleName": "Owner",
+            "roleType": "BuiltInRole",
+            "createdOn": "2026-04-01T10:00:00.0000000Z"
+        } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var rows = await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.RoleAssignmentsKql,
+            AzureResourceGraphSource.RoleAssignmentClass);
+
+        var o = Assert.Single(rows);
+        Assert.Equal("azureroleassignment", o.ObjectClass);
+        Assert.Equal("/subscriptions/s1/providers/Microsoft.Authorization/roleAssignments/ra1", o.SourceId);
+        Assert.Equal("Owner on /subscriptions/s1/resourceGroups/payroll", o.Attributes["displayName"]);
+        Assert.Equal("Owner", o.Attributes["roleName"]);
+        Assert.Equal("BuiltInRole", o.Attributes["roleType"]);
+        Assert.Equal("9a8b7c6d-0000-1111-2222-333344445555", o.Attributes["principalId"]);
+        Assert.Equal("User", o.Attributes["principalType"]);
+        Assert.Equal("Resource group", o.Attributes["scopeLevel"]);
+        Assert.Equal("s1", o.Attributes["subscriptionId"]);
+    }
+
+    [Fact]
+    public async Task Role_assignment_whose_role_did_not_join_still_emits_and_says_so()
+    {
+        const string page = """
+        { "data": [ { "id": "/ra/2", "principalId": "p", "scope": "/subscriptions/s1" } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.RoleAssignmentsKql,
+            AzureResourceGraphSource.RoleAssignmentClass));
+
+        Assert.Equal("Unknown role on /subscriptions/s1", o.Attributes["displayName"]);
+        Assert.False(o.Attributes.ContainsKey("roleName"));
+        Assert.Equal("Subscription", o.Attributes["scopeLevel"]);
+    }
+
+    [Theory]
+    [InlineData("/", "Root")]
+    [InlineData("/providers/Microsoft.Management/managementGroups/contoso", "Management group")]
+    [InlineData("/subscriptions/s1", "Subscription")]
+    [InlineData("/subscriptions/s1/resourceGroups/rg", "Resource group")]
+    [InlineData("/subscriptions/s1/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1", "Resource")]
+    [InlineData(null, null)]
+    public void ScopeLevel_reads_the_narrowest_level_named(string? scope, string? expected)
+    {
+        Assert.Equal(expected, AzureResourceGraphSource.ScopeLevel(scope));
+    }
+
+    // ─── SQL licensing on VMs and Arc (AZURE-ACCESS-01) ─────────────────────
+
+    [Fact]
+    public async Task Sql_vm_license_and_edition_are_read_from_their_own_properties()
+    {
+        const string page = """
+        { "data": [ {
+            "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.SqlVirtualMachine/sqlVirtualMachines/sqlvm1",
+            "name": "sqlvm1",
+            "type": "microsoft.sqlvirtualmachine/sqlvirtualmachines",
+            "properties": { "sqlServerLicenseType": "AHUB", "sqlImageSku": "Enterprise" }
+        } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+
+        Assert.Equal("AHUB", o.Attributes["licenseType"]);
+        Assert.Equal(true, o.Attributes["azureHybridBenefit"]);
+        Assert.Equal("Enterprise", o.Attributes["sqlEdition"]);
+    }
+
+    [Fact]
+    public async Task Arc_sql_server_license_edition_and_cores_are_read()
+    {
+        const string page = """
+        { "data": [ {
+            "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.AzureArcData/sqlServerInstances/HOST01",
+            "name": "HOST01",
+            "type": "microsoft.azurearcdata/sqlserverinstances",
+            "properties": { "licenseType": "Paid", "edition": "Standard", "vCore": "8" }
+        } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+
+        Assert.Equal("Paid", o.Attributes["licenseType"]);
+        Assert.Equal("Standard", o.Attributes["sqlEdition"]);
+        Assert.Equal("8", o.Attributes["vCores"]);
     }
 
     // ─── skipToken paging ───────────────────────────────────────────────────
@@ -99,7 +220,7 @@ public class AzureResourceGraphSourceTests
 
         using var http = new HttpClient(handler);
         var source = NewSource(handler);
-        var rows = await DrainAsync(source, http, AzureResourceGraphSource.SubscriptionsKql, isResource: false, AzureResourceGraphSource.SubscriptionClass);
+        var rows = await DrainAsync(source, http, AzureResourceGraphSource.SubscriptionsKql, AzureResourceGraphSource.SubscriptionClass);
 
         Assert.Equal(2, rows.Count);
         Assert.Equal("/subs/a", rows[0].SourceId);
@@ -128,7 +249,7 @@ public class AzureResourceGraphSourceTests
         var handler = new StubHandler(_ => Json(page));
         using var http = new HttpClient(handler);
         var source = NewSource(handler);
-        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, isResource: true, AzureResourceGraphSource.ResourceClass);
+        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass);
 
         var o = Assert.Single(rows);
         Assert.Equal("/subscriptions/s/resourceGroups/rg/providers/Microsoft.Compute/virtualMachines/vm1", o.SourceId);
@@ -155,7 +276,7 @@ public class AzureResourceGraphSourceTests
         var handler = new StubHandler(_ => Json(page));
         using var http = new HttpClient(handler);
         var source = NewSource(handler);
-        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, isResource: true, AzureResourceGraphSource.ResourceClass);
+        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass);
 
         var o = Assert.Single(rows);
         Assert.Equal("LicenseIncluded", o.Attributes["licenseType"]);
@@ -171,7 +292,7 @@ public class AzureResourceGraphSourceTests
         var handler = new StubHandler(_ => Json(page));
         using var http = new HttpClient(handler);
         var source = NewSource(handler);
-        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, isResource: true, AzureResourceGraphSource.ResourceClass);
+        var rows = await DrainAsync(source, http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass);
 
         var o = Assert.Single(rows);
         Assert.False(o.Attributes.ContainsKey("licenseType"));
@@ -206,7 +327,7 @@ public class AzureResourceGraphSourceTests
         var handler = new StubHandler(_ => Json(page));
         using var http = new HttpClient(handler);
         var source = NewSource(handler);
-        var rows = await DrainAsync(source, http, AzureResourceGraphSource.SubscriptionsKql, isResource: false, AzureResourceGraphSource.SubscriptionClass);
+        var rows = await DrainAsync(source, http, AzureResourceGraphSource.SubscriptionsKql, AzureResourceGraphSource.SubscriptionClass);
 
         var o = Assert.Single(rows);
         Assert.Equal("/subscriptions/abc", o.SourceId);

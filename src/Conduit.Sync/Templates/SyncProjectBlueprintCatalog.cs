@@ -255,18 +255,20 @@ public static class SyncProjectBlueprintCatalog
         new SyncProjectBlueprint
         {
             Id = "azure-resource-inventory",
-            Name = "Azure Resource Inventory",
+            Name = "Azure Resources and Access",
             Description =
-                "Inventories Azure subscriptions and resources via Azure Resource Graph for "
-                + "cloud-asset governance.",
+                "Azure subscriptions and every resource in them, with SQL license type, edition and "
+                + "cores, and who holds which Azure role on each subscription, resource group and resource.",
             SourceSystemType = "AzureResourceGraph",
-            ExplicitClasses = new[] { "azuresubscription", "azureresource" },
+            ExplicitClasses = new[] { "azuresubscription", "azureresource", "azureroleassignment" },
             DefaultCronSchedule = DailyCron,
             Notes = new[]
             {
                 "The service principal needs the Azure RBAC Reader role at the subscription or "
                     + "management-group scope you want to inventory.",
-                "Source-only: Azure Resource Graph never emits deletions."
+                "Source-only: Azure Resource Graph never emits deletions.",
+                "Role assignments name the holder by Entra object id; run an Entra ID project too to see "
+                    + "who that is."
             }
         },
         new SyncProjectBlueprint

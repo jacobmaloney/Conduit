@@ -1074,6 +1074,24 @@ public static class AttributeTemplateCatalog
             E("azureHybridBenefit", "azureHybridBenefit", false, "Boolean"),
             E("size", "size"),
             E("vCores", "vCores"),
+            E("sqlEdition", "sqlEdition"),   // AZURE-ACCESS-01: SQL VM image edition or Arc SQL edition
+        };
+        // AZURE-ACCESS-01: one row per Azure role assignment. Like azureresource it has no IdentityCenter template,
+        // so every row passes through under its own name into ObjectAttributes. principalId is the Entra object id of
+        // whoever holds the role, the same value as that object's SourceUniqueId in IdentityCenter.
+        c[(Systems.AzureResourceGraph, "azureroleassignment")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("roleName", "roleName"),
+            E("roleType", "roleType"),
+            E("roleDefinitionId", "roleDefinitionId"),
+            E("principalId", "principalId"),
+            E("principalType", "principalType"),
+            E("scope", "scope"),
+            E("scopeLevel", "scopeLevel"),
+            E("subscriptionId", "subscriptionId"),
+            E("createdOn", "createdOn"),
         };
 
         // ───────────────────────────── SharePoint ──────────────────────────────

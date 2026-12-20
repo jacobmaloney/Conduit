@@ -50,8 +50,24 @@ public sealed class AzureResourceGraphSource : IConnectorSource
     internal const string ResourcesKql =
         "Resources | project id, name, type, location, subscriptionId, resourceGroup, sku, tags, properties";
 
+    // AZURE-ACCESS-01: who holds which Azure role, and where. One row per role assignment, with the role's name
+    // joined in. Built-in role definitions live at the tenant root and custom ones under a subscription, so the
+    // join is on the definition's GUID (the last segment of its id), never on the full id. Same Reader role as
+    // the rest of this source; Azure Resource Graph reads AuthorizationResources with it.
+    internal const string RoleAssignmentsKql =
+        "AuthorizationResources | where type =~ 'microsoft.authorization/roleassignments' "
+        + "| extend roleDefinitionId = tolower(tostring(properties.roleDefinitionId)) "
+        + "| extend roleDefinitionGuid = extract('roledefinitions/([^/]+)$', 1, roleDefinitionId) "
+        + "| join kind=leftouter (AuthorizationResources | where type =~ 'microsoft.authorization/roledefinitions' "
+        + "| extend roleDefinitionGuid = tolower(name), roleName = tostring(properties.roleName), roleType = tostring(properties.type) "
+        + "| project roleDefinitionGuid, roleName, roleType) on roleDefinitionGuid "
+        + "| project id, subscriptionId, principalId = tostring(properties.principalId), "
+        + "principalType = tostring(properties.principalType), scope = tostring(properties.scope), "
+        + "roleDefinitionId, roleName, roleType, createdOn = tostring(properties.createdOn)";
+
     public const string SubscriptionClass = "azuresubscription";
     public const string ResourceClass = "azureresource";
+    public const string RoleAssignmentClass = "azureroleassignment";
 
     private readonly Guid _tenantId;
     private readonly CredentialProtector _protector;
@@ -85,10 +101,11 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         SyncProjectScope scope,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var (kql, isResource) =
-            string.Equals(objectClass, SubscriptionClass, StringComparison.OrdinalIgnoreCase) ? (SubscriptionsKql, false) :
-            string.Equals(objectClass, ResourceClass, StringComparison.OrdinalIgnoreCase) ? (ResourcesKql, true) :
-            (null, false);
+        var kql =
+            string.Equals(objectClass, SubscriptionClass, StringComparison.OrdinalIgnoreCase) ? SubscriptionsKql :
+            string.Equals(objectClass, ResourceClass, StringComparison.OrdinalIgnoreCase) ? ResourcesKql :
+            string.Equals(objectClass, RoleAssignmentClass, StringComparison.OrdinalIgnoreCase) ? RoleAssignmentsKql :
+            null;
 
         if (kql is null) yield break; // unknown class — emit nothing (matches discovery-style sources)
 
@@ -100,7 +117,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         using var http = CreateHttpClient();
         var token = await AcquireTokenAsync(creds, cancellationToken);
 
-        await foreach (var obj in EnumeratePagesAsync(http, token, kql, isResource, scope, subscriptions, managementGroups, objectClass, cancellationToken))
+        await foreach (var obj in EnumeratePagesAsync(http, token, kql, scope, subscriptions, managementGroups, objectClass, cancellationToken))
             yield return obj;
     }
 
@@ -112,7 +129,6 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         HttpClient http,
         string token,
         string kql,
-        bool isResource,
         SyncProjectScope scope,
         IReadOnlyList<string> subscriptions,
         IReadOnlyList<string> managementGroups,
@@ -157,7 +173,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
                     {
                         cancellationToken.ThrowIfCancellationRequested();
                         if (scope.MaxObjects.HasValue && emitted >= scope.MaxObjects.Value) yield break;
-                        var obj = isResource ? ConvertResource(row) : ConvertSubscription(row);
+                        var obj = Convert(objectClass, row);
                         if (obj is null) continue;
                         emitted++;
                         yield return obj;
@@ -433,6 +449,58 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         return new ConnectorObject { SourceId = id, ObjectClass = SubscriptionClass, Attributes = attrs };
     }
 
+    private static ConnectorObject? Convert(string objectClass, JsonElement row) =>
+        string.Equals(objectClass, ResourceClass, StringComparison.OrdinalIgnoreCase) ? ConvertResource(row) :
+        string.Equals(objectClass, RoleAssignmentClass, StringComparison.OrdinalIgnoreCase) ? ConvertRoleAssignment(row) :
+        ConvertSubscription(row);
+
+    private static ConnectorObject? ConvertRoleAssignment(JsonElement row)
+    {
+        var id = GetString(row, "id");
+        if (string.IsNullOrEmpty(id)) return null;
+
+        var attrs = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["objectClass"] = RoleAssignmentClass,
+            ["id"] = id
+        };
+        var roleName = GetString(row, "roleName");
+        var scope = GetString(row, "scope");
+        // A readable name for the row: the role and where it applies.
+        attrs["displayName"] = $"{(string.IsNullOrEmpty(roleName) ? "Unknown role" : roleName)} on {scope ?? "unknown scope"}";
+        Set(attrs, "roleName", roleName);
+        Set(attrs, "roleType", GetString(row, "roleType"));            // BuiltInRole or CustomRole
+        Set(attrs, "roleDefinitionId", GetString(row, "roleDefinitionId"));
+        // principalId is the Entra object id of the user, group or service principal holding the role; it is the
+        // same value IdentityCenter keeps as that Entra object's SourceUniqueId.
+        Set(attrs, "principalId", GetString(row, "principalId"));
+        Set(attrs, "principalType", GetString(row, "principalType"));  // User, Group, ServicePrincipal, ...
+        Set(attrs, "scope", scope);
+        Set(attrs, "scopeLevel", ScopeLevel(scope));
+        Set(attrs, "subscriptionId", GetString(row, "subscriptionId"));
+        Set(attrs, "createdOn", GetString(row, "createdOn"));
+
+        return new ConnectorObject { SourceId = id, ObjectClass = RoleAssignmentClass, Attributes = attrs };
+    }
+
+    /// <summary>Where an assignment applies, read from its scope path: the narrowest level named.</summary>
+    internal static string? ScopeLevel(string? scope)
+    {
+        if (string.IsNullOrEmpty(scope)) return null;
+        var s = scope.TrimEnd('/');
+        if (s.Length == 0) return "Root";
+        if (s.Contains("/providers/Microsoft.Management/managementGroups/", StringComparison.OrdinalIgnoreCase)) return "Management group";
+        var parts = s.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        // subscriptions/{id}[/resourceGroups/{rg}[/providers/{ns}/{type}/{name}...]]
+        if (parts.Length >= 2 && parts[0].Equals("subscriptions", StringComparison.OrdinalIgnoreCase))
+        {
+            if (parts.Length == 2) return "Subscription";
+            if (parts.Length == 4 && parts[2].Equals("resourceGroups", StringComparison.OrdinalIgnoreCase)) return "Resource group";
+            return "Resource";
+        }
+        return "Root";
+    }
+
     private static ConnectorObject? ConvertResource(JsonElement row)
     {
         var id = GetString(row, "id");
@@ -473,7 +541,9 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         // ── Azure Hybrid Benefit extraction (RAW — no core-count math) ──
         if (row.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
         {
-            var licenseType = GetString(props, "licenseType");
+            // AZURE-ACCESS-01: SQL Server on an Azure VM keeps its license in sqlServerLicenseType (PAYG, AHUB, DR);
+            // Arc-connected SQL Server uses licenseType (Paid, PAYG, LicenseOnly) like the PaaS resources.
+            var licenseType = GetString(props, "licenseType") ?? GetString(props, "sqlServerLicenseType");
             if (!string.IsNullOrEmpty(licenseType))
             {
                 attrs["licenseType"] = licenseType;
@@ -492,6 +562,14 @@ public sealed class AzureResourceGraphSource : IConnectorSource
                        ?? GetString(props, "requestedServiceObjectiveName");
                 if (!string.IsNullOrEmpty(slo)) attrs["size"] = slo;
             }
+
+            // SQL edition: sqlImageSku on a SQL VM (Enterprise, Standard, Developer, Express, Web), edition on Arc.
+            var sqlEdition = GetString(props, "sqlImageSku") ?? GetString(props, "edition");
+            if (!string.IsNullOrEmpty(sqlEdition)) attrs["sqlEdition"] = sqlEdition;
+
+            // Arc-connected SQL Server reports its cores as a string property, vCore.
+            var arcVCores = GetString(props, "vCore");
+            if (!string.IsNullOrEmpty(arcVCores)) attrs["vCores"] = arcVCores;
 
             // sku.capacity (SQL vCores) — best-effort.
             if (row.TryGetProperty("sku", out var skuEl) && skuEl.ValueKind == JsonValueKind.Object &&
