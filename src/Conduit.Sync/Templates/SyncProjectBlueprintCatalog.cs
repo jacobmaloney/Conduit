@@ -140,6 +140,11 @@ public static class SyncProjectBlueprintCatalog
         + "DeviceManagementApps.Read.All for apps, DeviceManagementServiceConfig.Read.All for Autopilot, "
         + "DeviceManagementRBAC.Read.All for Intune admin roles. A class whose scope is missing is skipped with a "
         + "warning naming it; the others still run.";
+    private const string IntuneActionsNote =
+        "Device actions (check in now, restart, retire, wipe, Autopilot group tag) are not part of this project: "
+        + "IdentityCenter sends each one as an approved command, and retire and wipe also need a step-up and the "
+        + "device's serial number. They need DeviceManagementManagedDevices.PrivilegedOperations.All and, for the "
+        + "group tag, DeviceManagementServiceConfig.ReadWrite.All.";
     private const string Tier4Scopes =
         "Applications: Application.Read.All, and Directory.Read.All for application assignments and "
         + "consented permissions.";
@@ -253,6 +258,7 @@ public static class SyncProjectBlueprintCatalog
             Notes = new[]
             {
                 Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes, Tier5Scopes, Tier6Scopes,
+                IntuneActionsNote,
                 DisplayConcealedNamesPrereq,
                 SignInLogPrereq
             },

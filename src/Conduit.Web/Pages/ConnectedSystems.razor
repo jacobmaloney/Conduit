@@ -549,6 +549,8 @@
                     var m365Scopes = "Organization.Read.All Reports.Read.All Sites.Read.All Group.Read.All";
                     // INTUNE-READ-01: only for the Intune project, and only in a tenant with an Intune license.
                     var intuneScopes = "DeviceManagementManagedDevices.Read.All DeviceManagementConfiguration.Read.All DeviceManagementApps.Read.All DeviceManagementServiceConfig.Read.All DeviceManagementRBAC.Read.All";
+                    // INTUNE-ACTIONS-01: only if IdentityCenter is to send device actions through this connection.
+                    var intuneActionScopes = "DeviceManagementManagedDevices.PrivilegedOperations.All DeviceManagementServiceConfig.ReadWrite.All";
                     var showIntune = form.SystemType == "EntraID";
                     @if (editingId.HasValue)
                     {
@@ -576,6 +578,13 @@
                                     <code>@intuneScopes</code>
                                     <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneScopes, "intune-scopes"))">
                                         <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-scopes" ? "Copied" : "")
+                                    </button>
+                                </span>
+                                <p class="mb-1"><small class="text-muted">Add these only if IdentityCenter sends Intune device actions (restart, retire, wipe, group tag) through this connection</small></p>
+                                <span class="url-cell mb-2">
+                                    <code>@intuneActionScopes</code>
+                                    <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneActionScopes, "intune-action-scopes"))">
+                                        <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-action-scopes" ? "Copied" : "")
                                     </button>
                                 </span>
                             }
@@ -611,6 +620,13 @@
                                     <code>@intuneScopes</code>
                                     <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneScopes, "intune-scopes"))">
                                         <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-scopes" ? "Copied" : "")
+                                    </button>
+                                </span>
+                                <p class="mb-1"><small class="text-muted">Add these only if IdentityCenter sends Intune device actions (restart, retire, wipe, group tag) through this connection</small></p>
+                                <span class="url-cell mb-2">
+                                    <code>@intuneActionScopes</code>
+                                    <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneActionScopes, "intune-action-scopes"))">
+                                        <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-action-scopes" ? "Copied" : "")
                                     </button>
                                 </span>
                             }

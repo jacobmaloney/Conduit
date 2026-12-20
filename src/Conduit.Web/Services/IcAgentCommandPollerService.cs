@@ -45,6 +45,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandApplySqlWrite = "ApplySqlWrite";
     private const string CommandStopSqlService = "StopSqlService";
     private const string CommandApplyAwsWrite = "ApplyAwsWrite";
+    private const string CommandApplyIntuneAction = "ApplyIntuneAction";
     private const string CommandApplyScimWrite = "ApplyScimWrite";
     private const string CommandCreateAdAccount = "CreateAdAccount";
     private const string CommandBrowseContainers = "BrowseContainers";
@@ -548,6 +549,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message) = await ApplyAwsWriteAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, CommandApplyIntuneAction, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message) = await ApplyIntuneActionAsync(command.Id, command.PayloadJson, ct);
+        }
         else if (string.Equals(command.CommandType, CommandApplyScimWrite, StringComparison.OrdinalIgnoreCase))
         {
             (success, message) = await ApplyScimWriteAsync(command.Id, command.PayloadJson, ct);
@@ -706,6 +711,18 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AwsAgentWriteExecutor>();
+        return await executor.ExecuteAsync(commandId, payloadJson, ct);
+    }
+
+    /// <summary>
+    /// ApplyIntuneAction (INTUNE-ACTIONS-01): one Intune device action through this agent. Thin shim: the allow-list,
+    /// privileged marker, live target check and Graph calls live in IntuneAgentActionExecutor (+ IntuneDeviceWriter).
+    /// The raw payload is never logged here.
+    /// </summary>
+    private async Task<(bool Success, string Message)> ApplyIntuneActionAsync(Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.IntuneAgentActionExecutor>();
         return await executor.ExecuteAsync(commandId, payloadJson, ct);
     }
 

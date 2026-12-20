@@ -371,13 +371,9 @@ public sealed class EntraIDSink : IConnectorSink
         return value.Length > 0;
     }
 
-    private async Task<GraphServiceClient> CreateClientAsync()
-    {
-        var creds = await EntraIDCredentialReader.ReadAsync(_protector, _tenantId)
+    private async Task<GraphServiceClient> CreateClientAsync() =>
+        await EntraGraph.TryCreateClientAsync(_protector, _tenantId)
             ?? throw new InvalidOperationException($"No 'entraid' credential stored for tenant {_tenantId}.");
-        var credential = new ClientSecretCredential(creds.TenantId, creds.ClientId, creds.ClientSecret);
-        return new GraphServiceClient(credential, new[] { "https://graph.microsoft.com/.default" });
-    }
 
     // ── Phase 7 person-aware step methods ───────────────────────────────────
     //
