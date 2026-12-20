@@ -865,4 +865,26 @@ function Set-CostCenter($Request) {
         Assert.Contains("Configuration, General, Scripts from IdentityCenter", ScriptRunExecutor.SwitchedOff);
         Assert.DoesNotContain("style=", page);
     }
+    /// <summary>
+    /// An IdentityCenter installed beside the job server and reached by the server's own name is this same machine:
+    /// the name leads only to addresses the machine holds. One foreign address among them, or a name that leads
+    /// nowhere, is not.
+    /// </summary>
+    [Fact]
+    public void A_name_that_leads_only_to_this_machines_own_addresses_is_this_same_machine()
+    {
+        var mine = new[] { System.Net.IPAddress.Parse("10.20.30.40"), System.Net.IPAddress.Parse("fe80::1") };
+        IReadOnlyCollection<System.Net.IPAddress> Own() => mine;
+        IReadOnlyCollection<System.Net.IPAddress> To(params string[] addresses) => addresses.Select(System.Net.IPAddress.Parse).ToArray();
+
+        Assert.True(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => To("10.20.30.40"), Own));
+        Assert.True(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => To("10.20.30.40", "127.0.0.1"), Own));
+        Assert.True(ScriptRunExecutor.IsTrustedEndpoint("http://10.20.30.40:8080", null, Own));                       // its own address, written out
+        Assert.False(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => To("10.20.30.41"), Own));               // another machine
+        Assert.False(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => To("10.20.30.40", "10.20.30.41"), Own)); // one foreign address is enough
+        Assert.False(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => To(), Own));                             // leads nowhere
+        Assert.False(ScriptRunExecutor.IsTrustedEndpoint("http://api.example.test:8080", _ => throw new System.Net.Sockets.SocketException(), Own));
+        Assert.False(ScriptRunExecutor.IsTrustedEndpoint("ftp://10.20.30.40/", null, Own));
+        Assert.True(ScriptRunExecutor.IsTrustedEndpoint("https://anywhere.example.test", _ => throw new InvalidOperationException("HTTPS is not resolved"), Own));
+    }
 }

@@ -445,11 +445,40 @@ public sealed class ScriptRunExecutor
 
     /// <summary>
     /// The one reading of where a command came from: an IdentityCenter address is taken scripts from only when it is
-    /// HTTPS, or HTTP to this same machine (localhost, 127.0.0.1, ::1). Anything else, or no address, is not.
+    /// HTTPS, or HTTP to this same machine. "This same machine" is localhost, 127.0.0.1, ::1, or a name or address
+    /// that leads ONLY to addresses this machine itself holds (an IdentityCenter installed beside the job server and
+    /// reached by the server's own name): the request never leaves the machine, so nobody on the network can read or
+    /// answer it. A name that resolves to nothing, or to any address that is not this machine's, is not trusted.
     /// </summary>
-    public static bool IsTrustedEndpoint(string? endpointBaseUrl) =>
-        Uri.TryCreate(endpointBaseUrl, UriKind.Absolute, out var uri)
-        && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
+    public static bool IsTrustedEndpoint(string? endpointBaseUrl,
+        Func<string, IReadOnlyCollection<System.Net.IPAddress>>? resolve = null,
+        Func<IReadOnlyCollection<System.Net.IPAddress>>? ownAddresses = null)
+    {
+        if (!Uri.TryCreate(endpointBaseUrl, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme == Uri.UriSchemeHttps) return true;
+        if (uri.Scheme != Uri.UriSchemeHttp) return false;
+        if (uri.IsLoopback) return true;
+        try
+        {
+            var leadsTo = (resolve ?? ResolveHost)(uri.DnsSafeHost);
+            if (leadsTo.Count == 0) return false;
+            var own = (ownAddresses ?? OwnAddresses)();
+            return leadsTo.All(address => System.Net.IPAddress.IsLoopback(address) || own.Contains(address));
+        }
+        catch (Exception ex) when (ex is System.Net.Sockets.SocketException or ArgumentException or System.Net.NetworkInformation.NetworkInformationException)
+        {
+            return false;   // a name nobody can resolve is not known to be this machine
+        }
+    }
+
+    private static IReadOnlyCollection<System.Net.IPAddress> ResolveHost(string host) =>
+        System.Net.IPAddress.TryParse(host, out var literal) ? new[] { literal } : System.Net.Dns.GetHostAddresses(host);
+
+    private static IReadOnlyCollection<System.Net.IPAddress> OwnAddresses() =>
+        System.Net.NetworkInformation.NetworkInterface.GetAllNetworkInterfaces()
+            .Where(nic => nic.OperationalStatus == System.Net.NetworkInformation.OperationalStatus.Up)
+            .SelectMany(nic => nic.GetIPProperties().UnicastAddresses.Select(a => a.Address))
+            .ToList();
 
     /// <summary>What the heartbeat announces: scripts are on here, and open access is not.</summary>
     public static async Task<bool> AnnouncedAsync(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess) =>
