@@ -112,12 +112,19 @@ public class IntuneActionGateTests
         Assert.Equal(op, p!.Operation);
     }
 
+    [Fact]
+    public void A_group_tag_needs_the_privileged_marker()
+    {
+        Assert.Contains("changes which policies reach the device and requires an approved, privileged",
+            Refusal(Payload(IntuneActionGate.OpSetGroupTag, deviceId: null, groupTag: "Sales", autopilotId: AutopilotId)));
+    }
+
     [Theory]
     [InlineData("Sales EMEA")]
     [InlineData("kiosk-01_v2.1")]
     public void A_plain_group_tag_passes(string tag)
     {
-        var (p, refusal) = IntuneActionGate.Parse(Payload(IntuneActionGate.OpSetGroupTag, deviceId: null, groupTag: tag, autopilotId: AutopilotId));
+        var (p, refusal) = IntuneActionGate.Parse(Payload(IntuneActionGate.OpSetGroupTag, privileged: true, deviceId: null, groupTag: tag, autopilotId: AutopilotId));
         Assert.Null(refusal);
         Assert.Equal(tag, p!.GroupTag);
     }
@@ -127,13 +134,13 @@ public class IntuneActionGateTests
     [InlineData("tag;drop")]
     public void A_group_tag_with_rule_syntax_is_refused(string tag)
     {
-        Assert.Contains("groupTag must be", Refusal(Payload(IntuneActionGate.OpSetGroupTag, deviceId: null, groupTag: tag, autopilotId: AutopilotId)));
+        Assert.Contains("groupTag must be", Refusal(Payload(IntuneActionGate.OpSetGroupTag, privileged: true, deviceId: null, groupTag: tag, autopilotId: AutopilotId)));
     }
 
     [Fact]
     public void A_group_tag_over_64_characters_is_refused()
     {
-        Assert.Contains("groupTag must be", Refusal(Payload(IntuneActionGate.OpSetGroupTag, deviceId: null, groupTag: new string('a', 65), autopilotId: AutopilotId)));
+        Assert.Contains("groupTag must be", Refusal(Payload(IntuneActionGate.OpSetGroupTag, privileged: true, deviceId: null, groupTag: new string('a', 65), autopilotId: AutopilotId)));
     }
 
     // ── the live target check ────────────────────────────────────────────────
@@ -176,6 +183,16 @@ public class IntuneActionGateTests
         var personal = Device("5CD1234XYZ", owner: "personal");
         Assert.Contains("personally owned. Retire it instead", IntuneActionGate.CheckTarget(IntuneActionGate.OpWipe, "5CD1234XYZ", personal));
         Assert.Null(IntuneActionGate.CheckTarget(IntuneActionGate.OpRetire, "5CD1234XYZ", personal));
+    }
+
+    [Theory]
+    [InlineData("unknown")]
+    [InlineData(null)]
+    public void A_device_whose_ownership_Intune_does_not_know_is_never_wiped(string? owner)
+    {
+        var device = Device("5CD1234XYZ", owner: owner);
+        Assert.Contains("does not record the device as company owned", IntuneActionGate.CheckTarget(IntuneActionGate.OpWipe, "5CD1234XYZ", device));
+        Assert.Null(IntuneActionGate.CheckTarget(IntuneActionGate.OpRetire, "5CD1234XYZ", device));
     }
 
     [Fact]

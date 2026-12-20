@@ -14,13 +14,17 @@ namespace Conduit.Web.Services;
 ///
 ///   1  Strict typed parse; over 16 KB fails; schemaVersion must be 1.
 ///   2  Closed operation list: SyncDevice, RestartDevice, RetireDevice, WipeDevice, SetAutopilotGroupTag.
-///   3  Retire and wipe cannot be undone. They need privileged == true, a marker IdentityCenter sets only after its own
-///      approval and step-up; the executor requires the marker, it never trusts the client for the gate itself.
-///   4  Credentials are Conduit's: sourceConnectionName -> Conduit tenant -> 'entraid' credential. Fail closed.
+///   3  Retire, wipe and the Autopilot group tag need privileged == true, a marker IdentityCenter sets only after its
+///      own approval and step-up; the executor requires the marker, it never trusts the client for the gate itself.
+///      Retire and wipe cannot be undone; a group tag moves the device between dynamic groups and so between policies.
+///   4  Credentials are Conduit's: sourceConnectionName -> Conduit tenant -> 'entraid' credential, and that tenant
+///      must be an Entra connection: an AD or other connection name never selects an Entra credential. Fail closed.
 ///   5  Target check, read live from Intune before retire or wipe (<see cref="IntuneActionGate.CheckTarget"/>): the
 ///      device's serial number must equal expectedSerialNumber, so a stale or wrong device id cannot erase another
-///      machine; and a personally owned device is never wiped (retire removes only the company's data from it).
+///      machine; and only a device Intune records as company owned is wiped (personal or unknown: retire instead).
 ///   6  Never throws to the caller; never logs the payload; Graph error text never crosses back.
+///   7  Every privileged action writes a structured audit line before and after the call (command id, operation,
+///      device, serial, Conduit tenant), so the outcome is on record here even if the completion callback fails.
 /// </summary>
 public sealed class IntuneAgentActionExecutor
 {
@@ -55,6 +59,8 @@ public sealed class IntuneAgentActionExecutor
         if (tenantId is null || tenantId.Value == Guid.Empty) return (false, noMapping);
         var tenant = await _tenants.GetByIdAsync(tenantId.Value);
         if (tenant is null || !tenant.IsActive) return (false, noMapping);
+        if (!string.Equals(tenant.SystemType, "EntraID", StringComparison.OrdinalIgnoreCase))
+            return (false, $"ApplyIntuneAction: source connection '{connection}' is not an Entra ID connection.");
 
         IntuneDeviceWriter? writer;
         try
@@ -84,18 +90,24 @@ public sealed class IntuneAgentActionExecutor
                     // (5) Read the device live and check it is the one the person approved.
                     var facts = await writer.GetDeviceFactsAsync(payload.ManagedDeviceId!, ct);
                     var targetRefusal = IntuneActionGate.CheckTarget(op, payload.ExpectedSerialNumber, facts);
-                    if (targetRefusal is not null) return (false, targetRefusal);
-                    if (op == IntuneActionGate.OpRetire)
+                    if (targetRefusal is not null)
                     {
-                        await writer.RetireAsync(payload.ManagedDeviceId!, ct);
-                        return (true, $"Retired Intune device [{facts!.DeviceName}] (serial {facts.SerialNumber}): company data removed, device unenrolled. [PRIVILEGED ACTION]");
+                        Audit(commandId, op, payload.ManagedDeviceId!, payload.ExpectedSerialNumber, tenantId.Value, "refused: " + targetRefusal);
+                        return (false, targetRefusal);
                     }
-                    await writer.WipeAsync(payload.ManagedDeviceId!, ct);
-                    return (true, $"Wiped Intune device [{facts!.DeviceName}] (serial {facts.SerialNumber}): factory reset sent. [PRIVILEGED ACTION]");
+                    Audit(commandId, op, payload.ManagedDeviceId!, facts!.SerialNumber, tenantId.Value, "sending");
+                    if (op == IntuneActionGate.OpRetire) await writer.RetireAsync(payload.ManagedDeviceId!, ct);
+                    else await writer.WipeAsync(payload.ManagedDeviceId!, ct);
+                    Audit(commandId, op, payload.ManagedDeviceId!, facts.SerialNumber, tenantId.Value, "accepted by Intune");
+                    return op == IntuneActionGate.OpRetire
+                        ? (true, $"Retired Intune device [{facts.DeviceName}] (serial {facts.SerialNumber}): company data removed, device unenrolled. [PRIVILEGED ACTION]")
+                        : (true, $"Wiped Intune device [{facts.DeviceName}] (serial {facts.SerialNumber}): factory reset sent. [PRIVILEGED ACTION]");
                 }
                 case IntuneActionGate.OpSetGroupTag:
+                    Audit(commandId, op, payload.AutopilotDeviceId!, null, tenantId.Value, $"sending group tag [{payload.GroupTag}]");
                     await writer.SetAutopilotGroupTagAsync(payload.AutopilotDeviceId!, payload.GroupTag!, ct);
-                    return (true, $"Set the Autopilot group tag of [{payload.AutopilotDeviceId}] to [{payload.GroupTag}].");
+                    Audit(commandId, op, payload.AutopilotDeviceId!, null, tenantId.Value, "accepted by Intune");
+                    return (true, $"Set the Autopilot group tag of [{payload.AutopilotDeviceId}] to [{payload.GroupTag}]. [PRIVILEGED ACTION]");
                 default:
                     return (false, $"ApplyIntuneAction: operation '{op}' is not allowed.");
             }
@@ -104,9 +116,9 @@ public sealed class IntuneAgentActionExecutor
         {
             throw;
         }
-        catch (ArgumentException ex)
+        catch (IntuneActionRejectedException ex)
         {
-            // Our own validation text from the writer, never Graph's.
+            // The writer's own validation text; any other exception's text (the Graph SDK's included) stays local.
             return (false, $"ApplyIntuneAction: {op} rejected: {ex.Message}");
         }
         catch (Exception ex)
@@ -116,6 +128,11 @@ public sealed class IntuneAgentActionExecutor
             return (false, $"ApplyIntuneAction: {op} failed (see Conduit agent log).");
         }
     }
+
+    private void Audit(Guid commandId, string operation, string deviceId, string? serial, Guid tenantId, string outcome) =>
+        _logger.LogWarning(
+            "INTUNE PRIVILEGED ACTION command {CommandId}: {Operation} on device {DeviceId} (serial {Serial}) for Conduit tenant {TenantId}: {Outcome}",
+            commandId, operation, deviceId, serial ?? "-", tenantId, outcome);
 }
 
 /// <summary>
@@ -136,6 +153,9 @@ public static class IntuneActionGate
 
     /// <summary>Retire and wipe cannot be undone.</summary>
     public static bool IsIrreversible(string operation) => operation is OpRetire or OpWipe;
+
+    /// <summary>Needs the privileged marker: retire and wipe, and the group tag, which moves a device between policies.</summary>
+    public static bool NeedsPrivilegedMarker(string operation) => IsIrreversible(operation) || operation == OpSetGroupTag;
 
     /// <summary>Parses and checks a payload. Returns the payload, or null and the reason it was refused.</summary>
     public static (ApplyIntuneActionPayload? Payload, string? Refusal) Parse(string? payloadJson)
@@ -158,6 +178,11 @@ public static class IntuneActionGate
         if (string.IsNullOrWhiteSpace(p.SourceConnectionName))
             return (null, "ApplyIntuneAction: sourceConnectionName is missing.");
 
+        if (NeedsPrivilegedMarker(op) && p.Privileged != true)
+            return (null, IsIrreversible(op)
+                ? $"ApplyIntuneAction: {op} cannot be undone and requires an approved, privileged (step-up) command."
+                : $"ApplyIntuneAction: {op} changes which policies reach the device and requires an approved, privileged (step-up) command.");
+
         if (op == OpSetGroupTag)
         {
             if (!IntuneDeviceWriter.IsValidId(p.AutopilotDeviceId)) return (null, "ApplyIntuneAction: autopilotDeviceId is not a valid id.");
@@ -169,8 +194,6 @@ public static class IntuneActionGate
         if (!IntuneDeviceWriter.IsValidId(p.ManagedDeviceId)) return (null, "ApplyIntuneAction: managedDeviceId is not a valid id.");
         if (IsIrreversible(op))
         {
-            if (p.Privileged != true)
-                return (null, $"ApplyIntuneAction: {op} cannot be undone and requires an approved, privileged (step-up) command.");
             if (string.IsNullOrWhiteSpace(p.ExpectedSerialNumber))
                 return (null, $"ApplyIntuneAction: {op} requires expectedSerialNumber, the serial number of the device that was approved.");
         }
@@ -188,8 +211,11 @@ public static class IntuneActionGate
             return $"ApplyIntuneAction: {operation} refused: Intune reports no serial number for this device, so it cannot be confirmed as the approved one.";
         if (!string.Equals(live.SerialNumber.Trim(), expectedSerialNumber?.Trim(), StringComparison.OrdinalIgnoreCase))
             return $"ApplyIntuneAction: {operation} refused: the device's serial number does not match the approved device.";
-        if (operation == OpWipe && string.Equals(live.OwnerType, "personal", StringComparison.OrdinalIgnoreCase))
-            return "ApplyIntuneAction: WipeDevice refused: the device is personally owned. Retire it instead; that removes only the company's data.";
+        // Only a device Intune records as company owned is wiped. Personal, unknown or missing ownership: retire.
+        if (operation == OpWipe && !string.Equals(live.OwnerType, "company", StringComparison.OrdinalIgnoreCase))
+            return string.Equals(live.OwnerType, "personal", StringComparison.OrdinalIgnoreCase)
+                ? "ApplyIntuneAction: WipeDevice refused: the device is personally owned. Retire it instead; that removes only the company's data."
+                : "ApplyIntuneAction: WipeDevice refused: Intune does not record the device as company owned. Retire it instead, or set its ownership in Intune first.";
         return null;
     }
 

@@ -77,13 +77,22 @@ public sealed class IntuneDeviceWriter
     public Task SetAutopilotGroupTagAsync(string autopilotDeviceId, string groupTag, CancellationToken ct)
     {
         Require(autopilotDeviceId);
-        if (!IsValidGroupTag(groupTag)) throw new ArgumentException("groupTag is not a valid Autopilot group tag.");
+        if (!IsValidGroupTag(groupTag)) throw new IntuneActionRejectedException("groupTag is not a valid Autopilot group tag.");
         return _client.DeviceManagement.WindowsAutopilotDeviceIdentities[autopilotDeviceId].UpdateDeviceProperties.PostAsync(
             new UpdateDevicePropertiesPostRequestBody { GroupTag = groupTag }, cancellationToken: ct);
     }
 
     private static void Require(string id)
     {
-        if (!IsValidId(id)) throw new ArgumentException("the device id is not a valid id.");
+        if (!IsValidId(id)) throw new IntuneActionRejectedException("the device id is not a valid id.");
     }
+}
+
+/// <summary>
+/// The writer's own refusal. Its message is ours and safe to hand back to IdentityCenter; any other exception's text
+/// (the Graph SDK's included) is not.
+/// </summary>
+public sealed class IntuneActionRejectedException : Exception
+{
+    public IntuneActionRejectedException(string message) : base(message) { }
 }
