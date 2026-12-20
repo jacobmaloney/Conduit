@@ -17,6 +17,7 @@ using Microsoft.Graph.Models;
 using GraphDirectoryObject = Microsoft.Graph.Models.DirectoryObject;
 using GraphGroup = Microsoft.Graph.Models.Group;
 using GraphUser = Microsoft.Graph.Models.User;
+using static Conduit.Connectors.EntraID.GraphRead;
 
 namespace Conduit.Connectors.EntraID;
 
@@ -57,7 +58,11 @@ public sealed class EntraIDSource : IConnectorSource
         M365UsageReportSource.ObjectClassName, EntraSignInLogSource.ObjectClassName,
         EntraLicenseSource.ObjectClassName, EntraAppRoleSource.ObjectClassName,
         "application", "servicePrincipal", "directoryRole", "device",
-        "administrativeUnit", "conditionalAccessPolicy", "oAuth2PermissionGrant", "domain"
+        "administrativeUnit", "conditionalAccessPolicy", "oAuth2PermissionGrant", "domain",
+        // INTUNE-READ-01 / MFA-REGISTRATION-01
+        IntuneSource.ManagedDevice, IntuneSource.DetectedApp, IntuneSource.CompliancePolicy,
+        IntuneSource.ConfigurationProfile, IntuneSource.App, IntuneSource.AutopilotDevice, IntuneSource.RoleAssignment,
+        EntraMfaRegistrationSource.ObjectClassName
     };
 
     public static void EnsureSupportedObjectClass(string objectClass)
@@ -176,6 +181,22 @@ public sealed class EntraIDSource : IConnectorSource
         // sink routes "approleassignment" batches to /api/objects/app-role-assignments/bulk.
         // Least-priv scopes: Application.Read.All + Directory.Read.All; a 403 on the SP
         // listing aborts, a 403 on one app skips that app.
+        // INTUNE-READ-01: the Intune classes, and MFA-REGISTRATION-01. No delta endpoints: full read each run.
+        if (IntuneSource.Handles(objectClass) ||
+            string.Equals(objectClass, EntraMfaRegistrationSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
+        {
+            var stream = IntuneSource.Handles(objectClass)
+                ? new IntuneSource(client, _logger).ReadAsync(objectClass, cancellationToken)
+                : new EntraMfaRegistrationSource(client, _logger).ReadAsync(cancellationToken);
+            await foreach (var obj in stream)
+            {
+                if (scope.MaxObjects.HasValue && emitted >= scope.MaxObjects.Value) yield break;
+                emitted++;
+                yield return obj;
+            }
+            yield break;
+        }
+
         if (string.Equals(objectClass, EntraAppRoleSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
         {
             var appRoleSource = new EntraAppRoleSource(client, _logger);
@@ -383,6 +404,12 @@ public sealed class EntraIDSource : IConnectorSource
         {
             // License assignments have no delta endpoint — full-read each run (the IC
             // ingest upserts in place), never advertise a cursor.
+            return EnumerateFullForExtendedClassAsync(objectClass, scope, cancellationToken);
+        }
+        else if (IntuneSource.Handles(objectClass) ||
+                 string.Equals(objectClass, EntraMfaRegistrationSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
+        {
+            // Intune collections and the registration report have no delta endpoint: full read, no cursor.
             return EnumerateFullForExtendedClassAsync(objectClass, scope, cancellationToken);
         }
         else if (string.Equals(objectClass, EntraAppRoleSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
@@ -863,13 +890,6 @@ public sealed class EntraIDSource : IConnectorSource
         }
     }
 
-    private static bool IsForbidden(Microsoft.Graph.Models.ODataErrors.ODataError ex)
-    {
-        if (ex.ResponseStatusCode == 403) return true;
-        var code = ex.Error?.Code;
-        return string.Equals(code, "Authorization_RequestDenied", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(code, "Forbidden", StringComparison.OrdinalIgnoreCase);
-    }
 
     private async IAsyncEnumerable<ConnectorObject> EnumerateUsersDeltaAsync(
         string? deltaLink,
@@ -1558,12 +1578,6 @@ public sealed class EntraIDSource : IConnectorSource
         return additional.ContainsKey("@removed");
     }
 
-    private static void Set(Dictionary<string, object?> dict, string key, object? value)
-    {
-        if (value is null) return;
-        if (value is string s && string.IsNullOrEmpty(s)) return;
-        dict[key] = value;
-    }
 
     private async Task<GraphServiceClient> CreateClientAsync()
     {

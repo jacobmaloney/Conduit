@@ -1036,6 +1036,145 @@ public static class AttributeTemplateCatalog
         // id. Principal + resource GUIDs and display names pass through to same-named
         // keys so the sink's BuildAppRoleRow can populate the AppRoleAssignments row.
         // Names match EntraAppRoleSource.Build verbatim.
+        // ── INTUNE-READ-01: Intune, read on the Entra connection. No IdentityCenter template, so each row passes
+        // through under its own name into ObjectAttributes, like azureresource. Read-only for now: the Intune device
+        // actions (sync, retire, wipe) are commands with their own approval, never sync mappings.
+        // userId is the primary user's Entra object id; azureADDeviceId is the Entra device's deviceId.
+        c[(Systems.EntraID, "manageddevice")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("deviceName", "deviceName"),
+            E("userId", "userId"),
+            E("userPrincipalName", "userPrincipalName"),
+            E("userDisplayName", "userDisplayName"),
+            E("emailAddress", "emailAddress"),
+            E("operatingSystem", "operatingSystem"),
+            E("osVersion", "osVersion"),
+            E("complianceState", "complianceState"),
+            E("managementAgent", "managementAgent"),
+            E("ownerType", "ownerType"),
+            E("enrolledDateTime", "enrolledDateTime", false, "DateTime"),
+            E("lastSyncDateTime", "lastSyncDateTime", false, "DateTime"),
+            E("serialNumber", "serialNumber"),
+            E("manufacturer", "manufacturer"),
+            E("model", "model"),
+            E("isEncrypted", "isEncrypted", false, "Boolean"),
+            E("jailBroken", "jailBroken"),
+            E("azureADDeviceId", "azureADDeviceId"),
+            E("azureADRegistered", "azureADRegistered", false, "Boolean"),
+            E("enrollmentType", "enrollmentType"),
+            E("registrationState", "registrationState"),
+            E("isSupervised", "isSupervised", false, "Boolean"),
+            E("totalStorageBytes", "totalStorageBytes"),
+            E("freeStorageBytes", "freeStorageBytes"),
+            E("complianceGracePeriodEnds", "complianceGracePeriodEnds", false, "DateTime"),
+        };
+        // Software found on managed devices; managedDeviceIds lists the devices that have it.
+        c[(Systems.EntraID, "detectedapp")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("appName", "appName"),
+            E("version", "version"),
+            E("publisher", "publisher"),
+            E("platform", "platform"),
+            E("sizeInBytes", "sizeInBytes"),
+            E("deviceCount", "deviceCount"),
+            E("managedDeviceIds", "managedDeviceIds"),
+        };
+        // Compliance policies with their per-device outcome counts.
+        c[(Systems.EntraID, "compliancepolicy")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("description", "description"),
+            E("platform", "platform"),
+            E("policyType", "policyType"),
+            E("version", "version"),
+            E("createdDateTime", "createdDateTime", false, "DateTime"),
+            E("lastModifiedDateTime", "lastModifiedDateTime", false, "DateTime"),
+            E("devicesSucceeded", "devicesSucceeded"),
+            E("devicesFailed", "devicesFailed"),
+            E("devicesWithError", "devicesWithError"),
+            E("devicesPending", "devicesPending"),
+            E("devicesNotApplicable", "devicesNotApplicable"),
+        };
+        // Configuration profiles with their per-device outcome counts.
+        c[(Systems.EntraID, "configurationprofile")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("description", "description"),
+            E("platform", "platform"),
+            E("policyType", "policyType"),
+            E("version", "version"),
+            E("createdDateTime", "createdDateTime", false, "DateTime"),
+            E("lastModifiedDateTime", "lastModifiedDateTime", false, "DateTime"),
+            E("devicesSucceeded", "devicesSucceeded"),
+            E("devicesFailed", "devicesFailed"),
+            E("devicesWithError", "devicesWithError"),
+            E("devicesPending", "devicesPending"),
+            E("devicesNotApplicable", "devicesNotApplicable"),
+        };
+        // Apps Intune deploys; assignments read intent:target (required:group:{id}, available:allLicensedUsers, ...).
+        c[(Systems.EntraID, "intuneapp")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("publisher", "publisher"),
+            E("description", "description"),
+            E("appType", "appType"),
+            E("publishingState", "publishingState"),
+            E("isFeatured", "isFeatured", false, "Boolean"),
+            E("createdDateTime", "createdDateTime", false, "DateTime"),
+            E("lastModifiedDateTime", "lastModifiedDateTime", false, "DateTime"),
+            E("assignmentCount", "assignmentCount"),
+            E("assignments", "assignments"),
+            E("assignedGroupIds", "assignedGroupIds"),
+        };
+        // Hardware registered for Autopilot. The product key is never read.
+        c[(Systems.EntraID, "autopilotdevice")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("serialNumber", "serialNumber"),
+            E("manufacturer", "manufacturer"),
+            E("model", "model"),
+            E("groupTag", "groupTag"),
+            E("purchaseOrder", "purchaseOrder"),
+            E("enrollmentState", "enrollmentState"),
+            E("lastContactedDateTime", "lastContactedDateTime", false, "DateTime"),
+        };
+        // Intune admin roles: memberGroupIds hold the role over scopeGroupIds ("all" when unscoped).
+        c[(Systems.EntraID, "intuneroleassignment")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("assignmentName", "assignmentName"),
+            E("description", "description"),
+            E("roleName", "roleName"),
+            E("roleIsBuiltIn", "roleIsBuiltIn", false, "Boolean"),
+            E("memberGroupIds", "memberGroupIds"),
+            E("scopeGroupIds", "scopeGroupIds"),
+        };
+        // MFA-REGISTRATION-01: one row per user; userSourceUniqueId is the person's Entra object id.
+        c[(Systems.EntraID, "mfaregistration")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("userPrincipalName", "userPrincipalName"),
+            E("userSourceUniqueId", "userSourceUniqueId"),
+            E("userType", "userType"),
+            E("isAdmin", "isAdmin", false, "Boolean"),
+            E("isMfaCapable", "isMfaCapable", false, "Boolean"),
+            E("isMfaRegistered", "isMfaRegistered", false, "Boolean"),
+            E("isPasswordlessCapable", "isPasswordlessCapable", false, "Boolean"),
+            E("isSsprCapable", "isSsprCapable", false, "Boolean"),
+            E("isSsprRegistered", "isSsprRegistered", false, "Boolean"),
+            E("methodsRegistered", "methodsRegistered"),
+            E("lastUpdatedDateTime", "lastUpdatedDateTime", false, "DateTime"),
+        };
         c[(Systems.EntraID, "approleassignment")] = new[]
         {
             E("AppRoleAssignmentId", "SourceUniqueId", true),

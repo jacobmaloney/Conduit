@@ -544,8 +544,12 @@
                    Placeholders only — never echo real/secret values here. *@
                 @if (form.SystemType == "EntraID" || form.SystemType == "SharePoint")
                 {
-                    var entraScopes = "Application.Read.All RoleManagement.Read.Directory Device.Read.All AdministrativeUnit.Read.All Policy.Read.All Directory.Read.All Domain.Read.All";
-                    var m365Scopes = "Reports.Read.All Sites.Read.All Group.Read.All";
+                    // ENTRA-LADDER-01: users, groups and last sign-in were missing here although every Entra project reads them.
+                    var entraScopes = "User.Read.All Group.Read.All AuditLog.Read.All Application.Read.All RoleManagement.Read.Directory Device.Read.All AdministrativeUnit.Read.All Policy.Read.All Directory.Read.All Domain.Read.All";
+                    var m365Scopes = "Organization.Read.All Reports.Read.All Sites.Read.All Group.Read.All";
+                    // INTUNE-READ-01: only for the Intune project, and only in a tenant with an Intune license.
+                    var intuneScopes = "DeviceManagementManagedDevices.Read.All DeviceManagementConfiguration.Read.All DeviceManagementApps.Read.All DeviceManagementServiceConfig.Read.All DeviceManagementRBAC.Read.All";
+                    var showIntune = form.SystemType == "EntraID";
                     @if (editingId.HasValue)
                     {
                         <details class="mb-3">
@@ -565,6 +569,16 @@
                                     <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "m365-scopes" ? "Copied" : "")
                                 </button>
                             </span>
+                            @if (showIntune)
+                            {
+                                <p class="mb-1"><small class="text-muted">Intune scopes, for the Intune devices project</small></p>
+                                <span class="url-cell mb-2">
+                                    <code>@intuneScopes</code>
+                                    <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneScopes, "intune-scopes"))">
+                                        <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-scopes" ? "Copied" : "")
+                                    </button>
+                                </span>
+                            }
                         </details>
                     }
                     else
@@ -590,6 +604,16 @@
                                 </button>
                             </span>
                             <p class="mb-2"><small><strong>M365 usage prerequisite:</strong> an admin must PATCH <code>https://graph.microsoft.com/v1.0/admin/reportSettings</code> with <code>@M365ReportSettingsBody</code> or usage data comes back silently empty.</small></p>
+                            @if (showIntune)
+                            {
+                                <p class="mb-1"><small class="text-muted">Add these for Intune devices, in a tenant with an Intune license</small></p>
+                                <span class="url-cell mb-2">
+                                    <code>@intuneScopes</code>
+                                    <button class="url-copy" type="button" title="Copy scopes" @onclick="@(() => CopyAsync(intuneScopes, "intune-scopes"))">
+                                        <i class="oi oi-clipboard" aria-hidden="true"></i> @(copiedKey == "intune-scopes" ? "Copied" : "")
+                                    </button>
+                                </span>
+                            }
                             <ul class="mb-0 ps-3"><small>
                                 <li><strong>Tenant ID</strong> = your Azure tenant GUID (Entra &gt; Overview).</li>
                                 <li><strong>Client ID</strong> = the App Registration application (client) ID.</li>

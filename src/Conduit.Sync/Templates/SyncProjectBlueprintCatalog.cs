@@ -115,6 +115,14 @@ public static class SyncProjectBlueprintCatalog
         EntraTier2.Concat(new[] { "device", "directoryRole", "administrativeUnit", "domain" }).ToArray();
     private static readonly string[] EntraTier4 =
         EntraTier3.Concat(new[] { "servicePrincipal", "application", "approleassignment", "oAuth2PermissionGrant" }).ToArray();
+    // Tier 5 is the Full mode; tier 6 is tier 4, tier 5's own classes, then Intune.
+    private static readonly string[] EntraTier6 = EntraTier4
+        .Concat(new[] { "conditionalAccessPolicy", "signinlog", "mfaregistration" })
+        .Concat(new[]
+        {
+            "manageddevice", "detectedapp", "compliancepolicy", "configurationprofile",
+            "intuneapp", "autopilotdevice", "intuneroleassignment"
+        }).ToArray();
 
     private const string Tier1Scopes =
         "Users and groups: User.Read.All, Group.Read.All, and AuditLog.Read.All with Entra ID P1 or P2 "
@@ -124,6 +132,14 @@ public static class SyncProjectBlueprintCatalog
     private const string Tier3Scopes =
         "Devices and roles: Device.Read.All, RoleManagement.Read.Directory, AdministrativeUnit.Read.All, "
         + "Domain.Read.All.";
+    private const string Tier5Scopes =
+        "Conditional access: Policy.Read.All. MFA registration and the sign-in log: AuditLog.Read.All with Entra ID P1 or P2.";
+    private const string Tier6Scopes =
+        "Intune (needs an Intune license in the tenant): DeviceManagementManagedDevices.Read.All for devices and the "
+        + "software found on them, DeviceManagementConfiguration.Read.All for compliance and configuration, "
+        + "DeviceManagementApps.Read.All for apps, DeviceManagementServiceConfig.Read.All for Autopilot, "
+        + "DeviceManagementRBAC.Read.All for Intune admin roles. A class whose scope is missing is skipped with a "
+        + "warning naming it; the others still run.";
     private const string Tier4Scopes =
         "Applications: Application.Read.All, and Directory.Read.All for application assignments and "
         + "consented permissions.";
@@ -203,15 +219,14 @@ public static class SyncProjectBlueprintCatalog
             Id = "entra-directory-governance",
             Name = "Entra ID 5 - Everything",
             Description =
-                "Enterprise Applications, plus conditional access policies and the sign-in log. "
-                + "Everything this connection can read.",
+                "Enterprise Applications, plus conditional access policies, who has registered for "
+                + "multi-factor sign-in and how, and the sign-in log.",
             SourceSystemType = "EntraID",
             Mode = GenerationMode.Full,
             DefaultCronSchedule = DailyCron,
             Notes = new[]
             {
-                Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes,
-                "Conditional access policies: Policy.Read.All.",
+                Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes, Tier5Scopes,
                 DisplayConcealedNamesPrereq,
                 SignInLogPrereq
             },
@@ -219,7 +234,35 @@ public static class SyncProjectBlueprintCatalog
             {
                 ["m365usage"] = DisplayConcealedNamesPrereq,
                 ["oAuth2PermissionGrant"] = "Requires the broad Directory.Read.All scope.",
-                ["signinlog"] = SignInLogPrereq
+                ["signinlog"] = SignInLogPrereq,
+                ["mfaregistration"] = "Requires AuditLog.Read.All and Entra ID P1 or P2."
+            }
+        },
+        new SyncProjectBlueprint
+        {
+            Id = "entra-intune-devices",
+            Name = "Entra ID 6 - Intune Devices",
+            Description =
+                "Everything, plus Intune: every managed device with its user, ownership, compliance, encryption "
+                + "and last check-in, the software found on each device, compliance policies and configuration "
+                + "profiles with their results, the apps Intune deploys and to whom, Autopilot hardware, and who "
+                + "holds which Intune admin role.",
+            SourceSystemType = "EntraID",
+            ExplicitClasses = EntraTier6,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[]
+            {
+                Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes, Tier5Scopes, Tier6Scopes,
+                DisplayConcealedNamesPrereq,
+                SignInLogPrereq
+            },
+            ClassAdvisories = new Dictionary<string, string>
+            {
+                ["m365usage"] = DisplayConcealedNamesPrereq,
+                ["oAuth2PermissionGrant"] = "Requires the broad Directory.Read.All scope.",
+                ["signinlog"] = SignInLogPrereq,
+                ["mfaregistration"] = "Requires AuditLog.Read.All and Entra ID P1 or P2.",
+                ["detectedapp"] = "Reads the device list of each app found: one extra call per app."
             }
         },
         new SyncProjectBlueprint

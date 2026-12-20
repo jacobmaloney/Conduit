@@ -64,13 +64,13 @@ public class SyncProjectBlueprintTests
         StepsOf(p).Where(s => s.Step.StepType == WorkflowStepTypes.Mapping).ToList();
 
     [Fact]
-    public void Catalog_ShipsThe18CuratedBlueprints_WithUniqueIdsAndNames()
+    public void Catalog_ShipsThe19CuratedBlueprints_WithUniqueIdsAndNames()
     {
-        Assert.Equal(18, SyncProjectBlueprintCatalog.All.Count);
+        Assert.Equal(19, SyncProjectBlueprintCatalog.All.Count);
         foreach (var id in new[]
         {
             "entra-standard", "m365-license-usage", "entra-devices-roles",
-            "entra-enterprise-apps", "entra-directory-governance",
+            "entra-enterprise-apps", "entra-directory-governance", "entra-intune-devices",
             "sharepoint-collaboration-governance", "azure-resource-inventory",
             "aws-iam-governance", "aws-identity-center-governance",
             "gws-directory-governance", "active-directory-governance",
@@ -243,11 +243,11 @@ public class SyncProjectBlueprintTests
             "user", "group", "servicePrincipal", "directoryRole",
             "application", "device", "administrativeUnit", "conditionalAccessPolicy",
             "oAuth2PermissionGrant", "domain", "m365usage", "signinlog", "license",
-            "approleassignment"
+            "approleassignment", "mfaregistration"
         };
 
         var actual = MappingClasses(project);
-        Assert.Equal(14, actual.Length);
+        Assert.Equal(15, actual.Length);
         Assert.Equal(expected, actual);
         Assert.Contains("m365usage", actual);
 
@@ -300,12 +300,12 @@ public class SyncProjectBlueprintTests
         var ladder = new[]
         {
             "entra-standard", "m365-license-usage", "entra-devices-roles",
-            "entra-enterprise-apps", "entra-directory-governance"
+            "entra-enterprise-apps", "entra-directory-governance", "entra-intune-devices"
         }.Select(id => SyncProjectBlueprintCatalog.GetById(id)!).ToList();
 
         // Shown in this order, one after another, and named by tier so the order reads in the list too.
         var entra = SyncProjectBlueprintCatalog.ForSourceSystemType("EntraID").Select(b => b.Id).ToList();
-        Assert.Equal(ladder.Select(b => b.Id), entra.Take(5));
+        Assert.Equal(ladder.Select(b => b.Id), entra.Take(6));
         for (var i = 0; i < ladder.Count; i++)
             Assert.StartsWith($"Entra ID {i + 1} - ", ladder[i].Name);
 
@@ -314,15 +314,22 @@ public class SyncProjectBlueprintTests
         Assert.Equal(new[] { "user", "group" }, tiers[0]);
         for (var i = 1; i < tiers.Count; i++)
         {
-            if (i < 4) Assert.Equal(tiers[i - 1], tiers[i].Take(tiers[i - 1].Count));   // tier before, same order, then more
+            if (i < 4) Assert.Equal(tiers[i - 1], tiers[i].Take(tiers[i - 1].Count));   // tiers 5 and 6 order their own way   // tier before, same order, then more
             Assert.Empty(tiers[i - 1].Except(tiers[i]));
             Assert.True(tiers[i].Count > tiers[i - 1].Count, $"tier {i + 1} adds nothing");
         }
 
-        // Tier 5 (the Full mode) adds only conditional access and the sign-in log to tier 4.
-        Assert.Equal(new[] { "conditionalAccessPolicy", "signinlog" },
+        // Tier 5 (the Full mode) adds conditional access, MFA registration and the sign-in log to tier 4.
+        Assert.Equal(new[] { "conditionalAccessPolicy", "mfaregistration", "signinlog" },
             tiers[4].Except(tiers[3]).OrderBy(c => c, StringComparer.Ordinal));
         Assert.Empty(tiers[3].Except(tiers[4]));
+
+        // Tier 6 is tier 5 plus the seven Intune classes, and nothing else.
+        Assert.Empty(tiers[4].Except(tiers[5]));
+        Assert.Equal(
+            new[] { "autopilotdevice", "compliancepolicy", "configurationprofile", "detectedapp",
+                    "intuneapp", "intuneroleassignment", "manageddevice" },
+            tiers[5].Except(tiers[4]).OrderBy(c => c, StringComparer.Ordinal));
 
         // Every tier expands to mapping steps that all carry mappings.
         foreach (var bp in ladder)

@@ -10,6 +10,7 @@ using Conduit.Sync.Connectors;
 using Microsoft.Extensions.Logging;
 using Microsoft.Graph;
 using Microsoft.Graph.Models;
+using static Conduit.Connectors.EntraID.GraphRead;
 
 namespace Conduit.Connectors.EntraID;
 
@@ -218,18 +219,5 @@ internal sealed class EntraLicenseSource
         }
     }
 
-    private static bool IsForbidden(Microsoft.Graph.Models.ODataErrors.ODataError ex)
-    {
-        if (ex.ResponseStatusCode == 403) return true;
-        var code = ex.Error?.Code;
-        return string.Equals(code, "Authorization_RequestDenied", StringComparison.OrdinalIgnoreCase)
-            || string.Equals(code, "Forbidden", StringComparison.OrdinalIgnoreCase);
-    }
 
-    private static void Set(Dictionary<string, object?> dict, string key, object? value)
-    {
-        if (value is null) return;
-        if (value is string str && string.IsNullOrEmpty(str)) return;
-        dict[key] = value;
-    }
 }
