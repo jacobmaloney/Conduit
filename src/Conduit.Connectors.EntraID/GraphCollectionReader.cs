@@ -180,8 +180,14 @@ internal sealed class GraphCollectionReader
                 .FirstOrDefault(s => !string.IsNullOrWhiteSpace(s));
             attrs["displayName"] = name ?? id;
         }
-        return new ConnectorObject { SourceId = id, ObjectClass = objectClass, Attributes = attrs };
+        // GRAPH-COLLECTION-03: the source id is namespaced by the class. A team's id IS its group's id and a deleted
+        // user's id IS the user's id, so a bare id made the first live run's team row land on the group object in
+        // IdentityCenter. The raw id stays in the "id" attribute for joins.
+        return new ConnectorObject { SourceId = SourceIdFor(objectClass, id), ObjectClass = objectClass, Attributes = attrs };
     }
+
+    /// <summary>The IdentityCenter source id of a Graph collection row: its class, a slash, its Graph id.</summary>
+    internal static string SourceIdFor(string objectClass, string id) => $"{objectClass.ToLowerInvariant()}/{id}";
 
     /// <summary>
     /// Never pass on a value under a name that suggests a secret: a BitLocker key, a client secret, a password, a

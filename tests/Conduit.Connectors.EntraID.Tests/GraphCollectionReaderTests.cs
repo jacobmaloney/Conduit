@@ -64,7 +64,8 @@ public class GraphCollectionReaderTests
 
         var rows = await ReadAll(reader, "graph.securityalerts", "/security/alerts_v2");
 
-        Assert.Equal(new[] { "1", "2", "3" }, rows.Select(r => r.SourceId));
+        Assert.Equal(new[] { "graph.securityalerts/1", "graph.securityalerts/2", "graph.securityalerts/3" }, rows.Select(r => r.SourceId));
+        Assert.Equal("1", rows[0].Attributes["id"]);   // the raw id stays for joins
         Assert.All(rows, r => Assert.Equal("graph.securityalerts", r.ObjectClass));
         Assert.Equal("First", rows[0].Attributes["displayName"]);
         Assert.True(reader.Complete);
@@ -154,7 +155,7 @@ public class GraphCollectionReaderTests
             """{"@odata.context":"x","isEnabled":true,"displayName":"Security defaults"}"""));
         var rows = await ReadAll(reader, "graph.securitydefaults", "/policies/identitySecurityDefaultsEnforcementPolicy");
         var row = Assert.Single(rows);
-        Assert.Equal("graph.securitydefaults", row.SourceId);
+        Assert.Equal("graph.securitydefaults/graph.securitydefaults", row.SourceId);
         Assert.Equal(true, row.Attributes["isEnabled"]);
         Assert.True(reader.Complete);
     }
@@ -169,7 +170,7 @@ public class GraphCollectionReaderTests
             {"id":"a1","severity":"high","score":12.5,"isActive":false,"tags":["x","y"],
              "evidence":[{"kind":"device"}],"owner":{"id":"u1"},"empty":null,"@odata.type":"#t"}
             """)!;
-        Assert.Equal("a1", o.SourceId);
+        Assert.Equal("graph.t/a1", o.SourceId);   // never the bare id: a team's id is its group's id
         Assert.Equal("high", o.Attributes["severity"]);
         Assert.Equal("12.5", o.Attributes["score"]);
         Assert.Equal(false, o.Attributes["isActive"]);
