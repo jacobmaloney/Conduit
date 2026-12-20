@@ -294,4 +294,72 @@ public class CredentialProtector
 
     public Task DeleteAsync(Guid tenantId, string credentialName) =>
         _repo.DeleteAsync(tenantId, credentialName);
+
+    /// <summary>Starts every value <see cref="ProtectAsync"/> makes, so a later format can be told apart.</summary>
+    private const string ProtectedPrefix = "p1:";
+
+    /// <summary>
+    /// Protects one secret with this installation's credential key for a caller that keeps the result itself (a
+    /// settings row, say) instead of a ConnectionCredentials row: the same key and the same AES-256-GCM as
+    /// <see cref="StoreAsync"/>, as one string ("p1:" then base64 of nonce, tag and ciphertext).
+    /// <paramref name="purpose"/> is bound in as associated data, so a value protected for one purpose does not
+    /// open as another. The secret is never logged.
+    /// </summary>
+    public virtual async Task<string> ProtectAsync(string plaintext, string purpose)
+    {
+        var key = await GetKeyAsync().ConfigureAwait(false);
+        var ptBytes = Encoding.UTF8.GetBytes(plaintext);
+        var nonce = RandomBytes(12);
+        var ciphertext = new byte[ptBytes.Length];
+        var tag = new byte[16];
+        using (var aes = new AesGcm(key, 16))
+        {
+            aes.Encrypt(nonce, ptBytes, ciphertext, tag, Encoding.UTF8.GetBytes(purpose));
+        }
+        CryptographicOperations.ZeroMemory(ptBytes);
+
+        var all = new byte[nonce.Length + tag.Length + ciphertext.Length];
+        nonce.CopyTo(all, 0);
+        tag.CopyTo(all, nonce.Length);
+        ciphertext.CopyTo(all, nonce.Length + tag.Length);
+        return ProtectedPrefix + Convert.ToBase64String(all);
+    }
+
+    /// <summary>
+    /// Opens what <see cref="ProtectAsync"/> made for the same <paramref name="purpose"/>. Null when the value is not
+    /// one of its own, was changed, was protected for another purpose or under another key: the caller decides.
+    /// </summary>
+    public virtual async Task<string?> UnprotectAsync(string? protectedValue, string purpose)
+    {
+        if (string.IsNullOrWhiteSpace(protectedValue) || !protectedValue.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
+            return null;
+
+        byte[] all;
+        try
+        {
+            all = Convert.FromBase64String(protectedValue[ProtectedPrefix.Length..]);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+        if (all.Length < 12 + 16) return null;
+
+        var key = await GetKeyAsync().ConfigureAwait(false);
+        var plaintext = new byte[all.Length - 28];
+        try
+        {
+            using var aes = new AesGcm(key, 16);
+            aes.Decrypt(all.AsSpan(0, 12), all.AsSpan(28), all.AsSpan(12, 16), plaintext, Encoding.UTF8.GetBytes(purpose));
+            return Encoding.UTF8.GetString(plaintext);
+        }
+        catch (CryptographicException)
+        {
+            return null;
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(plaintext);
+        }
+    }
 }

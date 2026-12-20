@@ -416,10 +416,13 @@ public sealed class AdAgentWriteExecutor
         }
     }
 
+    /// <summary>The HKDF info string of the sealed password reset; a value sealed for it opens as nothing else.</summary>
+    private const string SealedPasswordInfo = "IC-sealed-password-v1";
+
     /// <summary>
-    /// ECDH-ES(P-256) → HKDF-SHA256(info="IC-sealed-password-v1", empty salt) → AES-256-GCM.
-    /// Interops with WebCrypto on the IdentityCenter side (deriveBits + HKDF + AES-GCM,
-    /// tag appended to ciphertext). Output carries the agent EPHEMERAL public key only.
+    /// ECDH-ES(P-256) → HKDF-SHA256(info="IC-sealed-password-v1", empty salt) → AES-256-GCM, through the one shared
+    /// sealing (<see cref="EcdhSealing"/>). Interops with WebCrypto on the IdentityCenter side (deriveBits + HKDF +
+    /// AES-GCM, tag appended to ciphertext). Output carries the agent EPHEMERAL public key only.
     /// </summary>
     private static string SealToRecipient(string password, RecipientJwk jwk, string? recipientKeyFp)
     {
@@ -430,35 +433,28 @@ public sealed class AdAgentWriteExecutor
             Curve = System.Security.Cryptography.ECCurve.NamedCurves.nistP256,
             Q = new System.Security.Cryptography.ECPoint { X = xBytes, Y = yBytes }
         });
-        using var ephemeral = System.Security.Cryptography.ECDiffieHellman.Create(
-            System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
-
-        var shared = ephemeral.DeriveRawSecretAgreement(recipient.PublicKey);
-        var key = System.Security.Cryptography.HKDF.DeriveKey(
-            System.Security.Cryptography.HashAlgorithmName.SHA256, shared, 32,
-            salt: null, info: System.Text.Encoding.UTF8.GetBytes("IC-sealed-password-v1"));
 
         var plaintext = System.Text.Encoding.UTF8.GetBytes(password);
-        var iv = System.Security.Cryptography.RandomNumberGenerator.GetBytes(12);
-        var cipher = new byte[plaintext.Length];
-        var tag = new byte[16];
-        using (var gcm = new System.Security.Cryptography.AesGcm(key, 16))
-            gcm.Encrypt(iv, plaintext, cipher, tag);
-        Array.Clear(plaintext);
-        Array.Clear(shared);
-        Array.Clear(key);
+        EcdhSealing.SealedValue box;
+        try
+        {
+            box = EcdhSealing.Seal(recipient.PublicKey, plaintext, System.Text.Encoding.UTF8.GetBytes(SealedPasswordInfo));
+        }
+        finally
+        {
+            Array.Clear(plaintext);
+        }
 
-        var ctAndTag = new byte[cipher.Length + tag.Length];
-        cipher.CopyTo(ctAndTag, 0);
-        tag.CopyTo(ctAndTag, cipher.Length);
+        var ctAndTag = new byte[box.Ciphertext.Length + box.Tag.Length];
+        box.Ciphertext.CopyTo(ctAndTag, 0);
+        box.Tag.CopyTo(ctAndTag, box.Ciphertext.Length);
 
-        var ephParams = ephemeral.ExportParameters(false);
         static string B64Url(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
         return JsonSerializer.Serialize(new
         {
             alg = "ECDH-ES+HKDF-SHA256+A256GCM",
-            epk = new { x = B64Url(ephParams.Q.X!), y = B64Url(ephParams.Q.Y!) },
-            iv = B64Url(iv),
+            epk = new { x = B64Url(box.EphemeralPublicKey.Q.X!), y = B64Url(box.EphemeralPublicKey.Q.Y!) },
+            iv = B64Url(box.Nonce),
             sealedPassword = B64Url(ctAndTag),
             recipientKeyFp
         });

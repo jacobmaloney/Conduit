@@ -150,7 +150,10 @@ public sealed class SqlServiceAgentExecutor
             CreateNoWindow = true
         };
 
-        using var process = Process.Start(psi);
+        // Created under the one process-creation lock, so it can never inherit the pipe ends of a script run as another account.
+        Process? started;
+        lock (PowerShellProcess.ProcessCreationLock) started = Process.Start(psi);
+        using var process = started;
         if (process == null) return (-1, "", "Failed to start powershell.exe on the agent.");
 
         using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);

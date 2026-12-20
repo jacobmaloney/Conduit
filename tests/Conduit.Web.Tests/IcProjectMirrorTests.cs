@@ -360,7 +360,7 @@ public class IcProjectMirrorTests
         Assert.Equal(7, sink.Split("SourceJobServerId = ConduitInstanceIdentity.JobServerIdFor(creds.BaseUrl)").Length - 1);
         var poller = File.ReadAllText(Repo("src/Conduit.Web/Services/IcAgentCommandPollerService.cs"));
         Assert.Contains("ConduitInstanceIdentity.RecordEnrolledAgent(baseUrl, agentId.Value)", poller);
-        Assert.Contains("IcHeartbeatBody.Build(version, capabilities, ConduitInstanceIdentity.Name, Environment.MachineName, await AnnounceableSystemsAsync())", poller);
+        Assert.Contains("IcHeartbeatBody.Build(version, capabilities, ConduitInstanceIdentity.Name, Environment.MachineName, await AnnounceableSystemsAsync(), scriptKey)", poller);
         var page = File.ReadAllText(Repo("src/Conduit.Web/Pages/Sync/SyncProjects.razor"));
         Assert.Contains("private static bool IsMirror(SyncProject p) => p.IdentityCenterProjectId is not null && !string.IsNullOrEmpty(p.IdentityCenterDefinitionFingerprint);", page);
         Assert.Equal(2, page.Split("@if (!IsMirror(project))").Length - 1);   // both Manage buttons

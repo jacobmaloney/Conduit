@@ -619,7 +619,18 @@ builder.Services.AddScoped<Conduit.Web.Services.SqlServiceAgentExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.ScriptRunSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.IScriptRunSwitch>(sp => sp.GetRequiredService<Conduit.Web.Services.ScriptRunSwitch>());
 builder.Services.AddSingleton<Conduit.Web.Services.IScriptProcessRunner, Conduit.Web.Services.PowerShellScriptProcessRunner>();
-builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>();
+// RUN-AS-ACCOUNT-01: this job server's script key (P-256, private half protected at rest in SystemConfiguration). A step
+// that names its own account sends its password sealed to the public half, which the heartbeat announces while scripts are on.
+builder.Services.AddScoped<Conduit.Web.Services.IScriptRunKey>(sp => new Conduit.Web.Services.ScriptRunKeyStore(
+    sp.GetRequiredService<SystemConfigurationService>(),
+    sp.GetRequiredService<Conduit.Sync.Security.CredentialProtector>(),
+    sp.GetRequiredService<ILogger<Conduit.Web.Services.ScriptRunKeyStore>>()));
+builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Conduit.Web.Services.ScriptRunExecutor(
+    sp.GetRequiredService<Conduit.Web.Services.IScriptRunSwitch>(),
+    sp.GetRequiredService<Conduit.Web.Services.IOpenAccessReading>(),
+    sp.GetRequiredService<Conduit.Web.Services.IScriptProcessRunner>(),
+    sp.GetRequiredService<ILogger<Conduit.Web.Services.ScriptRunExecutor>>(),
+    sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>()));
 // ApplyAwsWrite executor — validates + allow-lists an IC-routed AWS IAM change
 // (tag, group membership, managed-policy attach/detach, access-key status, console-
 // access removal) and drives AwsIamWriter; ALL AWS SDK calls stay in the connector.

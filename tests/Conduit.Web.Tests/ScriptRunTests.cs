@@ -732,7 +732,9 @@ function Set-CostCenter($Request) {
         // The poller builds every heartbeat's list through that one rule, from the switch read at that moment.
         var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs");
         Assert.Contains("var capabilities = IcHeartbeatBody.Capabilities(", poller);
-        Assert.Contains("await ScriptsSwitchedOnAsync());", poller);
+        // RUN-AS-ACCOUNT-01: the switch is read once per heartbeat and decides both the capability and the script key.
+        Assert.Contains("var scriptsOn = await ScriptsSwitchedOnAsync();", poller);
+        Assert.Contains("            scriptsOn);", poller);
         Assert.Contains("return await ScriptRunExecutor.AnnouncedAsync(\n                scope.ServiceProvider.GetRequiredService<IScriptRunSwitch>(),\n                scope.ServiceProvider.GetRequiredService<IOpenAccessReading>());", poller);
         Assert.DoesNotContain("\"Scripts\"", poller);
     }
@@ -835,7 +837,9 @@ function Set-CostCenter($Request) {
         Assert.Contains("AddScoped<Conduit.Web.Services.ScriptRunSwitch>()", program);
         Assert.Contains("AddScoped<Conduit.Web.Services.IScriptRunSwitch>(sp => sp.GetRequiredService<Conduit.Web.Services.ScriptRunSwitch>())", program);
         Assert.Contains("AddSingleton<Conduit.Web.Services.IScriptProcessRunner, Conduit.Web.Services.PowerShellScriptProcessRunner>()", program);
-        Assert.Contains("AddScoped<Conduit.Web.Services.ScriptRunExecutor>()", program);
+        // RUN-AS-ACCOUNT-01: registered with this job server's script key, so a step's own account can be opened.
+        Assert.Contains("AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Conduit.Web.Services.ScriptRunExecutor(", program);
+        Assert.Contains("sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>()));", program);
 
         // The executor asks the switch before it reads anything of the command.
         var scriptRun = Source("src/Conduit.Web/Services/ScriptRun.cs");

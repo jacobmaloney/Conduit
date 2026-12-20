@@ -14,6 +14,7 @@
 @inject IcAgentStatusService IcAgentStatus
 @inject EnrollmentService Enrollment
 @inject ScriptRunSwitch Scripts
+@inject IScriptRunKey ScriptKey
 @inject AuditLogService Audit
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
 @inject IHttpContextAccessor HttpCtx
@@ -143,6 +144,10 @@
                                 Scripts do not run while open access is on, and a script is taken from IdentityCenter only over HTTPS or from this same machine.
                                 Where a policy holds Windows PowerShell on this server to constrained language mode, every script is refused.
                             </p>
+                            <p class="mb-3">
+                                A workflow step may name its own Windows account instead. Its password is typed in IdentityCenter, sealed there
+                                so that only this job server can open it, and opened here only for the one run: it is never stored on this job server.
+                            </p>
 
                             <div class="icb-form-check mb-2">
                                 @* @bind:get/@bind:set for the same reason as the open-access switch above: when the save
@@ -169,6 +174,11 @@
                             else if (scriptsRead)
                             {
                                 <div class="mb-2">Scripts are off. A workflow step that runs a script on this job server is refused and says so.</div>
+                            }
+
+                            @if (scriptsState.Enabled && !string.IsNullOrEmpty(scriptKeyId))
+                            {
+                                <div class="mb-2">This job server's key for step accounts: <span class="mono">@scriptKeyId</span>. In IdentityCenter an administrator approves this key, by this id, before any account password is sealed to it. If the id here changes, accounts stop running until the new key is approved there.</div>
                             }
 
                             @if (scriptsState.ChangedAtUtc is { } changedAt)
@@ -561,6 +571,7 @@
         {
             scriptsState = await Scripts.ReadAsync();
             scriptsRead = true;
+            await LoadScriptKeyIdAsync();
         }
         catch (Exception ex)
         {
@@ -569,6 +580,24 @@
             scriptsState = new(false, null, null);
             scriptsRead = false;
             scriptsError = "The scripts setting could not be read from the database. Scripts are treated as switched off.";
+        }
+    }
+
+    // The id of this job server's script key (never the key), shown while scripts are on so an administrator can match it with IdentityCenter.
+    private string scriptKeyId = "";
+
+    private async Task LoadScriptKeyIdAsync()
+    {
+        scriptKeyId = "";
+        if (!scriptsState.Enabled) return;
+        try
+        {
+            using var pair = await ScriptKey.GetOrCreateAsync();
+            scriptKeyId = pair.Id;
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "This job server's script key could not be read for the Configuration page.");
         }
     }
 
@@ -592,6 +621,7 @@
             var was = scriptsState.Enabled;
             await Scripts.SetAsync(enable, userName);
             scriptsState = await Scripts.ReadAsync();
+            await LoadScriptKeyIdAsync();
             if (was != enable)
                 await AuditScriptsAsync(enable, userName);
         }

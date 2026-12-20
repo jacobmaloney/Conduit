@@ -38,7 +38,12 @@ public static class IcHeartbeatBody
         return list;
     }
 
-    public static string Build(string version, IReadOnlyList<string> capabilities, string name, string machineName, IReadOnlyList<ConnectedSystem> connectedSystems) =>
+    /// <param name="scriptKey">
+    /// The public half of this job server's script key, sent only while scripts are announced, so IdentityCenter can
+    /// seal a step's account password for this job server alone. Null otherwise: the body then carries no key.
+    /// </param>
+    public static string Build(string version, IReadOnlyList<string> capabilities, string name, string machineName, IReadOnlyList<ConnectedSystem> connectedSystems,
+        ScriptRunKeyAnnouncement? scriptKey = null) =>
         JsonSerializer.Serialize(new
         {
             version,
@@ -46,6 +51,7 @@ public static class IcHeartbeatBody
             name,
             machineName,
             connectedSystems = connectedSystems.Select(s => new { name = s.Name, systemType = s.SystemType, domain = s.Domain }).ToArray(),
+            scriptKey = scriptKey is null ? null : new { id = scriptKey.Id, spki = scriptKey.Spki },
         });
 
     /// <summary>The reason IdentityCenter refused a heartbeat with, from its JSON body; the bare status when there is none.</summary>

@@ -298,13 +298,31 @@ public sealed class ScriptRunSwitch : IScriptRunSwitch
 public interface IScriptProcessRunner
 {
     Task<PowerShellProcessResult> RunAsync(string standardInput, TimeSpan timeout, CancellationToken ct);
+
+    /// <summary>
+    /// The same fixed text, input and time limit, as <paramref name="account"/> instead of this service's own account.
+    /// A runner that does not know how starts nothing and says so.
+    /// </summary>
+    Task<PowerShellProcessResult> RunAsAsync(PowerShellAccount account, string standardInput, TimeSpan timeout, CancellationToken ct) =>
+        Task.FromResult(new PowerShellProcessResult(false, "This runner does not start a process as another account.", false, -1, "", ""));
 }
 
-/// <summary>Runs <see cref="ScriptRunBootstrap.Text"/> through <see cref="PowerShellProcess"/>, as this service's own Windows account.</summary>
+/// <summary>
+/// Runs <see cref="ScriptRunBootstrap.Text"/> through <see cref="PowerShellProcess"/>: as this service's own Windows
+/// account, or as the account a step named. Either way the fixed text is the whole command line.
+/// </summary>
 public sealed class PowerShellScriptProcessRunner : IScriptProcessRunner
 {
+    private readonly IAccountProcessStarter? _starter;
+
+    /// <param name="starter">How a process is started as a named account; Windows' own way when none is given.</param>
+    public PowerShellScriptProcessRunner(IAccountProcessStarter? starter = null) => _starter = starter;
+
     public Task<PowerShellProcessResult> RunAsync(string standardInput, TimeSpan timeout, CancellationToken ct) =>
         PowerShellProcess.RunAsync(ScriptRunBootstrap.Text, standardInput, timeout, ct);
+
+    public Task<PowerShellProcessResult> RunAsAsync(PowerShellAccount account, string standardInput, TimeSpan timeout, CancellationToken ct) =>
+        PowerShellProcess.RunAsAsync(ScriptRunBootstrap.Text, account, standardInput, timeout, ct, _starter);
 }
 
 public sealed record ScriptRunScriptInfo(string? Name, int? Version, string? Sha256);
@@ -323,8 +341,17 @@ public sealed record ScriptRunResult(
     long DurationMs, string RanAs, ScriptRunScriptInfo? Script);
 
 /// <summary>What a readable RunScript payload asks for. The body and the function name are never logged.</summary>
-public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Function, int TimeoutSeconds, DateTime? NotAfterUtc = null)
+/// <param name="RunAs">The account the step named, its secret still sealed; null runs as this service's own account.</param>
+/// <param name="NotAfterUtcText">
+/// The payload's <c>notAfterUtc</c> string exactly as it arrived; a step's sealed account is bound to these characters,
+/// never to a time parsed from them and written again. Always present when <paramref name="RunAs"/> is.
+/// </param>
+public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Function, int TimeoutSeconds, DateTime? NotAfterUtc = null, ScriptRunAs? RunAs = null,
+    string? NotAfterUtcText = null)
 {
+    /// <summary>The longest account name taken.</summary>
+    public const int MaxUsernameChars = 256;
+
     public const int MinTimeoutSeconds = 5;
     public const int MaxTimeoutSeconds = 3600;
     public const int DefaultTimeoutSeconds = 120;
@@ -342,6 +369,10 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
     private static readonly Regex PlainFunctionName = new(@"\A[A-Za-z0-9_-]{1,100}\z", RegexOptions.CultureInvariant);
 
     public static bool IsPlainFunctionName(string? name) => name is not null && PlainFunctionName.IsMatch(name);
+
+    /// <summary>An account name that can be handed to Windows and written into a sentence: not empty, not over-long, no control character.</summary>
+    public static bool IsUsableUsername(string? username) =>
+        !string.IsNullOrWhiteSpace(username) && username.Length <= MaxUsernameChars && !username.Any(c => c < '\u0020');
 
     public static string Sha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
@@ -379,16 +410,31 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
 
             // Optional: the moment IdentityCenter stops waiting. Present but not a time is unreadable, never "no limit".
             DateTime? notAfterUtc = null;
+            string? notAfterText = null;
             if (root.TryGetProperty("notAfterUtc", out var na) && na.ValueKind != JsonValueKind.Null)
             {
                 if (na.ValueKind != JsonValueKind.String
-                    || !DateTime.TryParse(na.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                    || !DateTime.TryParse(notAfterText = na.GetString(), System.Globalization.CultureInfo.InvariantCulture,
                         System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed))
                     return (null, Unreadable);
                 notAfterUtc = parsed;
             }
 
-            return (new ScriptRunRequest(new ScriptRunScriptInfo(Text(script, "name"), version, sha256.Trim()), function, timeout, notAfterUtc), null);
+            // Optional: the account the step named. Present but not readable is unreadable, never "the service's own account".
+            // Its sealed password is bound to the notAfterUtc string, so a step account without one is unreadable too.
+            ScriptRunAs? runAs = null;
+            if (root.TryGetProperty("runAs", out var ra) && ra.ValueKind != JsonValueKind.Null)
+            {
+                if (ra.ValueKind != JsonValueKind.Object || notAfterText is null) return (null, Unreadable);
+                var username = Text(ra, "username");
+                if (!IsUsableUsername(username)) return (null, Unreadable);
+                if (Text(ra, "keyId") is not { } keyId || Text(ra, "epk") is not { } epk || Text(ra, "nonce") is not { } nonce
+                    || Text(ra, "ciphertext") is not { } sealedText || Text(ra, "tag") is not { } tag)
+                    return (null, Unreadable);
+                runAs = new ScriptRunAs(username!, keyId, epk, nonce, sealedText, tag);
+            }
+
+            return (new ScriptRunRequest(new ScriptRunScriptInfo(Text(script, "name"), version, sha256.Trim()), function, timeout, notAfterUtc, runAs, notAfterText), null);
         }
         catch (JsonException)
         {
@@ -399,13 +445,19 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
 
 /// <summary>
 /// The RunScript agent command: runs one function of a script IdentityCenter stored and handed down, as this
-/// service's own Windows account, and hands back what the function changed on <c>$Request</c>. Nothing is written to a
+/// service's own Windows account or as the account the step named, and hands back what the function changed on <c>$Request</c>. Nothing is written to a
 /// directory here. In order, each for every command: the switch (off unless an administrator switched it on, on this
 /// job server), open access (never while the portal asks nobody to sign in), where the command came from (HTTPS or
 /// this same machine), the payload's shape, the function name's shape, the body's hash, whether IdentityCenter is
 /// still waiting, the time limit (5 to 3600 seconds), then the fixed text in Windows PowerShell. The account in the
 /// result and the script's name, version and hash are this executor's own, never what the process printed. Neither the payload, the body, a value nor a script's own
 /// words are logged, and the completion message never carries them: they travel in the result only.
+/// <para>A step's own account: its secret arrives sealed to this job server's script key
+/// (<see cref="ScriptRunAsSealing"/>), bound to the account, the script's hash, the function and the payload's
+/// <c>notAfterUtc</c> string. It is opened here, in memory, only after every check above passed; handed to the runner
+/// for the one sign-in; and cleared as soon as the process has started or failed to. It is never
+/// stored, logged, put on a command line, or written into a result or a message. The account in the result is the one
+/// Windows reports for the process that ran.</para>
 /// </summary>
 public sealed class ScriptRunExecutor
 {
@@ -416,6 +468,9 @@ public sealed class ScriptRunExecutor
     public const string TooLate = "The script was not started: IdentityCenter had stopped waiting for it.";
     public const string NotWindows = "Scripts run only on a job server installed on Windows.";
     public const string NotStarted = "Windows PowerShell could not be started on this job server.";
+    public const string RunAsDifferentKey =
+        "The account's password was sealed for a different job server key. Save the account again in the workflow step.";
+    public const string RunAsNotOpened = "The account's password could not be opened on this job server.";
     public const string NoResult = "The script ended without reporting a result.";
     public const string UnreadableResult = "The script's result could not be read.";
     public const string WroteToErrorStream = "The script wrote to the error stream.";
@@ -431,13 +486,17 @@ public sealed class ScriptRunExecutor
     private readonly IOpenAccessReading _openAccess;
     private readonly IScriptProcessRunner _runner;
     private readonly ILogger<ScriptRunExecutor> _logger;
+    private readonly IScriptRunKey? _key;
 
-    public ScriptRunExecutor(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess, IScriptProcessRunner runner, ILogger<ScriptRunExecutor> logger)
+    /// <param name="key">This job server's script key. Without one, a step that names its own account is refused.</param>
+    public ScriptRunExecutor(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess, IScriptProcessRunner runner, ILogger<ScriptRunExecutor> logger,
+        IScriptRunKey? key = null)
     {
         _switch = scriptSwitch;
         _openAccess = openAccess;
         _runner = runner;
         _logger = logger;
+        _key = key;
     }
 
     /// <summary>The clock the "still waiting" check reads; a test sets it.</summary>
@@ -486,6 +545,45 @@ public sealed class ScriptRunExecutor
 
     public static string TimedOut(int seconds) => $"The script ran longer than {seconds} seconds and was stopped.";
 
+    /// <param name="reason">Windows' refusal in words (<see cref="WindowsAccountProcessStarter.SignInReason"/>).</param>
+    public static string RunAsNotSignedIn(string username, string reason) =>
+        $"The account {username} could not be signed in on this job server: {reason}.";
+
+    public static string RunAsNotStarted(string username, string? reason) =>
+        string.IsNullOrWhiteSpace(reason)
+            ? $"Windows PowerShell could not be started as the account {username} on this job server."
+            : $"Windows PowerShell could not be started as the account {username} on this job server: {Clip(reason.Trim().TrimEnd('.'), 300)}.";
+
+    /// <summary>
+    /// The step's account with its secret opened, or the one sentence that says why not. The key id is compared
+    /// first, so an account saved for another job server (or for a key since replaced) is told apart from a sealed
+    /// value that does not open here: wrong key, a changed byte, or sealed for another account, script or function.
+    /// </summary>
+    private async Task<(PowerShellAccount? Account, string? Refusal)> OpenAccountAsync(Guid commandId, ScriptRunRequest request)
+    {
+        var runAs = request.RunAs!;
+        if (_key is null) return (null, RunAsDifferentKey);
+
+        ScriptRunKeyPair pair;
+        try
+        {
+            pair = await _key.GetOrCreateAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "RunScript {Id}: this job server's script key could not be read.", commandId);
+            return (null, RunAsNotOpened);
+        }
+
+        using (pair)
+        {
+            if (!string.Equals(runAs.KeyId, pair.Id, StringComparison.OrdinalIgnoreCase)) return (null, RunAsDifferentKey);
+            if (request.NotAfterUtcText is not { } notAfterText) return (null, RunAsNotOpened);
+            var characters = ScriptRunAsSealing.Open(pair.Key, runAs, request.Script.Sha256 ?? "", request.Function, notAfterText);
+            return characters is null ? (null, RunAsNotOpened) : (new PowerShellAccount(runAs.Username, characters), null);
+        }
+    }
+
     /// <param name="endpointBaseUrl">The IdentityCenter address the poller claimed this command from.</param>
     public async Task<(bool Success, string Message, string? ResultJson)> ExecuteAsync(Guid commandId, string? payloadJson, string? endpointBaseUrl, CancellationToken ct)
     {
@@ -519,13 +617,36 @@ public sealed class ScriptRunExecutor
             return Refused(TooLate, request.Script);
         }
 
+        // A step's own account: opened last, after every refusal above, and held only for this run.
+        PowerShellAccount? account = null;
+        if (request.RunAs is not null)
+        {
+            (account, var notOpened) = await OpenAccountAsync(commandId, request);
+            if (account is null)
+            {
+                _logger.LogWarning("RunScript {Id}: refused before anything ran ({Reason})", commandId, notOpened);
+                return Refused(notOpened!, request.Script);
+            }
+        }
+
         // The whole payload, as it came, is the fixed text's only input. It is never part of the command line.
         var standardInput = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson!));
         var clock = Stopwatch.StartNew();
-        var run = await _runner.RunAsync(standardInput, TimeSpan.FromSeconds(request.TimeoutSeconds), ct);
+        PowerShellProcessResult run;
+        using (account)
+        {
+            run = account is null
+                ? await _runner.RunAsync(standardInput, TimeSpan.FromSeconds(request.TimeoutSeconds), ct)
+                : await _runner.RunAsAsync(account, standardInput, TimeSpan.FromSeconds(request.TimeoutSeconds), ct);
+        }
         clock.Stop();
         if (!run.Started)
-            _logger.LogWarning("RunScript {Id}: Windows PowerShell did not start ({Reason})", commandId, run.StartError);
+            _logger.LogWarning("RunScript {Id}: Windows PowerShell did not start ({Reason})", commandId, run.SignInError ?? run.StartError);
+        if (!run.Started && request.RunAs is { } named)
+        {
+            // Nothing ran. The sentence names the account and Windows' reason, which hold nothing secret.
+            return Refused(run.SignInError is { } why ? RunAsNotSignedIn(named.Username, why) : RunAsNotStarted(named.Username, run.StartError), request.Script);
+        }
 
         var result = Interpret(run, request, clock.ElapsedMilliseconds);
         var json = Serialize(result);
@@ -561,7 +682,8 @@ public sealed class ScriptRunExecutor
     /// <summary>The pure half: what a finished (or stopped) process means. Public so it is tested without a process.</summary>
     public static ScriptRunResult Interpret(PowerShellProcessResult run, ScriptRunRequest request, long durationMs)
     {
-        var ranAs = ServiceAccount();
+        // A process started as a named account says whose it was (read from its token); otherwise it was this service's.
+        var ranAs = run.RanAs ?? ServiceAccount();
         if (!run.Started) return Failed(NotStarted, request.Script, durationMs, ranAs);
         if (run.TimedOut) return Failed(TimedOut(request.TimeoutSeconds), request.Script, durationMs, ranAs);
 

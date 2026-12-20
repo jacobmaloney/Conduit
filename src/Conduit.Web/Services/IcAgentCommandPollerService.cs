@@ -230,6 +230,26 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         }
     }
 
+    /// <summary>
+    /// The public half of this job server's script key, for a heartbeat that announces scripts; made on first need.
+    /// Null when it cannot be read or made: the heartbeat then carries no key, as it does with scripts off, and
+    /// IdentityCenter keeps the key it already approved for this job server; a heartbeat that fails would be worse.
+    /// </summary>
+    private async Task<ScriptRunKeyAnnouncement?> ScriptKeyAsync()
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            using var pair = await scope.ServiceProvider.GetRequiredService<IScriptRunKey>().GetOrCreateAsync();
+            return new ScriptRunKeyAnnouncement(pair.Id, pair.Spki);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "This job server's script key could not be read or made; the heartbeat carries none this time.");
+            return null;
+        }
+    }
+
     private async Task HeartbeatIfDueAsync(string baseUrl, string apiKey, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
@@ -240,15 +260,18 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         var client = CreateClient(apiKey);
         var version = GetType().Assembly.GetName().Version?.ToString() ?? "unknown";
         // The scripts capability is announced only while an administrator has scripts switched on here; it is never taken from config.
+        var scriptsOn = await ScriptsSwitchedOnAsync();
         var capabilities = IcHeartbeatBody.Capabilities(
             _config.GetSection("IcAgent:Capabilities").Get<string[]>() is { Length: > 0 } configured ? configured : DefaultCapabilities,
-            await ScriptsSwitchedOnAsync());
+            scriptsOn);
+        // RUN-AS-ACCOUNT-01: the key rides only with the Scripts capability; with scripts off IdentityCenter forgets it.
+        var scriptKey = scriptsOn ? await ScriptKeyAsync() : null;
 
         try
         {
             // ZERO-TOUCH-01: the body names this installation and the connected systems it serves, so IdentityCenter can
             // give a valid key its registration back and turn each connected system into a connection (never credentials).
-            var body = IcHeartbeatBody.Build(version, capabilities, ConduitInstanceIdentity.Name, Environment.MachineName, await AnnounceableSystemsAsync());
+            var body = IcHeartbeatBody.Build(version, capabilities, ConduitInstanceIdentity.Name, Environment.MachineName, await AnnounceableSystemsAsync(), scriptKey);
             using var content = new StringContent(body, Encoding.UTF8, "application/json");
             using var resp = await client.PostAsync($"{baseUrl}/api/agent/heartbeat", content, ct);
 
