@@ -1,0 +1,629 @@
+using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
+
+namespace Conduit.Web.Services;
+
+/// <summary>
+/// The fixed Windows PowerShell text that runs one function of a script IdentityCenter handed down (the RunScript
+/// agent command). It is the same for every script and is the only thing on the command line. The command's payload
+/// arrives on standard input as base64 of UTF-8 JSON; the result leaves on standard output as one line, the marker
+/// followed by base64 of UTF-8 JSON, so no character of a script or a value is ever read as part of the command or
+/// changed by the console code page. The text builds <c>$Request</c> and <c>$Constants</c>, loads the script body,
+/// checks the named function is one the body defined, and calls it with <c>$Request</c>. Nothing here writes to a
+/// directory: the changes a script makes on <c>$Request</c> are only handed back.
+/// <para>Keep it short: the encoded text must fit the 32,767 character command line of a Windows process.</para>
+/// </summary>
+public static class ScriptRunBootstrap
+{
+    /// <summary>Starts the one line of standard output that carries the result; the last such line is the result.</summary>
+    public const string ResultMarker = "ic-script-result:";
+
+    public const string Text = """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+class IcEnd : System.Exception {
+ IcEnd([string]$m) : base($m) {}
+}
+class IcRequest {
+ [string]$DN; [string]$Class; [string]$Name; [object]$Parent
+ [object]$Person; [object]$Account; [object]$Workflow; [object]$Parameters; [object]$Steps; [object]$JobServer
+ hidden [hashtable]$_stored = [hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+ hidden [hashtable]$_requested = [hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+ hidden [hashtable]$_put = [hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+ hidden [System.Collections.ArrayList]$_order = [System.Collections.ArrayList]::new()
+ hidden [System.Collections.ArrayList]$_log = [System.Collections.ArrayList]::new()
+ hidden [bool]$_stopped; hidden [bool]$_failed; hidden [string]$_reason
+
+ IcRequest([object]$r) {
+  if ($null -eq $r) { return }
+  $this.DN = [string]$r.dn; $this.Class = [string]$r.class; $this.Name = [string]$r.name; $this.Parent = $r.parent
+  $this.Person = $r.person; $this.Account = $r.account; $this.Workflow = $r.workflow
+  $this.Parameters = $r.parameters; $this.Steps = $r.steps; $this.JobServer = $r.jobServer
+  [IcRequest]::Fill($this._stored, $r.stored)
+  [IcRequest]::Fill($this._requested, $r.requested)
+ }
+ hidden static [void] Fill([hashtable]$into, [object]$from) {
+  if ($null -eq $from) { return }
+  foreach ($p in $from.PSObject.Properties) { $into[$p.Name] = [IcRequest]::Values($p.Value) }
+ }
+ hidden static [object] One([object]$item) {
+  if ($null -eq $item) { return $null }
+  $v = $item.PSObject.BaseObject
+  if ($v -is [string]) { return [string]$v }
+  if ($v -is [bool] -or $v -is [int] -or $v -is [long]) { return $v }
+  if ($v -is [byte[]]) { return 'base64:' + [Convert]::ToBase64String($v) }
+  if ($v -is [guid]) { return $v.ToString() }
+  if ($v -is [System.Security.Principal.SecurityIdentifier]) { return $v.Value }
+  if ($v -is [datetime]) { return $v.ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ss.fffffffZ', [cultureinfo]::InvariantCulture) }
+  if ($v -is [System.IFormattable]) { return $v.ToString($null, [cultureinfo]::InvariantCulture) }
+  return [string]$item
+ }
+ hidden static [object[]] Values([object]$value) {
+  $list = [System.Collections.ArrayList]::new()
+  if ($null -eq $value) { return $list.ToArray() }
+  $v = $value.PSObject.BaseObject
+  if ($v -is [string] -or $v -is [byte[]] -or $v -isnot [System.Collections.IEnumerable]) { $v = @(, $v) }
+  foreach ($item in $v) { $one = [IcRequest]::One($item); if ($null -ne $one) { [void]$list.Add($one) } }
+  return $list.ToArray()
+ }
+ hidden static [bool] Same([object]$a, [object]$b) {
+  if ($a -is [string] -and $b -is [string]) { return [string]::Equals($a, $b, [System.StringComparison]::OrdinalIgnoreCase) }
+  if ($a -is [string] -or $b -is [string] -or $a -is [bool] -or $b -is [bool]) { return ($a.GetType() -eq $b.GetType()) -and $a.Equals($b) }
+  return ([long]$a) -eq ([long]$b)
+ }
+ hidden static [bool] Has([System.Collections.IEnumerable]$list, [object]$value) {
+  foreach ($x in $list) { if ([IcRequest]::Same($x, $value)) { return $true } }
+  return $false
+ }
+ hidden [object[]] Current([string]$name) {
+  if ($this._put.ContainsKey($name)) { return $this._put[$name] }
+  if ($this._requested.ContainsKey($name)) { return $this._requested[$name] }
+  if ($this._stored.ContainsKey($name)) { return $this._stored[$name] }
+  return @()
+ }
+ hidden static [object] Shape([object[]]$v, [bool]$always) {
+  if ($null -eq $v -or $v.Count -eq 0) { return $null }
+  if ($v.Count -eq 1 -and -not $always) { return $v[0] }
+  return $v.Clone()
+ }
+ hidden [void] Set([string]$name, [object[]]$values) {
+  if ([string]::IsNullOrWhiteSpace($name)) { throw 'An attribute name is required.' }
+  if ($null -eq $values) { $values = @() }
+  if (-not $this._put.ContainsKey($name)) { [void]$this._order.Add($name) }
+  $this._put[$name] = $values
+ }
+ [object] Get([string]$name) { return [IcRequest]::Shape($this.Current($name), $false) }
+ [object] GetEx([string]$name) { return [IcRequest]::Shape($this.Current($name), $true) }
+ [object] Stored([string]$name) {
+  if ($this._stored.ContainsKey($name)) { return [IcRequest]::Shape($this._stored[$name], $false) }
+  return $null
+ }
+ [bool] IsChanging([string]$name) { return $this._put.ContainsKey($name) -or $this._requested.ContainsKey($name) }
+ [void] Put([string]$name, [object]$value) { $this.Set($name, [IcRequest]::Values($value)) }
+ [void] Clear([string]$name) { $this.Set($name, @()) }
+ [void] PutEx([int]$code, [string]$name, [object]$values) {
+  if ($code -eq 1) { $this.Set($name, @()) }
+  elseif ($code -ge 2 -and $code -le 4) { $this.Set($name, [IcRequest]::Values($values)) }
+  else { throw ('PutEx does not know the control code ' + $code + '. Use 1 (clear), 2 (update), 3 (append) or 4 (delete).') }
+ }
+ [void] Add([string]$name, [object]$value) {
+  $list = [System.Collections.ArrayList]::new()
+  $list.AddRange($this.Current($name))
+  $changed = $false
+  foreach ($v in [IcRequest]::Values($value)) {
+   if (-not [IcRequest]::Has($list, $v)) { [void]$list.Add($v); $changed = $true }
+  }
+  if ($changed) { $this.Set($name, $list.ToArray()) }
+ }
+ [void] Remove([string]$name, [object]$value) {
+  $gone = [IcRequest]::Values($value)
+  $list = [System.Collections.ArrayList]::new()
+  $changed = $false
+  foreach ($v in $this.Current($name)) {
+   if ([IcRequest]::Has($gone, $v)) { $changed = $true } else { [void]$list.Add($v) }
+  }
+  if ($changed) { $this.Set($name, $list.ToArray()) }
+ }
+ hidden [hashtable] AllChanges() {
+  $all = [hashtable]::new([System.StringComparer]::OrdinalIgnoreCase)
+  foreach ($k in $this._requested.Keys) { $all[$k] = $this._requested[$k].Clone() }
+  foreach ($k in $this._put.Keys) { $all[$k] = $this._put[$k].Clone() }
+  return $all
+ }
+ [void] Log([string]$message) { $this.Log($message, 'Info') }
+ [void] Log([string]$message, [string]$level) {
+  if ($this._log.Count -ge 200) { return }
+  $known = 'Info'
+  foreach ($k in 'Info', 'Warning', 'Error') { if ($k -ieq $level) { $known = $k } }
+  if ($null -eq $message) { $message = '' }
+  if ($message.Length -gt 1000) { $message = $message.Substring(0, 1000) }
+  [void]$this._log.Add([ordered]@{ level = $known; message = $message })
+ }
+ [void] Stop() { $this.Stop('') }
+ [void] Stop([string]$reason) { $this._stopped = $true; $this._reason = $reason; throw [IcEnd]::new($reason) }
+ [void] Fail() { $this.Fail('') }
+ [void] Fail([string]$reason) { $this._failed = $true; $this._reason = $reason; throw [IcEnd]::new($reason) }
+ hidden [System.Collections.ArrayList] Report() {
+  $out = [System.Collections.ArrayList]::new()
+  foreach ($k in $this._order) { [void]$out.Add([ordered]@{ name = $k; values = $this._put[$k] }) }
+  return $out
+ }
+}
+Update-TypeData -TypeName IcRequest -MemberType ScriptProperty -MemberName Changes -Value { $this.AllChanges() } -Force
+$__icResult = [ordered]@{ success = $false; error = $null; stopped = $false; stopReason = $null; changes = @(); log = @(); output = '' }
+$Request = $null
+$__icError = $null
+$__icOut = $null
+$__icLoad = $null
+$__icStage = 'The script request could not be read'
+try {
+ $__icIn = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String([Console]::In.ReadToEnd().Trim())) | ConvertFrom-Json
+ $Request = [IcRequest]::new($__icIn.request)
+ $Constants = @{ ADS_PROPERTY_CLEAR = 1; ADS_PROPERTY_UPDATE = 2; ADS_PROPERTY_APPEND = 3; ADS_PROPERTY_DELETE = 4 }
+ $__icName = [string]$__icIn.function
+ $__icBody = [string]$__icIn.script.body
+ Remove-Variable -Name __icIn
+ if ($__icName -notmatch '\A[A-Za-z0-9_-]+\z') { throw 'The function name is not a plain function name.' }
+ $__icBefore = @{}
+ foreach ($f in (Get-ChildItem -LiteralPath function:)) { $__icBefore[$f.Name] = $f.ScriptBlock }
+ $__icStage = 'The script could not be loaded'
+ $__icLoad = . ([scriptblock]::Create($__icBody)) *>&1
+ $__icStage = $null
+ $__icFn = Get-Item -LiteralPath ('function:' + $__icName) -ErrorAction SilentlyContinue
+ if ($null -eq $__icFn -or [object]::ReferenceEquals($__icBefore[$__icName], $__icFn.ScriptBlock)) { throw ('The script has no function named ' + $__icName + '.') }
+ $__icOut = & $__icFn $Request *>&1
+}
+catch {
+ $__icError = $_.Exception
+ $__icEnd = $__icError
+ while ($null -ne $__icEnd -and $__icEnd -isnot [IcEnd]) { $__icEnd = $__icEnd.InnerException }
+ if ($null -eq $__icEnd) {
+  $__icInner = $__icError
+  while ($null -ne $__icInner.InnerException) { $__icInner = $__icInner.InnerException }
+  $__icResult.error = [string]$__icInner.Message
+  if ($__icInner -is [System.Management.Automation.ParseException] -and $__icInner.Errors.Count -gt 0) {
+   $__icResult.error = 'line ' + $__icInner.Errors[0].Extent.StartLineNumber + ': ' + $__icInner.Errors[0].Message
+  }
+  if ($__icStage) { $__icResult.error = $__icStage + ': ' + $__icResult.error }
+  if ([string]::IsNullOrWhiteSpace($__icResult.error)) { $__icResult.error = 'The script failed.' }
+ }
+}
+$__icText = New-Object System.Collections.ArrayList
+foreach ($o in (@($__icLoad) + @($__icOut))) {
+ if ($o -is [System.Management.Automation.ErrorRecord]) { if (-not $__icResult.error) { $__icResult.error = [string]$o.Exception.Message } }
+ elseif ($o -is [System.Management.Automation.WarningRecord]) { if ($null -ne $Request) { $Request.Log([string]$o.Message, 'Warning') } }
+ elseif ($o -is [System.Management.Automation.InformationRecord]) { [void]$__icText.Add([string]$o) }
+ elseif ($o -is [System.Management.Automation.VerboseRecord] -or $o -is [System.Management.Automation.DebugRecord]) { }
+ elseif ($null -ne $o) { [void]$__icText.Add($o) }
+}
+try { $__icResult.output = [string]($__icText | Out-String -Width 4000).TrimEnd() } catch { }
+if ($__icResult.output.Length -gt 4000) { $__icResult.output = $__icResult.output.Substring(0, 4000) }
+if ($null -ne $Request) {
+ $__icResult.log = $Request._log
+ if ($Request._failed) { $__icResult.error = $Request._reason; if ([string]::IsNullOrWhiteSpace($__icResult.error)) { $__icResult.error = 'The script failed.' } }
+ elseif (-not $__icResult.error) {
+  $__icResult.success = $true
+  $__icResult.changes = $Request.Report()
+  if ($Request._stopped) { $__icResult.stopped = $true; $__icResult.stopReason = $Request._reason }
+ }
+}
+$__icJson = ConvertTo-Json -InputObject $__icResult -Depth 6 -Compress
+[Console]::Out.WriteLine()
+[Console]::Out.WriteLine('ic-script-result:' + [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($__icJson)))
+""";
+}
+
+/// <summary>Whether this job server runs scripts from IdentityCenter. Off unless an administrator switched it on here.</summary>
+public interface IScriptRunSwitch
+{
+    /// <summary>False when the setting is absent, is anything but "true", or cannot be read.</summary>
+    Task<bool> IsEnabledAsync();
+}
+
+/// <summary>The switch as the Configuration page shows it: its position, and who moved it last and when.</summary>
+public sealed record ScriptRunSwitchState(bool Enabled, string? ChangedBy, DateTime? ChangedAtUtc);
+
+/// <summary>
+/// The switch, kept in the SystemConfiguration table on this job server and never set from IdentityCenter. It is read
+/// from the table for every command and every heartbeat, so switching it off takes effect at once.
+/// </summary>
+public sealed class ScriptRunSwitch : IScriptRunSwitch
+{
+    public const string Key = "Scripts.Enabled";
+    /// <summary>Who moved the switch last and when, as "ISO 8601 UTC|name": the table has no column for it.</summary>
+    public const string LastChangeKey = "Scripts.Enabled.LastChange";
+
+    private readonly SystemConfigurationService _configuration;
+    private readonly ILogger<ScriptRunSwitch> _logger;
+
+    public ScriptRunSwitch(SystemConfigurationService configuration, ILogger<ScriptRunSwitch> logger)
+    {
+        _configuration = configuration;
+        _logger = logger;
+    }
+
+    /// <summary>Only the stored word "true" switches scripts on.</summary>
+    public static bool IsOn(string? stored) => string.Equals(stored?.Trim(), "true", StringComparison.OrdinalIgnoreCase);
+
+    public async Task<bool> IsEnabledAsync()
+    {
+        try
+        {
+            return IsOn(await _configuration.GetAsync(Key));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The scripts setting could not be read; scripts are treated as switched off.");
+            return false;
+        }
+    }
+
+    /// <summary>For the page. Throws when the table cannot be read, so the page says so instead of showing a position it did not read.</summary>
+    public async Task<ScriptRunSwitchState> ReadAsync()
+    {
+        var enabled = IsOn(await _configuration.GetAsync(Key));
+        var (by, at) = ParseLastChange(await _configuration.GetAsync(LastChangeKey));
+        return new ScriptRunSwitchState(enabled, by, at);
+    }
+
+    public async Task SetAsync(bool enabled, string changedBy)
+    {
+        await _configuration.SetAsync(Key, enabled ? "true" : "false", "Boolean",
+            "Run scripts from IdentityCenter on this job server, as this service's Windows account, when true.");
+        await _configuration.SetAsync(LastChangeKey, FormatLastChange(DateTime.UtcNow, changedBy), "String",
+            "Who last switched scripts on or off on this job server, and when.");
+        _logger.LogWarning("Scripts from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
+    }
+
+    public static string FormatLastChange(DateTime utc, string changedBy) =>
+        string.Concat(utc.ToUniversalTime().ToString("O"), "|", changedBy);
+
+    public static (string? By, DateTime? AtUtc) ParseLastChange(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored)) return (null, null);
+        var bar = stored.IndexOf('|');
+        if (bar <= 0) return (null, null);
+        if (!DateTime.TryParse(stored[..bar], null,
+                System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var at))
+            return (null, null);
+        var by = stored[(bar + 1)..].Trim();
+        return (by.Length == 0 ? null : by, at);
+    }
+}
+
+/// <summary>The seam between the executor and Windows PowerShell: the fixed text, one input, one time limit.</summary>
+public interface IScriptProcessRunner
+{
+    Task<PowerShellProcessResult> RunAsync(string standardInput, TimeSpan timeout, CancellationToken ct);
+}
+
+/// <summary>Runs <see cref="ScriptRunBootstrap.Text"/> through <see cref="PowerShellProcess"/>, as this service's own Windows account.</summary>
+public sealed class PowerShellScriptProcessRunner : IScriptProcessRunner
+{
+    public Task<PowerShellProcessResult> RunAsync(string standardInput, TimeSpan timeout, CancellationToken ct) =>
+        PowerShellProcess.RunAsync(ScriptRunBootstrap.Text, standardInput, timeout, ct);
+}
+
+public sealed record ScriptRunScriptInfo(string? Name, int? Version, string? Sha256);
+public sealed record ScriptRunChange(string Name, IReadOnlyList<JsonElement> Values);
+public sealed record ScriptRunLogEntry(string Level, string Message);
+
+/// <summary>
+/// The RunScript result, as it travels in the command's ResultJson (camelCase). <see cref="Changes"/> is the final
+/// value list of every attribute the script changed, in first-change order; an empty list clears the attribute. A
+/// binary value is the string "base64:" followed by the bytes in base64. A run that failed or was stopped for running
+/// too long reports no changes.
+/// </summary>
+public sealed record ScriptRunResult(
+    bool Success, string? Error, bool Stopped, string? StopReason,
+    IReadOnlyList<ScriptRunChange> Changes, IReadOnlyList<ScriptRunLogEntry> Log, string Output,
+    long DurationMs, string RanAs, ScriptRunScriptInfo? Script);
+
+/// <summary>What a readable RunScript payload asks for. The body and the function name are never logged.</summary>
+public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Function, int TimeoutSeconds, DateTime? NotAfterUtc = null)
+{
+    public const int MinTimeoutSeconds = 5;
+    public const int MaxTimeoutSeconds = 3600;
+    public const int DefaultTimeoutSeconds = 120;
+    /// <summary>The largest payload handed to Windows PowerShell 5.1, whose JSON reader has its own limit.</summary>
+    public const int MaxPayloadChars = 1_500_000;
+
+    public const string Unreadable = "The script request could not be read.";
+    public const string TooLarge = "The script request is too large for this job server to run.";
+    public const string NoBody = "The script request carries no script text.";
+    public const string NoFunction = "The script request names no function.";
+    public const string BadFunction = "The function name may hold only letters, digits, dashes and underscores.";
+    public const string HashMismatch = "The script was not run: the script text does not match its recorded hash.";
+
+    /// <summary>Letters, digits, dash and underscore only, so the name can never be read as code.</summary>
+    private static readonly Regex PlainFunctionName = new(@"\A[A-Za-z0-9_-]{1,100}\z", RegexOptions.CultureInvariant);
+
+    public static bool IsPlainFunctionName(string? name) => name is not null && PlainFunctionName.IsMatch(name);
+
+    public static string Sha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
+
+    /// <summary>The request, or the one sentence that says why nothing is run. The checks run in the contract's order.</summary>
+    public static (ScriptRunRequest? Request, string? Refusal) Parse(string? payloadJson)
+    {
+        if (string.IsNullOrWhiteSpace(payloadJson)) return (null, Unreadable);
+        if (payloadJson.Length > MaxPayloadChars) return (null, TooLarge);
+        try
+        {
+            using var doc = JsonDocument.Parse(payloadJson);
+            var root = doc.RootElement;
+            if (root.ValueKind != JsonValueKind.Object) return (null, Unreadable);
+
+            string? Text(JsonElement parent, string name) =>
+                parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+
+            var script = root.TryGetProperty("script", out var s) && s.ValueKind == JsonValueKind.Object ? s : default;
+            var body = Text(script, "body");
+            if (string.IsNullOrWhiteSpace(body)) return (null, NoBody);
+
+            var function = Text(root, "function");
+            if (string.IsNullOrWhiteSpace(function)) return (null, NoFunction);
+            if (!IsPlainFunctionName(function)) return (null, BadFunction);
+
+            var sha256 = Text(script, "sha256");
+            if (sha256 is null || !string.Equals(sha256.Trim(), Sha256Hex(body), StringComparison.OrdinalIgnoreCase))
+                return (null, HashMismatch);
+
+            int? version = script.TryGetProperty("version", out var ver) && ver.ValueKind == JsonValueKind.Number && ver.TryGetInt32(out var n) ? n : null;
+            var timeout = DefaultTimeoutSeconds;
+            if (root.TryGetProperty("timeoutSeconds", out var t) && t.ValueKind == JsonValueKind.Number)
+                timeout = t.TryGetInt32(out var seconds) ? seconds : (t.GetDouble() < MinTimeoutSeconds ? MinTimeoutSeconds : MaxTimeoutSeconds);
+            timeout = Math.Clamp(timeout, MinTimeoutSeconds, MaxTimeoutSeconds);
+
+            // Optional: the moment IdentityCenter stops waiting. Present but not a time is unreadable, never "no limit".
+            DateTime? notAfterUtc = null;
+            if (root.TryGetProperty("notAfterUtc", out var na) && na.ValueKind != JsonValueKind.Null)
+            {
+                if (na.ValueKind != JsonValueKind.String
+                    || !DateTime.TryParse(na.GetString(), System.Globalization.CultureInfo.InvariantCulture,
+                        System.Globalization.DateTimeStyles.AssumeUniversal | System.Globalization.DateTimeStyles.AdjustToUniversal, out var parsed))
+                    return (null, Unreadable);
+                notAfterUtc = parsed;
+            }
+
+            return (new ScriptRunRequest(new ScriptRunScriptInfo(Text(script, "name"), version, sha256.Trim()), function, timeout, notAfterUtc), null);
+        }
+        catch (JsonException)
+        {
+            return (null, Unreadable);
+        }
+    }
+}
+
+/// <summary>
+/// The RunScript agent command: runs one function of a script IdentityCenter stored and handed down, as this
+/// service's own Windows account, and hands back what the function changed on <c>$Request</c>. Nothing is written to a
+/// directory here. In order, each for every command: the switch (off unless an administrator switched it on, on this
+/// job server), open access (never while the portal asks nobody to sign in), where the command came from (HTTPS or
+/// this same machine), the payload's shape, the function name's shape, the body's hash, whether IdentityCenter is
+/// still waiting, the time limit (5 to 3600 seconds), then the fixed text in Windows PowerShell. The account in the
+/// result and the script's name, version and hash are this executor's own, never what the process printed. Neither the payload, the body, a value nor a script's own
+/// words are logged, and the completion message never carries them: they travel in the result only.
+/// </summary>
+public sealed class ScriptRunExecutor
+{
+    public const string SwitchedOff =
+        "Scripts are switched off on this job server. An administrator switches them on in Conduit on that server: Configuration, General, Scripts from IdentityCenter.";
+    public const string OpenAccessOn = "Scripts do not run while open access is on at this job server.";
+    public const string UntrustedTransport = "Scripts are only taken from IdentityCenter over HTTPS or from this same machine.";
+    public const string TooLate = "The script was not started: IdentityCenter had stopped waiting for it.";
+    public const string NotWindows = "Scripts run only on a job server installed on Windows.";
+    public const string NotStarted = "Windows PowerShell could not be started on this job server.";
+    public const string NoResult = "The script ended without reporting a result.";
+    public const string UnreadableResult = "The script's result could not be read.";
+    public const string WroteToErrorStream = "The script wrote to the error stream.";
+    public const string ResultTooLarge = "The script's changes are too large to hand back from this job server.";
+    public const int MaxErrorChars = 500;
+    public const int MaxOutputChars = 4000;
+    public const int MaxLogEntries = 200;
+    public const int MaxLogMessageChars = 1000;
+
+    private static readonly JsonSerializerOptions Wire = new(JsonSerializerDefaults.Web);
+
+    private readonly IScriptRunSwitch _switch;
+    private readonly IOpenAccessReading _openAccess;
+    private readonly IScriptProcessRunner _runner;
+    private readonly ILogger<ScriptRunExecutor> _logger;
+
+    public ScriptRunExecutor(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess, IScriptProcessRunner runner, ILogger<ScriptRunExecutor> logger)
+    {
+        _switch = scriptSwitch;
+        _openAccess = openAccess;
+        _runner = runner;
+        _logger = logger;
+    }
+
+    /// <summary>The clock the "still waiting" check reads; a test sets it.</summary>
+    public Func<DateTime> UtcNow { get; init; } = () => DateTime.UtcNow;
+
+    /// <summary>
+    /// The one reading of where a command came from: an IdentityCenter address is taken scripts from only when it is
+    /// HTTPS, or HTTP to this same machine (localhost, 127.0.0.1, ::1). Anything else, or no address, is not.
+    /// </summary>
+    public static bool IsTrustedEndpoint(string? endpointBaseUrl) =>
+        Uri.TryCreate(endpointBaseUrl, UriKind.Absolute, out var uri)
+        && (uri.Scheme == Uri.UriSchemeHttps || (uri.Scheme == Uri.UriSchemeHttp && uri.IsLoopback));
+
+    /// <summary>What the heartbeat announces: scripts are on here, and open access is not.</summary>
+    public static async Task<bool> AnnouncedAsync(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess) =>
+        !openAccess.IsEnabled && await scriptSwitch.IsEnabledAsync();
+
+    public static string TimedOut(int seconds) => $"The script ran longer than {seconds} seconds and was stopped.";
+
+    /// <param name="endpointBaseUrl">The IdentityCenter address the poller claimed this command from.</param>
+    public async Task<(bool Success, string Message, string? ResultJson)> ExecuteAsync(Guid commandId, string? payloadJson, string? endpointBaseUrl, CancellationToken ct)
+    {
+        if (!await _switch.IsEnabledAsync())
+        {
+            _logger.LogWarning("RunScript {Id}: refused, scripts are switched off on this job server.", commandId);
+            return Refused(SwitchedOff, null);
+        }
+        if (_openAccess.IsEnabled)
+        {
+            _logger.LogWarning("RunScript {Id}: refused, open access is on at this job server.", commandId);
+            return Refused(OpenAccessOn, null);
+        }
+        if (!IsTrustedEndpoint(endpointBaseUrl))
+        {
+            _logger.LogWarning("RunScript {Id}: refused, the command did not come over HTTPS or from this same machine.", commandId);
+            return Refused(UntrustedTransport, null);
+        }
+
+        var (request, refusal) = ScriptRunRequest.Parse(payloadJson);
+        if (request is null)
+        {
+            _logger.LogWarning("RunScript {Id}: refused before anything ran ({Reason})", commandId, refusal);
+            return Refused(refusal!, null);
+        }
+        if (!OperatingSystem.IsWindows())
+            return Refused(NotWindows, request.Script);
+        if (request.NotAfterUtc is { } notAfter && UtcNow() > notAfter)
+        {
+            _logger.LogWarning("RunScript {Id}: not started, IdentityCenter had stopped waiting for it.", commandId);
+            return Refused(TooLate, request.Script);
+        }
+
+        // The whole payload, as it came, is the fixed text's only input. It is never part of the command line.
+        var standardInput = Convert.ToBase64String(Encoding.UTF8.GetBytes(payloadJson!));
+        var clock = Stopwatch.StartNew();
+        var run = await _runner.RunAsync(standardInput, TimeSpan.FromSeconds(request.TimeoutSeconds), ct);
+        clock.Stop();
+        if (!run.Started)
+            _logger.LogWarning("RunScript {Id}: Windows PowerShell did not start ({Reason})", commandId, run.StartError);
+
+        var result = Interpret(run, request, clock.ElapsedMilliseconds);
+        var json = Serialize(result);
+        if (Encoding.UTF8.GetByteCount(json) > AdAgentDynamicGroupExecutor.MaxResultBytes)
+        {
+            result = Failed(ResultTooLarge, request.Script, clock.ElapsedMilliseconds, result.RanAs);
+            json = Serialize(result);
+        }
+
+        _logger.LogInformation("RunScript {Id}: script version {Version}, success {Success}, stopped {Stopped}, {Changes} attribute change(s), {Duration} ms.",
+            commandId, request.Script.Version, result.Success, result.Stopped, result.Changes.Count, result.DurationMs);
+        return (result.Success, Describe(result, request.Function), json);
+    }
+
+    /// <summary>One plain sentence for the completion: counts and the function's name, never a value or a script's own words.</summary>
+    public static string Describe(ScriptRunResult result, string function)
+    {
+        var changes = result.Changes.Count == 1 ? "1 attribute change" : $"{result.Changes.Count} attribute changes";
+        if (result.Success)
+            return result.Stopped
+                ? $"The script function {function} stopped itself and handed back {changes}."
+                : $"The script function {function} ran and handed back {changes}.";
+        return IsOwnSentence(result.Error)
+            ? result.Error!
+            : $"The script function {function} failed; the reason is in the result.";
+    }
+
+    /// <summary>True for the sentences this product words itself, which hold nothing of a script.</summary>
+    private static bool IsOwnSentence(string? error) =>
+        error is NotStarted or NoResult or UnreadableResult or WroteToErrorStream or ResultTooLarge
+        || (error is not null && error.StartsWith("The script ran longer than ", StringComparison.Ordinal));
+
+    /// <summary>The pure half: what a finished (or stopped) process means. Public so it is tested without a process.</summary>
+    public static ScriptRunResult Interpret(PowerShellProcessResult run, ScriptRunRequest request, long durationMs)
+    {
+        var ranAs = ServiceAccount();
+        if (!run.Started) return Failed(NotStarted, request.Script, durationMs, ranAs);
+        if (run.TimedOut) return Failed(TimedOut(request.TimeoutSeconds), request.Script, durationMs, ranAs);
+
+        var line = run.StdOut.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .LastOrDefault(l => l.StartsWith(ScriptRunBootstrap.ResultMarker, StringComparison.Ordinal));
+        var stderr = FirstLine(run.StdErr);
+        if (line is null)
+            return Failed(stderr ?? NoResult, request.Script, durationMs, ranAs);
+
+        try
+        {
+            using var doc = JsonDocument.Parse(Encoding.UTF8.GetString(Convert.FromBase64String(line[ScriptRunBootstrap.ResultMarker.Length..])));
+            var root = doc.RootElement;
+            string? Text(string name) => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
+            bool Flag(string name) => root.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.True;
+
+            var log = new List<ScriptRunLogEntry>();
+            if (root.TryGetProperty("log", out var logEl) && logEl.ValueKind == JsonValueKind.Array)
+                foreach (var entry in logEl.EnumerateArray().Take(MaxLogEntries))
+                {
+                    if (entry.ValueKind != JsonValueKind.Object) continue;
+                    var level = entry.TryGetProperty("level", out var lv) && lv.ValueKind == JsonValueKind.String ? lv.GetString() : null;
+                    var message = entry.TryGetProperty("message", out var m) && m.ValueKind == JsonValueKind.String ? m.GetString() ?? "" : "";
+                    log.Add(new ScriptRunLogEntry(level is "Warning" or "Error" ? level : "Info", Clip(message, MaxLogMessageChars)));
+                }
+            var output = Clip(Text("output") ?? "", MaxOutputChars);
+
+            // What reached the error stream outside the function's own streams fails the run, as a throw does.
+            var error = Flag("success") ? null : FirstLine(Text("error")) ?? "The script failed.";
+            if (error is null && stderr is not null) error = stderr;
+            if (error is not null)
+                return new ScriptRunResult(false, error, false, null, Array.Empty<ScriptRunChange>(), log, output, durationMs, ranAs, request.Script);
+
+            var changes = new List<ScriptRunChange>();
+            if (root.TryGetProperty("changes", out var changesEl) && changesEl.ValueKind == JsonValueKind.Array)
+                foreach (var change in changesEl.EnumerateArray())
+                {
+                    var name = change.ValueKind == JsonValueKind.Object && change.TryGetProperty("name", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;
+                    if (string.IsNullOrWhiteSpace(name)) return Failed(UnreadableResult, request.Script, durationMs, ranAs);
+                    var values = change.TryGetProperty("values", out var v) && v.ValueKind == JsonValueKind.Array
+                        ? v.EnumerateArray().Select(x => x.Clone()).ToList()
+                        : new List<JsonElement>();
+                    changes.Add(new ScriptRunChange(name, values));
+                }
+            var stopped = Flag("stopped");
+            return new ScriptRunResult(true, null, stopped, stopped ? Text("stopReason") ?? "" : null, changes, log, output, durationMs, ranAs, request.Script);
+        }
+        catch (Exception ex) when (ex is JsonException or FormatException)
+        {
+            return Failed(UnreadableResult, request.Script, durationMs, ranAs);
+        }
+    }
+
+    /// <summary>The result as it travels; the log is shortened first when the whole would not fit IdentityCenter's limit.</summary>
+    public static string Serialize(ScriptRunResult result) =>
+        AdAgentDynamicGroupExecutor.FitUnderWireCap(listed => JsonSerializer.Serialize(result with { Log = result.Log.Take(listed).ToList() }, Wire));
+
+    private (bool Success, string Message, string? ResultJson) Refused(string reason, ScriptRunScriptInfo? script) =>
+        (false, reason, Serialize(Failed(reason, script, 0, ServiceAccount())));
+
+    private static ScriptRunResult Failed(string error, ScriptRunScriptInfo? script, long durationMs, string ranAs) =>
+        new(false, error, false, null, Array.Empty<ScriptRunChange>(), Array.Empty<ScriptRunLogEntry>(), "", durationMs, ranAs, script);
+
+    /// <summary>
+    /// The Windows account this service runs as, and so a script: Windows PowerShell is started by this process
+    /// without other credentials. Read here, from this process, and never from what a script's process printed.
+    /// </summary>
+    public static string ServiceAccount()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            try
+            {
+                using var identity = System.Security.Principal.WindowsIdentity.GetCurrent();
+                if (!string.IsNullOrWhiteSpace(identity.Name)) return identity.Name;
+            }
+            catch (System.Security.SecurityException) { /* fall through to the environment's reading */ }
+        }
+        return string.Concat(Environment.UserDomainName, "\\", Environment.UserName);
+    }
+
+    /// <summary>The first line that says something, at most <see cref="MaxErrorChars"/> characters; null when there is none.</summary>
+    private static string? FirstLine(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text)) return null;
+        var line = text.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).FirstOrDefault();
+        if (string.IsNullOrEmpty(line)) return null;
+        // Windows PowerShell wraps some streams in an XML envelope on standard error; that is not a sentence.
+        if (line.StartsWith("#< CLIXML", StringComparison.Ordinal)) return WroteToErrorStream;
+        return Clip(line, MaxErrorChars);
+    }
+
+    private static string Clip(string text, int max) => text.Length <= max ? text : text[..max];
+}

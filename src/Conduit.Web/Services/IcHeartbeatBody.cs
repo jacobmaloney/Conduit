@@ -24,6 +24,20 @@ public static class IcHeartbeatBody
                .Select(t => new ConnectedSystem(t.Name.Trim(), t.SystemType, string.IsNullOrWhiteSpace(t.Domain) ? null : t.Domain.Trim()))
                .ToList();
 
+    /// <summary>The capability a job server announces only while an administrator has scripts switched on there.</summary>
+    public const string ScriptsCapability = "Scripts";
+
+    /// <summary>
+    /// The announced capabilities: the configured (or default) ones, with <see cref="ScriptsCapability"/> present exactly
+    /// when the scripts switch is on. A "Scripts" entry in configuration is dropped, so the switch is the only way to announce it.
+    /// </summary>
+    public static IReadOnlyList<string> Capabilities(IEnumerable<string> configured, bool scriptsSwitchedOn)
+    {
+        var list = configured.Where(c => !string.Equals(c, ScriptsCapability, StringComparison.OrdinalIgnoreCase)).ToList();
+        if (scriptsSwitchedOn) list.Add(ScriptsCapability);
+        return list;
+    }
+
     public static string Build(string version, IReadOnlyList<string> capabilities, string name, string machineName, IReadOnlyList<ConnectedSystem> connectedSystems) =>
         JsonSerializer.Serialize(new
         {

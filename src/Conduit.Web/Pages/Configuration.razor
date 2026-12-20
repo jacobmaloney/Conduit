@@ -13,6 +13,11 @@
 @inject OpenAccessState OpenAccess
 @inject IcAgentStatusService IcAgentStatus
 @inject EnrollmentService Enrollment
+@inject ScriptRunSwitch Scripts
+@inject AuditLogService Audit
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
+@inject IHttpContextAccessor HttpCtx
+@inject ILogger<Configuration> Logger
 
 @*
     Configuration — the settings HOME. Same tabbed-hub pattern as
@@ -111,9 +116,69 @@
                                 </div>
                             }
 
+                            @if (!string.IsNullOrEmpty(toggleNotice))
+                            {
+                                <div class="icb-notice icb-notice-warning mt-2 mb-0" role="status"><div class="icb-notice-body">@toggleNotice</div></div>
+                            }
+
                             @if (!string.IsNullOrEmpty(toggleError))
                             {
                                 <div class="icb-notice icb-notice-danger mt-2 mb-0"><div class="icb-notice-body">@toggleError</div></div>
+                            }
+                        </div>
+                    </div>
+
+                    <!-- Scripts from IdentityCenter: off until an administrator switches them on, on this job server -->
+                    <div class="ic-card mb-3 @(scriptsState.Enabled ? "icb-card-warning" : "")">
+                        <div class="ic-card-hdr">
+                            <i class="oi oi-script" aria-hidden="true"></i>
+                            <span class="ic-card-hdr-title">Scripts from IdentityCenter</span>
+                        </div>
+                        <div class="ic-card-body">
+                            <p class="mb-3">
+                                IdentityCenter can hand this job server a PowerShell script to run as a workflow step.
+                                A script runs as this service's Windows account (<span class="mono">@serviceAccount</span>)
+                                and can do <strong>everything that account can do</strong>, on this server and on the network.
+                                Scripts stay off here until an administrator switches them on, and this setting is never changed from IdentityCenter.
+                                Scripts do not run while open access is on, and a script is taken from IdentityCenter only over HTTPS or from this same machine.
+                                Where a policy holds Windows PowerShell on this server to constrained language mode, every script is refused.
+                            </p>
+
+                            <div class="icb-form-check mb-2">
+                                @* @bind:get/@bind:set for the same reason as the open-access switch above: when the save
+                                   fails the switch re-reads the stored position instead of showing the one clicked. *@
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="scriptsToggle"
+                                       @bind:get="scriptsState.Enabled"
+                                       @bind:set="OnToggleScripts"
+                                       disabled="@(scriptsToggling || !scriptsRead)" />
+                                <label class="icb-form-check-label" for="scriptsToggle">
+                                    <strong>Run scripts from IdentityCenter on this job server</strong>
+                                </label>
+                            </div>
+
+                            @if (scriptsState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Scripts are ON.</strong>
+                                        Whoever can edit a script or a workflow in IdentityCenter can run PowerShell here as <span class="mono">@serviceAccount</span>.
+                                    </div>
+                                </div>
+                            }
+                            else if (scriptsRead)
+                            {
+                                <div class="mb-2">Scripts are off. A workflow step that runs a script on this job server is refused and says so.</div>
+                            }
+
+                            @if (scriptsState.ChangedAtUtc is { } changedAt)
+                            {
+                                <div class="mb-0">Last changed by @(scriptsState.ChangedBy ?? "unknown") on @changedAt.ToString("u").</div>
+                            }
+
+                            @if (!string.IsNullOrEmpty(scriptsError))
+                            {
+                                <div class="icb-notice icb-notice-danger mt-2 mb-0" role="alert"><div class="icb-notice-body">@scriptsError</div></div>
                             }
                         </div>
                     </div>
@@ -458,6 +523,7 @@
     // Open-access toggle state
     private bool toggling;
     private string toggleError = "";
+    private string toggleNotice = "";
 
     private List<IcAgentStatusService.EndpointStatus> icAgentEndpoints = new();
 
@@ -479,6 +545,91 @@
 
         icAgentEndpoints = IcAgentStatus.Snapshot();
         await TestDatabaseConnection();
+        await LoadScriptsAsync();
+    }
+
+    // Scripts from IdentityCenter: the switch's stored position, and who moved it last
+    private ScriptRunSwitchState scriptsState = new(false, null, null);
+    private bool scriptsRead;
+    private bool scriptsToggling;
+    private string scriptsError = "";
+    private readonly string serviceAccount = ScriptRunExecutor.ServiceAccount();
+
+    private async Task LoadScriptsAsync()
+    {
+        try
+        {
+            scriptsState = await Scripts.ReadAsync();
+            scriptsRead = true;
+        }
+        catch (Exception ex)
+        {
+            // Unread means off to the executor; the page says it could not read it and offers no switch.
+            Logger.LogWarning(ex, "The scripts setting could not be read for the Configuration page.");
+            scriptsState = new(false, null, null);
+            scriptsRead = false;
+            scriptsError = "The scripts setting could not be read from the database. Scripts are treated as switched off.";
+        }
+    }
+
+    private async Task OnToggleScripts(bool enable)
+    {
+        if (scriptsToggling) return;
+        scriptsToggling = true;
+        scriptsError = "";
+        StateHasChanged();
+        try
+        {
+            // With portal sign-in off, whoever reaches this page is an administrator: scripts cannot be switched on then.
+            if (enable && OpenAccess.IsEnabled)
+            {
+                scriptsError = "Portal sign-in is off (open access). Switch open access off before switching scripts on.";
+                return;
+            }
+
+            var userName = await CurrentUserNameAsync();
+
+            var was = scriptsState.Enabled;
+            await Scripts.SetAsync(enable, userName);
+            scriptsState = await Scripts.ReadAsync();
+            if (was != enable)
+                await AuditScriptsAsync(enable, userName);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The scripts setting could not be saved.");
+            scriptsError = "The setting could not be saved. Check the database connection.";
+            await LoadScriptsAsync();
+        }
+        finally
+        {
+            scriptsToggling = false;
+        }
+    }
+
+    /// <summary>Audited the way the AD base-DN page audits its changes; best-effort, never blocking the change.</summary>
+    private async Task AuditScriptsAsync(bool enabled, string userName, string? details = null)
+    {
+        try
+        {
+            await Audit.LogAsync(
+                action: enabled ? "ScriptsSwitchedOn" : "ScriptsSwitchedOff",
+                resourceType: "JobServerScripts",
+                resourceId: ScriptRunSwitch.Key,
+                userName: userName,
+                ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                statusCode: 200,
+                details: details ?? (enabled
+                    ? "Scripts from IdentityCenter switched on for this job server."
+                    : "Scripts from IdentityCenter switched off for this job server."),
+                oldValue: enabled ? "false" : "true",
+                newValue: enabled ? "true" : "false");
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "Failed to write the audit entry for the scripts setting.");
+        }
     }
 
     private void HandleTabChanged(string key)
@@ -492,9 +643,23 @@
         if (toggling) return;
         toggling = true;
         toggleError = "";
+        toggleNotice = "";
         StateHasChanged();
         try
         {
+            // Open access and scripts are never both on: with nobody asked to sign in, whoever reaches this page is an
+            // administrator. Scripts go off FIRST, so there is no moment with both on; if that fails, open access stays off.
+            if (enable)
+            {
+                var scriptsWereOn = (await Scripts.ReadAsync()).Enabled;
+                if (scriptsWereOn)
+                {
+                    var userName = await CurrentUserNameAsync();
+                    await Scripts.SetAsync(false, userName);
+                    await AuditScriptsAsync(false, userName, "Scripts from IdentityCenter switched off for this job server, because open access was switched on.");
+                    toggleNotice = "Scripts from IdentityCenter were switched off on this job server, because open access is now on. Scripts do not run while open access is on.";
+                }
+            }
             await OpenAccess.SetAsync(enable);
         }
         catch (Exception ex)
@@ -504,7 +669,14 @@
         finally
         {
             toggling = false;
+            await LoadScriptsAsync();
         }
+    }
+
+    private async Task<string> CurrentUserNameAsync()
+    {
+        try { return (await AuthState.GetAuthenticationStateAsync()).User?.Identity?.Name ?? "unknown"; }
+        catch { return "unknown"; }
     }
 
     private string MaskConnectionString(string connectionString)

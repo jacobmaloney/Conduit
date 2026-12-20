@@ -2,6 +2,12 @@ using Conduit.DataAccess.Repositories;
 
 namespace Conduit.Web.Services;
 
+/// <summary>Whether portal open access is on, for a service that must refuse while it is (scripts never run then).</summary>
+public interface IOpenAccessReading
+{
+    bool IsEnabled { get; }
+}
+
 /// <summary>
 /// Singleton runtime view of the <c>Portal.OpenAccess</c> setting. When on, the
 /// Blazor portal does not require login — the OpenAccessSignInMiddleware
@@ -15,7 +21,7 @@ namespace Conduit.Web.Services;
 /// Cached in-process so [Authorize] checks don't take a DB hit per request.
 /// Refresh from DB happens at process start and after any in-process toggle.
 /// </summary>
-public class OpenAccessState
+public class OpenAccessState : IOpenAccessReading
 {
     private const string ConfigKey = "Portal.OpenAccess";
     private readonly IServiceScopeFactory _scopeFactory;
@@ -64,6 +70,16 @@ public class OpenAccessState
         const string description = "Portal-only open access — no login required when true.";
         using var scope = _scopeFactory.CreateScope();
         var repository = scope.ServiceProvider.GetRequiredService<SystemConfigurationRepository>();
+        // Open access and scripts from IdentityCenter are never both on: whoever switches open access on, from
+        // whichever page, switches scripts off first. If that write fails, open access is not switched on.
+        if (enabled && ScriptRunSwitch.IsOn(await repository.GetValueAsync(ScriptRunSwitch.Key)))
+        {
+            await repository.UpsertAsync(ScriptRunSwitch.Key, "false", "Boolean",
+                "Run scripts from IdentityCenter on this job server, as this service's Windows account, when true.");
+            await repository.UpsertAsync(ScriptRunSwitch.LastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, "open access being switched on"), "String",
+                "Who last switched scripts on or off on this job server, and when.");
+            _logger.LogWarning("Scripts from IdentityCenter switched OFF on this job server because open access is being switched on.");
+        }
         await repository.UpsertAsync(ConfigKey, value, "Boolean", description);
         _enabled = enabled;
         _logger.LogWarning("OpenAccessState changed to {Enabled} — portal authentication is now {AuthStatus}.",

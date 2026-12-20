@@ -55,10 +55,13 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandPreviewDynamicGroupRule = "PreviewDynamicGroupRule";
     private const string CommandReadGroupPolicySettings = "ReadGroupPolicySettings";
     private const string CommandCaptureGroupPolicy = "CaptureGroupPolicy";
+    private const string CommandRunScript = "RunScript";
     private const string SqlDiscoverySystemType = "SqlDiscovery";
 
     private static readonly string[] DefaultCapabilities = { "AdIdentitySync", "SqlDiscovery", "AdDynamicGroups" };
     private static readonly TimeSpan HeartbeatInterval = TimeSpan.FromSeconds(60);
+    /// <summary>How often the heartbeat loop looks whether an endpoint's <see cref="HeartbeatInterval"/> has passed.</summary>
+    private static readonly TimeSpan HeartbeatTick = TimeSpan.FromSeconds(15);
     private static readonly TimeSpan ClaimReprobeInterval = TimeSpan.FromMinutes(5);
 
     private readonly IServiceScopeFactory _scopeFactory;
@@ -112,6 +115,12 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         try { await Task.Delay(TimeSpan.FromSeconds(10), stoppingToken); }
         catch (OperationCanceledException) { return; }
 
+        // The heartbeat runs on its own loop: commands are claimed in batches and run one after another, and a long
+        // one (a script may run for an hour) must not make this job server look offline. The first pass is awaited,
+        // so the enrolled identity is known before the first command is claimed, as it was when one loop did both.
+        await HeartbeatPassAsync(stoppingToken);
+        var heartbeats = HeartbeatLoopAsync(stoppingToken);
+
         using var timer = new PeriodicTimer(TimeSpan.FromSeconds(intervalSeconds));
         while (!stoppingToken.IsCancellationRequested)
         {
@@ -132,6 +141,39 @@ public sealed class IcAgentCommandPollerService : BackgroundService
             try { if (!await timer.WaitForNextTickAsync(stoppingToken)) break; }
             catch (OperationCanceledException) { break; }
         }
+
+        await heartbeats;
+    }
+
+    /// <summary>Every <see cref="HeartbeatTick"/>: a heartbeat to each endpoint whose minute has passed. Never throws.</summary>
+    private async Task HeartbeatLoopAsync(CancellationToken stoppingToken)
+    {
+        using var timer = new PeriodicTimer(HeartbeatTick);
+        while (!stoppingToken.IsCancellationRequested)
+        {
+            try { if (!await timer.WaitForNextTickAsync(stoppingToken)) break; }
+            catch (OperationCanceledException) { break; }
+            await HeartbeatPassAsync(stoppingToken);
+        }
+    }
+
+    /// <summary>One pass over the endpoints. Only this pass touches <see cref="_lastHeartbeatAttempt"/>, and passes never overlap.</summary>
+    private async Task HeartbeatPassAsync(CancellationToken ct)
+    {
+        try
+        {
+            foreach (var endpoint in await _endpoints.DiscoverAsync())
+            {
+                ct.ThrowIfCancellationRequested();
+                await HeartbeatIfDueAsync(endpoint.BaseUrl, endpoint.ChannelKey, ct);
+            }
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // Never crash the host; the next pass tries again.
+            _logger.LogDebug(ex, "IC agent heartbeat pass failed; retrying on the next one.");
+        }
     }
 
     private async Task PollOnceAsync(CancellationToken ct)
@@ -148,7 +190,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
                 s.KeyConfigured = true;
                 s.KeySource = endpoint.KeySource;
             });
-            await HeartbeatIfDueAsync(endpoint.BaseUrl, endpoint.ChannelKey, ct);
+            // The heartbeat is HeartbeatLoopAsync's, so it keeps going while a command here runs.
             await PollEndpointAsync(endpoint.BaseUrl, endpoint.ChannelKey, endpoint.ApiKey, ct);
         }
     }
@@ -171,6 +213,23 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         }
     }
 
+    /// <summary>The scripts switch and open access, read for every heartbeat; anything but "scripts on, open access off" announces nothing.</summary>
+    private async Task<bool> ScriptsSwitchedOnAsync()
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            return await ScriptRunExecutor.AnnouncedAsync(
+                scope.ServiceProvider.GetRequiredService<IScriptRunSwitch>(),
+                scope.ServiceProvider.GetRequiredService<IOpenAccessReading>());
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug(ex, "The scripts setting could not be read for the heartbeat; scripts are not announced this time.");
+            return false;
+        }
+    }
+
     private async Task HeartbeatIfDueAsync(string baseUrl, string apiKey, CancellationToken ct)
     {
         var now = DateTime.UtcNow;
@@ -180,9 +239,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
 
         var client = CreateClient(apiKey);
         var version = GetType().Assembly.GetName().Version?.ToString() ?? "unknown";
-        var capabilities = _config.GetSection("IcAgent:Capabilities").Get<string[]>() is { Length: > 0 } configured
-            ? configured
-            : DefaultCapabilities;
+        // The scripts capability is announced only while an administrator has scripts switched on here; it is never taken from config.
+        var capabilities = IcHeartbeatBody.Capabilities(
+            _config.GetSection("IcAgent:Capabilities").Get<string[]>() is { Length: > 0 } configured ? configured : DefaultCapabilities,
+            await ScriptsSwitchedOnAsync());
 
         try
         {
@@ -505,6 +565,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message, resultJson) = await CaptureGroupPolicyAsync(client, baseUrl, command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, CommandRunScript, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message, resultJson) = await RunScriptAsync(baseUrl, command.Id, command.PayloadJson, ct);
+        }
         else
         {
             success = false;
@@ -698,6 +762,20 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         // Paced under IdentityCenter's request limit; "slow down" is waited out and the file sent again (GroupPolicyBlobUploader).
         var uploader = new GroupPolicyBlobUploader(client, baseUrl, commandId);
         return await executor.CaptureAsync(commandId, payloadJson, uploader.UploadAsync, ct);
+    }
+
+    /// <summary>
+    /// RunScript: one function of a script IdentityCenter stored and handed down, run as this service's own Windows
+    /// account. The switch (off until an administrator switches it on, on this job server), every check and the run
+    /// live in ScriptRunExecutor, resolved from a per-command DI scope. Nothing is written to a directory: the result
+    /// hands the script's changes back. The raw payload (it holds the script) is NEVER logged here. The executor is
+    /// told the address the command was claimed from: it takes scripts only over HTTPS or from this same machine.
+    /// </summary>
+    private async Task<(bool Success, string Message, string? ResultJson)> RunScriptAsync(string baseUrl, Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.ScriptRunExecutor>();
+        return await executor.ExecuteAsync(commandId, payloadJson, baseUrl, ct);
     }
 
     /// <summary>Like <see cref="PostAsync"/> but says why: the status code (0 when no answer came back) and up to 300 characters of the response body, or the exception's message. The body is the server's reason, never the command's payload.</summary>

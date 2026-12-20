@@ -289,6 +289,7 @@ builder.Services.AddHostedService<LoginThrottlePruner>();
 // Portal-only open-access mode (demo / local testing). Singleton holds the
 // in-process cache so [Authorize] doesn't take a DB hit per request.
 builder.Services.AddSingleton<OpenAccessState>();
+builder.Services.AddSingleton<Conduit.Web.Services.IOpenAccessReading>(sp => sp.GetRequiredService<OpenAccessState>());
 builder.Services.AddHostedService<StartupService>();
 
 // Resilient DB startup: bounded retry-with-backoff inline (handles a brief blip), then a
@@ -612,6 +613,13 @@ builder.Services.AddSingleton<Conduit.Scheduling.IScheduledJob>(sp =>
 // the scoped CredentialProtector. The poller resolves it per-command from its scope.
 builder.Services.AddScoped<Conduit.Web.Services.SqlAgentWriteExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.SqlServiceAgentExecutor>();
+// RunScript executor: one function of a script IdentityCenter handed down, run as this service's own Windows account
+// through the fixed Windows PowerShell text. Off until an administrator switches it on here (Configuration, General);
+// the switch lives in SystemConfiguration and is read for every command and every heartbeat.
+builder.Services.AddScoped<Conduit.Web.Services.ScriptRunSwitch>();
+builder.Services.AddScoped<Conduit.Web.Services.IScriptRunSwitch>(sp => sp.GetRequiredService<Conduit.Web.Services.ScriptRunSwitch>());
+builder.Services.AddSingleton<Conduit.Web.Services.IScriptProcessRunner, Conduit.Web.Services.PowerShellScriptProcessRunner>();
+builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>();
 // ApplyAwsWrite executor — validates + allow-lists an IC-routed AWS IAM change
 // (tag, group membership, managed-policy attach/detach, access-key status, console-
 // access removal) and drives AwsIamWriter; ALL AWS SDK calls stay in the connector.

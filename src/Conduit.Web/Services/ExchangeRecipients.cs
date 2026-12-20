@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -139,29 +138,6 @@ catch {
 
     public async Task<ExchangeRecipientResult> RunAsync(ExchangeRecipientRequest request, CancellationToken ct)
     {
-        var psi = new ProcessStartInfo
-        {
-            FileName = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.System), "WindowsPowerShell", "v1.0", "powershell.exe"),
-            Arguments = "-NoProfile -NonInteractive -ExecutionPolicy Bypass -EncodedCommand "
-                        + Convert.ToBase64String(Encoding.Unicode.GetBytes(Script)),
-            RedirectStandardInput = true,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            UseShellExecute = false,
-            CreateNoWindow = true,
-            StandardOutputEncoding = Encoding.UTF8,
-        };
-
-        using var process = new Process { StartInfo = psi };
-        try
-        {
-            process.Start();
-        }
-        catch (Exception ex)
-        {
-            return new ExchangeRecipientResult(false, null, null, $"Windows PowerShell could not be started: {ex.Message}");
-        }
-
         var input = JsonSerializer.Serialize(new
         {
             operation = request.Operation,
@@ -170,24 +146,23 @@ catch {
             primarySmtpAddress = request.PrimarySmtpAddress,
             remoteRoutingAddress = request.RemoteRoutingAddress,
         });
-        await process.StandardInput.WriteAsync(input);
-        process.StandardInput.Close();
 
-        var stdout = process.StandardOutput.ReadToEndAsync(ct);
-        var stderr = process.StandardError.ReadToEndAsync(ct);
-        using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-        timeout.CancelAfter(Timeout);
+        // The process start, the input, the time limit and the collection are PowerShellProcess, shared with the script runner.
+        PowerShellProcessResult run;
         try
         {
-            await process.WaitForExitAsync(timeout.Token);
+            run = await PowerShellProcess.RunAsync(Script, input, Timeout, ct);
         }
         catch (OperationCanceledException)
         {
-            try { process.Kill(entireProcessTree: true); } catch { /* already gone */ }
             return new ExchangeRecipientResult(false, null, null, $"the Exchange cmdlet did not finish within {Timeout.TotalMinutes:0} minutes.");
         }
+        if (!run.Started)
+            return new ExchangeRecipientResult(false, null, null, $"Windows PowerShell could not be started: {run.StartError}");
+        if (run.TimedOut)
+            return new ExchangeRecipientResult(false, null, null, $"the Exchange cmdlet did not finish within {Timeout.TotalMinutes:0} minutes.");
 
-        return Parse(await stdout, await stderr, _logger);
+        return Parse(run.StdOut, run.StdErr, _logger);
     }
 
     /// <summary>The last JSON line on standard output; anything else is reported as a failure with what was printed.</summary>
