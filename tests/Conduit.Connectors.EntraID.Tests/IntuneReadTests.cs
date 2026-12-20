@@ -170,7 +170,59 @@ public class IntuneReadTests
     }
 
     public static IEnumerable<object[]> NewClasses() =>
-        IntuneSource.Classes.Append(EntraMfaRegistrationSource.ObjectClassName).Select(c => new object[] { c });
+        IntuneSource.Classes
+            .Append(EntraMfaRegistrationSource.ObjectClassName)
+            .Append(EntraProtectionSource.RiskyUser)
+            .Append(EntraProtectionSource.DirectoryAudit)
+            .Select(c => new object[] { c });
+
+    [Fact]
+    public void Risky_user_row_joins_to_the_person_and_carries_level_and_state()
+    {
+        var o = EntraProtectionSource.BuildRiskyUser(new RiskyUser
+        {
+            Id = "user-object-id", UserPrincipalName = "john.smith@example.com", UserDisplayName = "John Smith",
+            RiskLevel = RiskLevel.High, RiskState = RiskState.AtRisk, IsDeleted = false
+        })!;
+        Assert.Equal("riskyuser", o.ObjectClass);
+        Assert.Equal("user-object-id", o.Attributes["userSourceUniqueId"]);
+        Assert.Equal("high", o.Attributes["riskLevel"]);
+        Assert.Equal("atRisk", o.Attributes["riskState"]);
+    }
+
+    [Fact]
+    public void Directory_audit_row_names_who_did_what_to_which_targets()
+    {
+        var byPerson = EntraProtectionSource.BuildDirectoryAudit(new DirectoryAudit
+        {
+            Id = "audit-1",
+            ActivityDisplayName = "Add member to role",
+            ActivityDateTime = new DateTimeOffset(2026, 12, 19, 22, 0, 0, TimeSpan.Zero),
+            Category = "RoleManagement",
+            Result = OperationResult.Success,
+            InitiatedBy = new AuditActivityInitiator { User = new UserIdentity { Id = "admin-id", UserPrincipalName = "admin@example.com" } },
+            TargetResources = new List<TargetResource>
+            {
+                new() { Id = "user-id", Type = "User", UserPrincipalName = "john.smith@example.com" },
+                new() { Id = "role-id", Type = "Role", DisplayName = "Global Administrator" }
+            }
+        })!;
+        Assert.Equal("directoryaudit", byPerson.ObjectClass);
+        Assert.Equal("user", byPerson.Attributes["initiatedByType"]);
+        Assert.Equal("admin-id", byPerson.Attributes["initiatedByUserSourceUniqueId"]);
+        Assert.Equal("success", byPerson.Attributes["result"]);
+        Assert.Equal("user-id;role-id", byPerson.Attributes["targetIds"]);
+        Assert.Equal("john.smith@example.com;Global Administrator", byPerson.Attributes["targetNames"]);
+
+        var byApp = EntraProtectionSource.BuildDirectoryAudit(new DirectoryAudit
+        {
+            Id = "audit-2", ActivityDisplayName = "Update user",
+            InitiatedBy = new AuditActivityInitiator { App = new AppIdentity { DisplayName = "Conduit", ServicePrincipalId = "sp-id" } }
+        })!;
+        Assert.Equal("app", byApp.Attributes["initiatedByType"]);
+        Assert.Equal("Conduit", byApp.Attributes["initiatedByAppName"]);
+        Assert.False(byApp.Attributes.ContainsKey("targetIds"));
+    }
 
     [Theory]
     [MemberData(nameof(NewClasses))]

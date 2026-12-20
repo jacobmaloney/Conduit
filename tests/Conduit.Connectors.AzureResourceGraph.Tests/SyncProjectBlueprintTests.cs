@@ -243,11 +243,11 @@ public class SyncProjectBlueprintTests
             "user", "group", "servicePrincipal", "directoryRole",
             "application", "device", "administrativeUnit", "conditionalAccessPolicy",
             "oAuth2PermissionGrant", "domain", "m365usage", "signinlog", "license",
-            "approleassignment", "mfaregistration"
+            "approleassignment", "mfaregistration", "riskyuser", "directoryaudit"
         };
 
         var actual = MappingClasses(project);
-        Assert.Equal(15, actual.Length);
+        Assert.Equal(17, actual.Length);
         Assert.Equal(expected, actual);
         Assert.Contains("m365usage", actual);
 
@@ -319,8 +319,9 @@ public class SyncProjectBlueprintTests
             Assert.True(tiers[i].Count > tiers[i - 1].Count, $"tier {i + 1} adds nothing");
         }
 
-        // Tier 5 (the Full mode) adds conditional access, MFA registration and the sign-in log to tier 4.
-        Assert.Equal(new[] { "conditionalAccessPolicy", "mfaregistration", "signinlog" },
+        // Tier 5 (the Full mode) adds conditional access, MFA registration, risky users, the sign-in log and the
+        // directory audit log to tier 4.
+        Assert.Equal(new[] { "conditionalAccessPolicy", "directoryaudit", "mfaregistration", "riskyuser", "signinlog" },
             tiers[4].Except(tiers[3]).OrderBy(c => c, StringComparer.Ordinal));
         Assert.Empty(tiers[3].Except(tiers[4]));
 

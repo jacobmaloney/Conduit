@@ -115,7 +115,7 @@ internal sealed class EntraSignInLogSource
     /// integer is read as a day count; anything else falls back to the 30-day
     /// default. Negative / zero values are ignored.
     /// </summary>
-    private static int ResolveWindowDays(SyncProjectScope scope)
+    internal static int ResolveWindowDays(SyncProjectScope scope)
     {
         if (!string.IsNullOrWhiteSpace(scope.QueryExpression)
             && int.TryParse(scope.QueryExpression.Trim(), out var days)

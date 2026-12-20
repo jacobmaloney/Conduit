@@ -62,7 +62,9 @@ public sealed class EntraIDSource : IConnectorSource
         // INTUNE-READ-01 / MFA-REGISTRATION-01
         IntuneSource.ManagedDevice, IntuneSource.DetectedApp, IntuneSource.CompliancePolicy,
         IntuneSource.ConfigurationProfile, IntuneSource.App, IntuneSource.AutopilotDevice, IntuneSource.RoleAssignment,
-        EntraMfaRegistrationSource.ObjectClassName
+        EntraMfaRegistrationSource.ObjectClassName,
+        // ENTRA-PROTECTION-01
+        EntraProtectionSource.RiskyUser, EntraProtectionSource.DirectoryAudit
     };
 
     public static void EnsureSupportedObjectClass(string objectClass)
@@ -182,12 +184,14 @@ public sealed class EntraIDSource : IConnectorSource
         // Least-priv scopes: Application.Read.All + Directory.Read.All; a 403 on the SP
         // listing aborts, a 403 on one app skips that app.
         // INTUNE-READ-01: the Intune classes, and MFA-REGISTRATION-01. No delta endpoints: full read each run.
-        if (IntuneSource.Handles(objectClass) ||
+        if (IntuneSource.Handles(objectClass) || EntraProtectionSource.Handles(objectClass) ||
             string.Equals(objectClass, EntraMfaRegistrationSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
         {
             var stream = IntuneSource.Handles(objectClass)
                 ? new IntuneSource(client, _logger).ReadAsync(objectClass, cancellationToken)
-                : new EntraMfaRegistrationSource(client, _logger).ReadAsync(cancellationToken);
+                : EntraProtectionSource.Handles(objectClass)
+                    ? new EntraProtectionSource(client, _logger).ReadAsync(objectClass, scope, cancellationToken)
+                    : new EntraMfaRegistrationSource(client, _logger).ReadAsync(cancellationToken);
             await foreach (var obj in stream)
             {
                 if (scope.MaxObjects.HasValue && emitted >= scope.MaxObjects.Value) yield break;
@@ -406,10 +410,11 @@ public sealed class EntraIDSource : IConnectorSource
             // ingest upserts in place), never advertise a cursor.
             return EnumerateFullForExtendedClassAsync(objectClass, scope, cancellationToken);
         }
-        else if (IntuneSource.Handles(objectClass) ||
+        else if (IntuneSource.Handles(objectClass) || EntraProtectionSource.Handles(objectClass) ||
                  string.Equals(objectClass, EntraMfaRegistrationSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))
         {
-            // Intune collections and the registration report have no delta endpoint: full read, no cursor.
+            // Intune collections, the registration report, risky users and the audit log have no delta endpoint:
+            // full (or windowed) read, no cursor.
             return EnumerateFullForExtendedClassAsync(objectClass, scope, cancellationToken);
         }
         else if (string.Equals(objectClass, EntraAppRoleSource.ObjectClassName, StringComparison.OrdinalIgnoreCase))

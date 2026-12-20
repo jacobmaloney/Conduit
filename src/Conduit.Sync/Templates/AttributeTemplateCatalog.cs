@@ -1175,6 +1175,42 @@ public static class AttributeTemplateCatalog
             E("methodsRegistered", "methodsRegistered"),
             E("lastUpdatedDateTime", "lastUpdatedDateTime", false, "DateTime"),
         };
+        // ENTRA-PROTECTION-01: risky users (userSourceUniqueId = the person) and the directory audit log
+        // (initiatedByUserSourceUniqueId = who did it; targetIds/Types/Names are parallel lists).
+        c[(Systems.EntraID, "riskyuser")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("userPrincipalName", "userPrincipalName"),
+            E("userSourceUniqueId", "userSourceUniqueId"),
+            E("riskLevel", "riskLevel"),
+            E("riskState", "riskState"),
+            E("riskDetail", "riskDetail"),
+            E("riskLastUpdatedDateTime", "riskLastUpdatedDateTime", false, "DateTime"),
+            E("isDeleted", "isDeleted", false, "Boolean"),
+            E("isProcessing", "isProcessing", false, "Boolean"),
+        };
+        c[(Systems.EntraID, "directoryaudit")] = new[]
+        {
+            E("id", "SourceUniqueId", true),
+            E("displayName", "DisplayName", true),
+            E("activity", "activity"),
+            E("activityDateTime", "activityDateTime", false, "DateTime"),
+            E("category", "category"),
+            E("operationType", "operationType"),
+            E("result", "result"),
+            E("resultReason", "resultReason"),
+            E("loggedByService", "loggedByService"),
+            E("correlationId", "correlationId"),
+            E("initiatedByType", "initiatedByType"),
+            E("initiatedByUserSourceUniqueId", "initiatedByUserSourceUniqueId"),
+            E("initiatedByUserPrincipalName", "initiatedByUserPrincipalName"),
+            E("initiatedByAppName", "initiatedByAppName"),
+            E("initiatedByServicePrincipalId", "initiatedByServicePrincipalId"),
+            E("targetIds", "targetIds"),
+            E("targetTypes", "targetTypes"),
+            E("targetNames", "targetNames"),
+        };
         c[(Systems.EntraID, "approleassignment")] = new[]
         {
             E("AppRoleAssignmentId", "SourceUniqueId", true),

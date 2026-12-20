@@ -117,7 +117,7 @@ public static class SyncProjectBlueprintCatalog
         EntraTier3.Concat(new[] { "servicePrincipal", "application", "approleassignment", "oAuth2PermissionGrant" }).ToArray();
     // Tier 5 is the Full mode; tier 6 is tier 4, tier 5's own classes, then Intune.
     private static readonly string[] EntraTier6 = EntraTier4
-        .Concat(new[] { "conditionalAccessPolicy", "signinlog", "mfaregistration" })
+        .Concat(new[] { "conditionalAccessPolicy", "signinlog", "mfaregistration", "riskyuser", "directoryaudit" })
         .Concat(new[]
         {
             "manageddevice", "detectedapp", "compliancepolicy", "configurationprofile",
@@ -133,7 +133,8 @@ public static class SyncProjectBlueprintCatalog
         "Devices and roles: Device.Read.All, RoleManagement.Read.Directory, AdministrativeUnit.Read.All, "
         + "Domain.Read.All.";
     private const string Tier5Scopes =
-        "Conditional access: Policy.Read.All. MFA registration and the sign-in log: AuditLog.Read.All with Entra ID P1 or P2.";
+        "Conditional access: Policy.Read.All. MFA registration, the sign-in log and the directory audit log: "
+        + "AuditLog.Read.All with Entra ID P1 or P2. Risky users: IdentityRiskyUser.Read.All with Entra ID P2.";
     private const string Tier6Scopes =
         "Intune (needs an Intune license in the tenant): DeviceManagementManagedDevices.Read.All for devices and the "
         + "software found on them, DeviceManagementConfiguration.Read.All for compliance and configuration, "
@@ -225,7 +226,8 @@ public static class SyncProjectBlueprintCatalog
             Name = "Entra ID 5 - Everything",
             Description =
                 "Enterprise Applications, plus conditional access policies, who has registered for "
-                + "multi-factor sign-in and how, and the sign-in log.",
+                + "multi-factor sign-in and how, the people Entra ID Protection flags as risky, the sign-in "
+                + "log and the directory audit log.",
             SourceSystemType = "EntraID",
             Mode = GenerationMode.Full,
             DefaultCronSchedule = DailyCron,

@@ -545,7 +545,7 @@
                 @if (form.SystemType == "EntraID" || form.SystemType == "SharePoint")
                 {
                     // ENTRA-LADDER-01: users, groups and last sign-in were missing here although every Entra project reads them.
-                    var entraScopes = "User.Read.All Group.Read.All AuditLog.Read.All Application.Read.All RoleManagement.Read.Directory Device.Read.All AdministrativeUnit.Read.All Policy.Read.All Directory.Read.All Domain.Read.All";
+                    var entraScopes = "User.Read.All Group.Read.All AuditLog.Read.All IdentityRiskyUser.Read.All Application.Read.All RoleManagement.Read.Directory Device.Read.All AdministrativeUnit.Read.All Policy.Read.All Directory.Read.All Domain.Read.All";
                     var m365Scopes = "Organization.Read.All Reports.Read.All Sites.Read.All Group.Read.All";
                     // INTUNE-READ-01: only for the Intune project, and only in a tenant with an Intune license.
                     var intuneScopes = "DeviceManagementManagedDevices.Read.All DeviceManagementConfiguration.Read.All DeviceManagementApps.Read.All DeviceManagementServiceConfig.Read.All DeviceManagementRBAC.Read.All";
