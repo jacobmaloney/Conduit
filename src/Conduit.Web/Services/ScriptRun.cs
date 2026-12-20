@@ -346,8 +346,10 @@ public sealed record ScriptRunResult(
 /// The payload's <c>notAfterUtc</c> string exactly as it arrived; a step's sealed account is bound to these characters,
 /// never to a time parsed from them and written again. Always present when <paramref name="RunAs"/> is.
 /// </param>
+/// <param name="TimeoutText">RUN-AS-REPLAY-01: the payload's <c>timeoutSeconds</c> as its JSON text; present when <paramref name="RunAs"/> is.</param>
+/// <param name="RequestSha256">RUN-AS-REPLAY-01: lower-case hex SHA-256 of the payload's <c>request</c> object's text as it arrived; present when <paramref name="RunAs"/> is.</param>
 public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Function, int TimeoutSeconds, DateTime? NotAfterUtc = null, ScriptRunAs? RunAs = null,
-    string? NotAfterUtcText = null)
+    string? NotAfterUtcText = null, string? TimeoutText = null, string? RequestSha256 = null)
 {
     /// <summary>The longest account name taken.</summary>
     public const int MaxUsernameChars = 256;
@@ -364,6 +366,8 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
     public const string NoFunction = "The script request names no function.";
     public const string BadFunction = "The function name may hold only letters, digits, dashes and underscores.";
     public const string HashMismatch = "The script was not run: the script text does not match its recorded hash.";
+    public const string RunAsOldForm =
+        "The step's account arrived in an older form that this job server no longer opens. Update IdentityCenter, then run the step again.";
 
     /// <summary>Letters, digits, dash and underscore only, so the name can never be read as code.</summary>
     private static readonly Regex PlainFunctionName = new(@"\A[A-Za-z0-9_-]{1,100}\z", RegexOptions.CultureInvariant);
@@ -376,6 +380,15 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
 
     public static string Sha256Hex(string text) => Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(text)));
 
+    /// <summary>True when an object gives one name twice, comparing without regard to case.</summary>
+    private static bool HasRepeatedNames(JsonElement obj)
+    {
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var member in obj.EnumerateObject())
+            if (!seen.Add(member.Name)) return true;
+        return false;
+    }
+
     /// <summary>The request, or the one sentence that says why nothing is run. The checks run in the contract's order.</summary>
     public static (ScriptRunRequest? Request, string? Refusal) Parse(string? payloadJson)
     {
@@ -386,11 +399,15 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
             using var doc = JsonDocument.Parse(payloadJson);
             var root = doc.RootElement;
             if (root.ValueKind != JsonValueKind.Object) return (null, Unreadable);
+            // RUN-AS-REPLAY-01: a name given twice (in any casing) could be read one way here and another by Windows
+            // PowerShell's own JSON reader, which matches names without regard to case; such a payload is not read at all.
+            if (HasRepeatedNames(root)) return (null, Unreadable);
 
             string? Text(JsonElement parent, string name) =>
                 parent.ValueKind == JsonValueKind.Object && parent.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String ? v.GetString() : null;
 
             var script = root.TryGetProperty("script", out var s) && s.ValueKind == JsonValueKind.Object ? s : default;
+            if (script.ValueKind == JsonValueKind.Object && HasRepeatedNames(script)) return (null, Unreadable);
             var body = Text(script, "body");
             if (string.IsNullOrWhiteSpace(body)) return (null, NoBody);
 
@@ -422,10 +439,21 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
 
             // Optional: the account the step named. Present but not readable is unreadable, never "the service's own account".
             // Its sealed password is bound to the notAfterUtc string, so a step account without one is unreadable too.
+            // RUN-AS-REPLAY-01: it is bound to the time limit and the request as well, so it needs both, as they arrived,
+            // and it must say it is in the form this job server opens.
             ScriptRunAs? runAs = null;
+            string? timeoutText = null, requestSha256 = null;
             if (root.TryGetProperty("runAs", out var ra) && ra.ValueKind != JsonValueKind.Null)
             {
-                if (ra.ValueKind != JsonValueKind.Object || notAfterText is null) return (null, Unreadable);
+                if (ra.ValueKind != JsonValueKind.Object || notAfterText is null || HasRepeatedNames(ra)) return (null, Unreadable);
+                if (!ra.TryGetProperty("v", out var form) || form.ValueKind != JsonValueKind.Number
+                    || !form.TryGetInt32(out var formNumber) || formNumber != ScriptRunAsSealing.Version)
+                    return (null, RunAsOldForm);
+                if (!root.TryGetProperty("timeoutSeconds", out var limit) || limit.ValueKind != JsonValueKind.Number
+                    || !root.TryGetProperty("request", out var target) || target.ValueKind != JsonValueKind.Object)
+                    return (null, Unreadable);
+                timeoutText = limit.GetRawText();
+                requestSha256 = ScriptRunAsSealing.RequestSha256(target.GetRawText());
                 var username = Text(ra, "username");
                 if (!IsUsableUsername(username)) return (null, Unreadable);
                 if (Text(ra, "keyId") is not { } keyId || Text(ra, "epk") is not { } epk || Text(ra, "nonce") is not { } nonce
@@ -434,7 +462,7 @@ public sealed record ScriptRunRequest(ScriptRunScriptInfo Script, string Functio
                 runAs = new ScriptRunAs(username!, keyId, epk, nonce, sealedText, tag);
             }
 
-            return (new ScriptRunRequest(new ScriptRunScriptInfo(Text(script, "name"), version, sha256.Trim()), function, timeout, notAfterUtc, runAs, notAfterText), null);
+            return (new ScriptRunRequest(new ScriptRunScriptInfo(Text(script, "name"), version, sha256.Trim()), function, timeout, notAfterUtc, runAs, notAfterText, timeoutText, requestSha256), null);
         }
         catch (JsonException)
         {
@@ -471,6 +499,8 @@ public sealed class ScriptRunExecutor
     public const string RunAsDifferentKey =
         "The account's password was sealed for a different job server key. Save the account again in the workflow step.";
     public const string RunAsNotOpened = "The account's password could not be opened on this job server.";
+    public const string RunAsAlreadyUsed =
+        "The account's sealed password was already used once on this job server, and it is never opened twice. Run the step again from IdentityCenter.";
     public const string NoResult = "The script ended without reporting a result.";
     public const string UnreadableResult = "The script's result could not be read.";
     public const string WroteToErrorStream = "The script wrote to the error stream.";
@@ -487,16 +517,19 @@ public sealed class ScriptRunExecutor
     private readonly IScriptProcessRunner _runner;
     private readonly ILogger<ScriptRunExecutor> _logger;
     private readonly IScriptRunKey? _key;
+    private readonly IScriptRunAsLedger? _ledger;
 
     /// <param name="key">This job server's script key. Without one, a step that names its own account is refused.</param>
+    /// <param name="ledger">Where each opened sealed value is recorded (RUN-AS-REPLAY-01). Without one, a step that names its own account is refused.</param>
     public ScriptRunExecutor(IScriptRunSwitch scriptSwitch, IOpenAccessReading openAccess, IScriptProcessRunner runner, ILogger<ScriptRunExecutor> logger,
-        IScriptRunKey? key = null)
+        IScriptRunKey? key = null, IScriptRunAsLedger? ledger = null)
     {
         _switch = scriptSwitch;
         _openAccess = openAccess;
         _runner = runner;
         _logger = logger;
         _key = key;
+        _ledger = ledger;
     }
 
     /// <summary>The clock the "still waiting" check reads; a test sets it.</summary>
@@ -578,9 +611,39 @@ public sealed class ScriptRunExecutor
         using (pair)
         {
             if (!string.Equals(runAs.KeyId, pair.Id, StringComparison.OrdinalIgnoreCase)) return (null, RunAsDifferentKey);
-            if (request.NotAfterUtcText is not { } notAfterText) return (null, RunAsNotOpened);
-            var characters = ScriptRunAsSealing.Open(pair.Key, runAs, request.Script.Sha256 ?? "", request.Function, notAfterText);
-            return characters is null ? (null, RunAsNotOpened) : (new PowerShellAccount(runAs.Username, characters), null);
+            if (request.NotAfterUtcText is not { } notAfterText || request.NotAfterUtc is not { } notAfterUtc
+                || request.TimeoutText is not { } timeoutText || request.RequestSha256 is not { } requestSha256)
+                return (null, RunAsNotOpened);
+            var characters = ScriptRunAsSealing.Open(pair.Key, runAs, request.Script.Sha256 ?? "", request.Function, notAfterText, timeoutText, requestSha256);
+            if (characters is null) return (null, RunAsNotOpened);
+            var account = new PowerShellAccount(runAs.Username, characters);
+
+            // RUN-AS-REPLAY-01: opened once. Recorded only after it opened (a value that does not open cannot use up a real
+            // one's name) and before anything runs; a ledger that is missing or cannot be written refuses, never runs.
+            if (_ledger is null || ScriptRunAsSealing.SealId(runAs) is not { } sealId)
+            {
+                _logger.LogWarning("RunScript {Id}: refused, this job server has no record of opened sealed accounts.", commandId);
+                account.Dispose();
+                return (null, RunAsNotOpened);
+            }
+            bool first;
+            try
+            {
+                first = await _ledger.TryRecordFirstUseAsync(sealId, commandId, notAfterUtc);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "RunScript {Id}: refused, the record of opened sealed accounts could not be written.", commandId);
+                account.Dispose();
+                return (null, RunAsNotOpened);
+            }
+            if (!first)
+            {
+                _logger.LogWarning("RunScript {Id}: refused, its sealed account was opened on this job server before.", commandId);
+                account.Dispose();
+                return (null, RunAsAlreadyUsed);
+            }
+            return (account, null);
         }
     }
 

@@ -54,7 +54,20 @@ public static class EcdhSealing
     /// </summary>
     public static SealedValue Seal(ECDiffieHellmanPublicKey recipient, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> info, ReadOnlySpan<byte> associatedData = default)
     {
+        var fixedData = associatedData.ToArray();
+        return Seal(recipient, plaintext, info, _ => fixedData);
+    }
+
+    /// <summary>
+    /// <see cref="Seal(ECDiffieHellmanPublicKey, ReadOnlySpan{byte}, ReadOnlySpan{byte}, ReadOnlySpan{byte})"/> with
+    /// associated data made from the one-time key's SubjectPublicKeyInfo bytes, so the sealed value can be bound to its
+    /// own key: the point with the same X and the other Y gives the same AES key, and only binding the key's bytes stops
+    /// it opening under the other (RUN-AS-REPLAY-01).
+    /// </summary>
+    public static SealedValue Seal(ECDiffieHellmanPublicKey recipient, ReadOnlySpan<byte> plaintext, ReadOnlySpan<byte> info, Func<byte[], byte[]> associatedDataFor)
+    {
         using var ephemeral = ECDiffieHellman.Create(ECCurve.NamedCurves.nistP256);
+        var associatedData = associatedDataFor(ephemeral.ExportSubjectPublicKeyInfo());
         var key = DeriveKey(ephemeral, recipient, info);
         try
         {

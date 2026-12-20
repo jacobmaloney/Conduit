@@ -839,7 +839,8 @@ function Set-CostCenter($Request) {
         Assert.Contains("AddSingleton<Conduit.Web.Services.IScriptProcessRunner, Conduit.Web.Services.PowerShellScriptProcessRunner>()", program);
         // RUN-AS-ACCOUNT-01: registered with this job server's script key, so a step's own account can be opened.
         Assert.Contains("AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Conduit.Web.Services.ScriptRunExecutor(", program);
-        Assert.Contains("sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>()));", program);
+        Assert.Contains("sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>(),", program);
+        Assert.Contains("sp.GetRequiredService<Conduit.Web.Services.IScriptRunAsLedger>()));", program);   // RUN-AS-REPLAY-01
 
         // The executor asks the switch before it reads anything of the command.
         var scriptRun = Source("src/Conduit.Web/Services/ScriptRun.cs");

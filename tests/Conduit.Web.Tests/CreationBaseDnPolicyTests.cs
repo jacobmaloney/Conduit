@@ -168,7 +168,7 @@ public class CreationBaseDnPolicyTests
     public void Migration_39_adds_the_blocked_flag_idempotently_and_existing_rows_stay_permits()
     {
         var migrator = new Conduit.DataAccess.DatabaseMigrator("Server=offline;Database=offline;", NullLogger<Conduit.DataAccess.DatabaseMigrator>.Instance);
-        var m39 = Assert.Single(migrator.GetRequiredMigrations(new Conduit.DataAccess.SchemaAnalysisResult { CurrentVersion = 38 }));
+        var m39 = migrator.GetRequiredMigrations(new Conduit.DataAccess.SchemaAnalysisResult { CurrentVersion = 38 }).First();
         Assert.Equal(39, m39.Version);
         Assert.Contains("IF COL_LENGTH('dbo.ProvisioningCreationBaseDns','IsBlocked') IS NULL", m39.SqlScript);
         Assert.Contains("[IsBlocked] BIT NOT NULL CONSTRAINT [DF_ProvBaseDns_IsBlocked] DEFAULT 0", m39.SqlScript);

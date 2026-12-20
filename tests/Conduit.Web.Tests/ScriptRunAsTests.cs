@@ -29,22 +29,33 @@ public class ScriptRunAsTests
     private const string Https = "https://identitycenter.example.test";
     private const string Secret = "Unit-Test-Only pässword 9";
 
-    // ── BEGIN FIXED VECTOR (sealed by IdentityCenter's ScriptRunAsSeal.Seal, DataAccessLibrary) ─────────────────
-    // A throwaway key and a made-up password, made for this vector only. IdentityCenter's ScriptStepAccountTests
-    // opens the same constants, so the two implementations are held to one result. Associated data: four lines,
-    // username, script SHA-256 (lower-case hex), function, notAfterUtc string.
+    // ── BEGIN FIXED VECTOR (v2, RUN-AS-REPLAY-01; sealed by an implementation independent of both products) ────
+    // A throwaway key and a made-up password, made for this vector only, sealed by Python's cryptography library
+    // following the contract step by step. IdentityCenter's ScriptStepAccountTests opens the same constants, so both
+    // products are held to one result. Associated data: seven lines, username, script SHA-256 (lower-case hex), function,
+    // notAfterUtc string, timeoutSeconds text, request SHA-256 (lower-case hex), one-time key SHA-256 (lower-case hex).
     internal const string VectorPkcs8 = "MIGHAgEAMBMGByqGSM49AgEGCCqGSM49AwEHBG0wawIBAQQg/dLW8uOEzwqRqGkVPm+YcKkv/OAIDkPzZwZYE6xkDjGhRANCAAQ8TfF88EPiTemWEgKurhMJY5cgmaQxHaqTdCfLMmVT/QSVbftODUVzZV29TRMfntc4JkyMv0cGQfiGu4w97+QV";
     internal const string VectorKeyId = "22ee863594d220ba2bbea01cc8f2ad72";
     internal const string VectorUser = "LAB\\svc-scripts";
     internal const string VectorSha = "9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08";
     internal const string VectorFunction = "Set-Example";
     internal const string VectorNotAfter = "2026-12-20T05:00:00.0000000Z";
+    internal const string VectorTimeout = "120";
+    internal const string VectorRequest = "{\"dn\":null,\"class\":\"person\",\"name\":\"Test Person\"}";
+    internal const string VectorRequestSha = "d7b69b95f9a16c24408004b580b11ee1af0114392b63ffda0cc490a188e52af4";
     internal const string VectorPassword = "vector-only-pässword 1";
-    internal const string VectorEpk = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEo4YwBHm4dlran1382RLqYI2MYy5V26UCqlTIrUg9n4wPI3F1iv5MNSjkeUIxx2mDdQQOr/lajHdfRszSD9AoXQ==";
-    internal const string VectorNonce = "FcoTXAaXPOziZG+7";
-    internal const string VectorCiphertext = "13TPomX2Ieh7BbGaNG2sgTL+no+Fm9Q=";
-    internal const string VectorTag = "NQFw5sWweFzqE/McN+xJbg==";
+    internal const string VectorEpk = "MFkwEwYHKoZIzj0CAQYIKoZIzj0DAQcDQgAEkieErwDGt4g+oO11RrJQpNWPhfE6vBY/3XE8ybTh+8a2lOL2G4FRBplqVjXFCxJ1JVvc7wawoWK2+VGPT/u5UA==";
+    internal const string VectorNonce = "WML4HBjDqp8CqDS9";
+    internal const string VectorCiphertext = "UPf3NmBJ2nwheY/xQmJNXQ9L9Det9W4=";
+    internal const string VectorTag = "i4GmZmIC02ef2LBWi4OjAg==";
+    internal const string VectorEpkSha = "0a48761af8e0b789669b22985a357688a4b2ee324cea7b24c2897f26cd5ae8e1";
+    internal const string VectorSealId = "6429ba06afee20e625499a5ba381b54c1484dc6e8ee5ddf625917bd5d59add63";
     // ── END FIXED VECTOR ────────────────────────────────────────────────────────────────────────────────────────
+
+    // RUN-AS-REPLAY-01: what Payload() sends as its time limit and request, and what SealFor binds a sealed value to.
+    private const string TimeoutText = "60";
+    private const string RequestText = "{\"dn\":\"CN=John Smith,OU=Staff,DC=lab,DC=local\",\"class\":\"user\",\"name\":\"John Smith\"}";
+    private static readonly string RequestSha = ScriptRunAsSealing.RequestSha256(RequestText);
 
     /// <summary>A notAfterUtc an hour from now, so the executor's "still waiting" check passes.</summary>
     private static readonly string Later = DateTime.UtcNow.AddHours(1).ToString("O", System.Globalization.CultureInfo.InvariantCulture);
@@ -53,7 +64,7 @@ public class ScriptRunAsTests
 
     private static ScriptRunAs SealFor(ECDiffieHellman key, string username = VectorUser, string? sha = null, string function = Function, string secret = Secret,
         string? notAfter = null) =>
-        ScriptRunAsSealing.Seal(key.PublicKey.ExportSubjectPublicKeyInfo(), username, sha ?? Sha(Body), function, notAfter ?? Later, secret);
+        ScriptRunAsSealing.Seal(key.PublicKey.ExportSubjectPublicKeyInfo(), username, sha ?? Sha(Body), function, notAfter ?? Later, TimeoutText, RequestSha, secret);
 
     /// <summary>A key on another 256-bit curve, or null where this platform has none (the caller says why it skipped).</summary>
     private static ECDiffieHellman? OtherCurve256Key()
@@ -84,17 +95,17 @@ public class ScriptRunAsTests
         using var key = NewKey();
         var sealedValue = SealFor(key);
 
-        Assert.Equal(Secret, new string(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, Later)!));
+        Assert.Equal(Secret, new string(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, Later, TimeoutText, RequestSha)!));
 
         using var other = NewKey();
-        Assert.Null(ScriptRunAsSealing.Open(other, sealedValue, Sha(Body), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Username = "LAB\\administrator" }, Sha(Body), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body + " "), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), "Remove-Everything", Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Ciphertext = Flip(sealedValue.Ciphertext) }, Sha(Body), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Tag = Flip(sealedValue.Tag) }, Sha(Body), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Nonce = "not base64!" }, Sha(Body), Function, Later));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Epk = Convert.ToBase64String(new byte[10]) }, Sha(Body), Function, Later));
+        Assert.Null(ScriptRunAsSealing.Open(other, sealedValue, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Username = "LAB\\administrator" }, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body + " "), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), "Remove-Everything", Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Ciphertext = Flip(sealedValue.Ciphertext) }, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Tag = Flip(sealedValue.Tag) }, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Nonce = "not base64!" }, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue with { Epk = Convert.ToBase64String(new byte[10]) }, Sha(Body), Function, Later, TimeoutText, RequestSha));
     }
 
     [Fact]
@@ -103,17 +114,17 @@ public class ScriptRunAsTests
         using var key = NewKey();
         var sealedValue = SealFor(key, notAfter: VectorNotAfter);
 
-        Assert.Equal(Secret, new string(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, VectorNotAfter)!));
+        Assert.Equal(Secret, new string(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, VectorNotAfter, TimeoutText, RequestSha)!));
         // Another moment does not open it.
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-21T05:00:00.0000000Z"));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-21T05:00:00.0000000Z", TimeoutText, RequestSha));
         // Nor does the SAME moment written another way: the binding is the string as it arrived, never a reparsed time.
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-20T05:00:00Z"));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-20T05:00:00.0000000+00:00"));
-        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, ""));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-20T05:00:00Z", TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "2026-12-20T05:00:00.0000000+00:00", TimeoutText, RequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, sealedValue, Sha(Body), Function, "", TimeoutText, RequestSha));
 
-        // The associated data is exactly four lines in the contract's order.
-        Assert.Equal("LAB\\svc\nabcdef\nSet-Example\n" + VectorNotAfter,
-            Encoding.UTF8.GetString(ScriptRunAsSealing.AssociatedData("LAB\\svc", " ABCDEF ", "Set-Example", VectorNotAfter)));
+        // The associated data is exactly seven lines in the contract's order (v2, RUN-AS-REPLAY-01).
+        Assert.Equal("LAB\\svc\nabcdef\nSet-Example\n" + VectorNotAfter + "\n60\nabc123\nfeed",
+            Encoding.UTF8.GetString(ScriptRunAsSealing.AssociatedData("LAB\\svc", " ABCDEF ", "Set-Example", VectorNotAfter, "60", " ABC123 ", "feed")));
     }
 
     [Fact]
@@ -124,10 +135,18 @@ public class ScriptRunAsTests
         Assert.Equal(VectorKeyId, ScriptRunAsSealing.KeyId(key.PublicKey.ExportSubjectPublicKeyInfo()));
 
         var vector = new ScriptRunAs(VectorUser, VectorKeyId, VectorEpk, VectorNonce, VectorCiphertext, VectorTag);
-        Assert.Equal(VectorPassword, new string(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, VectorNotAfter)!));
+        Assert.Equal(VectorRequestSha, ScriptRunAsSealing.RequestSha256(VectorRequest));
+        Assert.Equal(VectorPassword, new string(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, VectorNotAfter, VectorTimeout, VectorRequestSha)!));
         // The hash may arrive in either case: both sides bind its lower-case form.
-        Assert.Equal(VectorPassword, new string(ScriptRunAsSealing.Open(key, vector, VectorSha.ToUpperInvariant(), VectorFunction, VectorNotAfter)!));
-        Assert.Null(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, "2026-12-20T05:00:00Z"));
+        Assert.Equal(VectorPassword, new string(ScriptRunAsSealing.Open(key, vector, VectorSha.ToUpperInvariant(), VectorFunction, VectorNotAfter, VectorTimeout, VectorRequestSha)!));
+        Assert.Null(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, "2026-12-20T05:00:00Z", VectorTimeout, VectorRequestSha));
+        // RUN-AS-REPLAY-01: another time limit, or another request, does not open it; its one-time name is fixed.
+        Assert.Null(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, VectorNotAfter, "3600", VectorRequestSha));
+        Assert.Null(ScriptRunAsSealing.Open(key, vector, VectorSha, VectorFunction, VectorNotAfter, VectorTimeout,
+            ScriptRunAsSealing.RequestSha256(VectorRequest.Replace("Test Person", "Someone Else"))));
+        Assert.Equal(VectorSealId, ScriptRunAsSealing.SealId(vector));
+        Assert.Equal(VectorEpkSha, ScriptRunAsSealing.KeySha256(Convert.FromBase64String(VectorEpk)));
+        Assert.Equal("IdentityCenter script run-as v2", ScriptRunAsSealing.Info);
     }
 
     // ── The curve: P-256 by name, not any 256-bit key ───────────────────────────────────────────────────────────
@@ -148,13 +167,13 @@ public class ScriptRunAsTests
 
         // As the recipient (the script key IdentityCenter would seal to): refused before anything is sealed.
         Assert.Throws<CryptographicException>(() =>
-            ScriptRunAsSealing.Seal(other.PublicKey.ExportSubjectPublicKeyInfo(), VectorUser, Sha(Body), Function, Later, Secret));
+            ScriptRunAsSealing.Seal(other.PublicKey.ExportSubjectPublicKeyInfo(), VectorUser, Sha(Body), Function, Later, TimeoutText, RequestSha, Secret));
 
         // As the sender's one-time key in a sealed value: does not open.
         using var key = NewKey();
         var sealedValue = SealFor(key);
         var forged = sealedValue with { Epk = Convert.ToBase64String(other.PublicKey.ExportSubjectPublicKeyInfo()) };
-        Assert.Null(ScriptRunAsSealing.Open(key, forged, Sha(Body), Function, Later));
+        Assert.Null(ScriptRunAsSealing.Open(key, forged, Sha(Body), Function, Later, TimeoutText, RequestSha));
         Assert.False(EcdhSealing.TryOpen(key, other.PublicKey.ExportSubjectPublicKeyInfo(), new byte[12], new byte[4], new byte[16],
             Encoding.UTF8.GetBytes(ScriptRunAsSealing.Info), ReadOnlySpan<byte>.Empty, out var opened));
         Assert.Empty(opened);
@@ -316,22 +335,39 @@ public class ScriptRunAsTests
     }
 
     /// <param name="notAfter">The notAfterUtc string; <see cref="Later"/> when not given. <paramref name="omitNotAfter"/> leaves the property out.</param>
-    private static string Payload(ScriptRunAs? runAs, string? notAfter = null, bool omitNotAfter = false)
+    /// <param name="request">The request object's text, placed as it is (as IdentityCenter places it); <see cref="RequestText"/> when not given.</param>
+    /// <param name="form">The runAs "v"; null leaves it out.</param>
+    private static string Payload(ScriptRunAs? runAs, string? notAfter = null, bool omitNotAfter = false, string? request = null, int? form = ScriptRunAsSealing.Version,
+        int timeoutSeconds = 60)
     {
         var payload = new Dictionary<string, object?>
         {
-            ["runAs"] = runAs is null ? null : new { username = runAs.Username, keyId = runAs.KeyId, epk = runAs.Epk, nonce = runAs.Nonce, ciphertext = runAs.Ciphertext, tag = runAs.Tag },
+            ["runAs"] = runAs is null ? null : form is null
+                ? new Dictionary<string, object?> { ["username"] = runAs.Username, ["keyId"] = runAs.KeyId, ["epk"] = runAs.Epk, ["nonce"] = runAs.Nonce, ["ciphertext"] = runAs.Ciphertext, ["tag"] = runAs.Tag }
+                : new Dictionary<string, object?> { ["v"] = form, ["username"] = runAs.Username, ["keyId"] = runAs.KeyId, ["epk"] = runAs.Epk, ["nonce"] = runAs.Nonce, ["ciphertext"] = runAs.Ciphertext, ["tag"] = runAs.Tag },
             ["script"] = new Dictionary<string, object?> { ["id"] = Guid.NewGuid(), ["name"] = "Example", ["version"] = 1, ["sha256"] = Sha(Body), ["body"] = Body },
             ["function"] = Function,
-            ["timeoutSeconds"] = 60,
-            ["request"] = new { dn = "CN=John Smith,OU=Staff,DC=lab,DC=local", @class = "user", name = "John Smith" },
+            ["timeoutSeconds"] = timeoutSeconds,
         };
         if (!omitNotAfter) payload["notAfterUtc"] = notAfter ?? Later;
-        return JsonSerializer.Serialize(payload);
+        var outer = JsonSerializer.Serialize(payload);
+        return string.Concat(outer.AsSpan(0, outer.Length - 1), ",\"request\":", request ?? RequestText, "}");
     }
 
-    private static ScriptRunExecutor Executor(IScriptProcessRunner runner, IScriptRunKey? key, ILogger<ScriptRunExecutor>? logger = null) =>
-        new(new On(), new Closed(), runner, logger ?? NullLogger<ScriptRunExecutor>.Instance, key);
+    /// <summary>The ledger in memory: what a job server's ScriptRunAsUses table does, for the executor tests.</summary>
+    private sealed class MemoryLedger : IScriptRunAsLedger
+    {
+        public readonly HashSet<string> Used = new();
+        public bool Fails { get; init; }
+        public Task<bool> TryRecordFirstUseAsync(string sealId, Guid commandId, DateTime notAfterUtc)
+        {
+            if (Fails) throw new InvalidOperationException("the table cannot be written");
+            lock (Used) return Task.FromResult(Used.Add(sealId));
+        }
+    }
+
+    private static ScriptRunExecutor Executor(IScriptProcessRunner runner, IScriptRunKey? key, ILogger<ScriptRunExecutor>? logger = null, IScriptRunAsLedger? ledger = null) =>
+        new(new On(), new Closed(), runner, logger ?? NullLogger<ScriptRunExecutor>.Instance, key, ledger ?? new MemoryLedger());
 
     [Fact]
     public async Task A_step_account_is_opened_and_handed_to_the_runner_and_the_result_names_the_account_the_process_reported()
@@ -465,6 +501,198 @@ public class ScriptRunAsTests
         Assert.False(ScriptRunRequest.IsUsableUsername(new string('a', 257)));
     }
 
+    // ── 5. RUN-AS-REPLAY-01: opened once, for this request and time limit only ───────────────────────────────────
+
+    [Fact]
+    public async Task A_sealed_account_is_opened_once_and_a_replay_or_a_copy_into_another_command_is_refused()
+    {
+        using var key = NewKey();
+        var ledger = new MemoryLedger();
+        var payload = Payload(SealFor(key));
+
+        var first = new FakeRunner();
+        var (ok, okMessage, _) = await Executor(first, new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), payload, Https, CancellationToken.None);
+        Assert.True(ok, okMessage);
+        Assert.Equal(1, first.AccountRuns);
+        Assert.Single(ledger.Used);
+
+        var logger = new ListLogger();
+        foreach (var commandId in new[] { Guid.NewGuid(), Guid.NewGuid() })   // a copy into a new command, and another
+        {
+            var runner = new FakeRunner();
+            var (success, message, resultJson) = await Executor(runner, new FixedKey(key), logger, ledger).ExecuteAsync(commandId, payload, Https, CancellationToken.None);
+            Assert.False(success);
+            Assert.Equal(ScriptRunExecutor.RunAsAlreadyUsed, message);
+            Assert.Equal(0, runner.AccountRuns + runner.ServiceRuns);
+            Assert.DoesNotContain(Secret, resultJson ?? "");
+        }
+        Assert.All(logger.Lines, l => Assert.DoesNotContain(Secret, l));
+
+        // The one-time name is the key's BYTES: the same key written with spaces in its base64 is the same sealed value.
+        var sealedValue = SealFor(key);
+        var respaced = sealedValue with { Epk = string.Join(" ", sealedValue.Epk.Chunk(8).Select(c => new string(c))) };
+        Assert.Equal(ScriptRunAsSealing.SealId(sealedValue), ScriptRunAsSealing.SealId(respaced));
+        var spaced = new MemoryLedger();
+        Assert.True((await Executor(new FakeRunner(), new FixedKey(key), ledger: spaced).ExecuteAsync(Guid.NewGuid(), Payload(sealedValue), Https, CancellationToken.None)).Success);
+        var again = new FakeRunner();
+        var (respacedOk, respacedMessage, _) = await Executor(again, new FixedKey(key), ledger: spaced).ExecuteAsync(Guid.NewGuid(), Payload(respaced), Https, CancellationToken.None);
+        Assert.False(respacedOk);
+        Assert.Equal(ScriptRunExecutor.RunAsAlreadyUsed, respacedMessage);
+        Assert.Equal(0, again.AccountRuns);
+    }
+
+    [Fact]
+    public async Task A_sealed_account_moved_to_another_target_values_or_time_limit_does_not_open_and_does_not_use_up_the_real_one()
+    {
+        using var key = NewKey();
+        var ledger = new MemoryLedger();
+        var sealedValue = SealFor(key);
+        foreach (var payload in new[]
+                 {
+                     Payload(sealedValue, request: RequestText.Replace("John Smith,OU=Staff", "Administrator,CN=Users")),   // another target
+                     Payload(sealedValue, request: RequestText.Replace("}", ",\"requested\":{\"memberOf\":\"Domain Admins\"}}")),   // other values
+                     Payload(sealedValue, request: RequestText.Replace("{", "{ ")),   // the same request written otherwise: the text is bound
+                     Payload(sealedValue, timeoutSeconds: 3600),   // another time limit
+                 })
+        {
+            var runner = new FakeRunner();
+            var (success, message, _) = await Executor(runner, new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), payload, Https, CancellationToken.None);
+            Assert.False(success);
+            Assert.Equal(ScriptRunExecutor.RunAsNotOpened, message);
+            Assert.Equal(0, runner.AccountRuns + runner.ServiceRuns);
+        }
+        Assert.Empty(ledger.Used);   // a value that did not open used nothing up
+
+        var real = new FakeRunner();
+        var (ok, okMessage, _) = await Executor(real, new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), Payload(sealedValue), Https, CancellationToken.None);
+        Assert.True(ok, okMessage);
+        Assert.Equal(1, real.AccountRuns);
+    }
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData(1)]
+    [InlineData(3)]
+    public async Task A_sealed_account_in_another_form_is_refused_before_anything_is_opened(int? form)
+    {
+        using var key = NewKey();
+        var runner = new FakeRunner();
+        var ledger = new MemoryLedger();
+        var (success, message, _) = await Executor(runner, new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), Payload(SealFor(key), form: form), Https, CancellationToken.None);
+        Assert.False(success);
+        Assert.Equal(ScriptRunRequest.RunAsOldForm, message);
+        Assert.Equal(0, runner.AccountRuns + runner.ServiceRuns);
+        Assert.Empty(ledger.Used);
+
+        // Without a step account the form is not asked for: the service account runs as before.
+        Assert.Null(ScriptRunRequest.Parse(Payload(null, form: form)).Refusal);
+    }
+
+    [Fact]
+    public async Task Without_a_ledger_or_with_one_that_cannot_be_written_a_step_account_is_refused_and_nothing_runs()
+    {
+        using var key = NewKey();
+        foreach (var executor in new Func<FakeRunner, ScriptRunExecutor>[]
+                 {
+                     r => new ScriptRunExecutor(new On(), new Closed(), r, NullLogger<ScriptRunExecutor>.Instance, new FixedKey(key)),
+                     r => Executor(r, new FixedKey(key), ledger: new MemoryLedger { Fails = true }),
+                 })
+        {
+            var runner = new FakeRunner();
+            var (success, message, _) = await executor(runner).ExecuteAsync(Guid.NewGuid(), Payload(SealFor(key)), Https, CancellationToken.None);
+            Assert.False(success);
+            Assert.Equal(ScriptRunExecutor.RunAsNotOpened, message);
+            Assert.Equal(0, runner.AccountRuns + runner.ServiceRuns);
+        }
+
+        // The service account needs no ledger.
+        var plain = new FakeRunner();
+        Assert.True((await new ScriptRunExecutor(new On(), new Closed(), plain, NullLogger<ScriptRunExecutor>.Instance).ExecuteAsync(Guid.NewGuid(), Payload(null), Https, CancellationToken.None)).Success);
+        Assert.Equal(1, plain.ServiceRuns);
+    }
+
+    /// <summary>The same P-256 point with the other Y (p - Y): ECDH gives it the same shared X coordinate.</summary>
+    private static string MirroredEpk(string epkBase64)
+    {
+        using var original = ECDiffieHellman.Create();
+        original.ImportSubjectPublicKeyInfo(Convert.FromBase64String(epkBase64), out _);
+        var q = original.ExportParameters(false).Q;
+        var prime = System.Numerics.BigInteger.Parse("0FFFFFFFF00000001000000000000000000000000FFFFFFFFFFFFFFFFFFFFFFFF", System.Globalization.NumberStyles.HexNumber);
+        var y = prime - new System.Numerics.BigInteger(q.Y, isUnsigned: true, isBigEndian: true);
+        var yBytes = y.ToByteArray(isUnsigned: true, isBigEndian: true);
+        var padded = new byte[32];
+        yBytes.CopyTo(padded, 32 - yBytes.Length);
+        using var mirrored = ECDiffieHellman.Create(new ECParameters { Curve = ECCurve.NamedCurves.nistP256, Q = new ECPoint { X = q.X, Y = padded } });
+        return Convert.ToBase64String(mirrored.ExportSubjectPublicKeyInfo());
+    }
+
+    [Fact]
+    public async Task The_mirrored_one_time_key_opens_nothing_and_cannot_buy_a_second_run()
+    {
+        using var key = NewKey();
+        var sealedValue = SealFor(key);
+        var mirrored = sealedValue with { Epk = MirroredEpk(sealedValue.Epk) };
+        Assert.NotEqual(sealedValue.Epk, mirrored.Epk);
+
+        // The premise, observed on this platform: without the key's bytes in the associated data, the twin opens.
+        var info = Encoding.UTF8.GetBytes(ScriptRunAsSealing.Info);
+        var bare = EcdhSealing.Seal(key.PublicKey, Encoding.UTF8.GetBytes(Secret), info, "fixed"u8);
+        Assert.True(EcdhSealing.TryOpen(key, Convert.FromBase64String(MirroredEpk(Convert.ToBase64String(bare.EphemeralSpki))), bare.Nonce, bare.Ciphertext, bare.Tag,
+            info, "fixed"u8, out var twin));
+        Assert.Equal(Secret, Encoding.UTF8.GetString(twin));
+
+        // With them bound, the twin does not open; and it carries the same one-time name as the real one.
+        Assert.Null(ScriptRunAsSealing.Open(key, mirrored, Sha(Body), Function, Later, TimeoutText, RequestSha));
+        Assert.Equal(ScriptRunAsSealing.SealId(sealedValue), ScriptRunAsSealing.SealId(mirrored));
+
+        var ledger = new MemoryLedger();
+        Assert.True((await Executor(new FakeRunner(), new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), Payload(sealedValue), Https, CancellationToken.None)).Success);
+        var runner = new FakeRunner();
+        var (success, message, _) = await Executor(runner, new FixedKey(key), ledger: ledger).ExecuteAsync(Guid.NewGuid(), Payload(mirrored), Https, CancellationToken.None);
+        Assert.False(success);
+        Assert.Equal(ScriptRunExecutor.RunAsNotOpened, message);
+        Assert.Equal(0, runner.AccountRuns + runner.ServiceRuns);
+    }
+
+    [Theory]
+    [InlineData("request")]
+    [InlineData("Request")]
+    [InlineData("FUNCTION")]
+    public void A_payload_that_gives_a_name_twice_in_any_casing_is_not_read(string repeated)
+    {
+        using var key = NewKey();
+        var payload = Payload(SealFor(key));
+        var doubled = string.Concat(payload[..^1], ",\"", repeated, "\":", repeated == "FUNCTION" ? "\"Remove-Everything\"" : "{\"dn\":\"CN=Administrator\"}", "}");
+        Assert.Equal(ScriptRunRequest.Unreadable, ScriptRunRequest.Parse(doubled).Refusal);
+
+        var script = payload.Replace("\"name\":\"Example\"", "\"name\":\"Example\",\"BODY\":\"Remove-Item C:\\\\ -Recurse\"");
+        Assert.NotEqual(payload, script);
+        Assert.Equal(ScriptRunRequest.Unreadable, ScriptRunRequest.Parse(script).Refusal);
+
+        var runAs = payload.Replace("\"v\":2,", "\"v\":2,\"Username\":\"LAB\\\\administrator\",");
+        Assert.NotEqual(payload, runAs);
+        Assert.Equal(ScriptRunRequest.Unreadable, ScriptRunRequest.Parse(runAs).Refusal);
+
+        Assert.Null(ScriptRunRequest.Parse(payload).Refusal);   // control
+    }
+
+    [Fact]
+    public void The_ledger_is_one_locked_statement_over_a_table_keyed_by_the_sealed_value_and_the_job_server_uses_it()
+    {
+        var repository = Source("src/Conduit.DataAccess/Repositories/ScriptRunAsUseRepository.cs");
+        Assert.Contains("WHERE NOT EXISTS (SELECT 1 FROM [dbo].[ScriptRunAsUses] WITH (UPDLOCK, HOLDLOCK) WHERE [SealId] = @SealId);", repository);
+        Assert.Contains("catch (SqlException ex) when (ex.Number is 2627 or 2601)", repository);
+
+        var migrator = new Conduit.DataAccess.DatabaseMigrator("Server=offline;Database=offline;", NullLogger<Conduit.DataAccess.DatabaseMigrator>.Instance);
+        var m40 = Assert.Single(migrator.GetRequiredMigrations(new Conduit.DataAccess.SchemaAnalysisResult { CurrentVersion = 39 }));
+        Assert.Equal(40, m40.Version);
+        Assert.Contains("CONSTRAINT [PK_ScriptRunAsUses] PRIMARY KEY CLUSTERED ([SealId])", m40.SqlScript);
+        Assert.Contains("IF OBJECT_ID('dbo.ScriptRunAsUses','U') IS NULL", m40.SqlScript);
+
+        var program = Source("src/Conduit.Web/Program.cs");
+        Assert.Contains("sp.GetRequiredService<Conduit.Web.Services.IScriptRunAsLedger>()));", program);
+    }
+
     // ── 6. A real Windows sign-in that fails ────────────────────────────────────────────────────────────────────
 
     [Fact]
@@ -474,7 +702,7 @@ public class ScriptRunAsTests
         using var key = NewKey();
         var logger = new ListLogger();
         var account = "nobody-" + Guid.NewGuid().ToString("N")[..12];
-        var executor = new ScriptRunExecutor(new On(), new Closed(), new PowerShellScriptProcessRunner(), logger, new FixedKey(key));
+        var executor = new ScriptRunExecutor(new On(), new Closed(), new PowerShellScriptProcessRunner(), logger, new FixedKey(key), new MemoryLedger());
 
         var (success, message, resultJson) = await executor.ExecuteAsync(Guid.NewGuid(), Payload(SealFor(key, username: account)), Https, CancellationToken.None);
 

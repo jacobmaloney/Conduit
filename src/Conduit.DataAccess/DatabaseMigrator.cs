@@ -1632,6 +1632,29 @@ END;
 "
             });
 
+            // Migration 40 (RUN-AS-REPLAY-01): the sealed script-step accounts this job server has opened, so that none is
+            // opened twice. Keyed by the SHA-256 of the sealed value's one-time public key; kept a day past its command's
+            // time limit. Written only by ScriptRunAsUseRepository.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 40,
+                Name = "Sealed script accounts opened once",
+                Description = "Adds ScriptRunAsUses: one row per sealed script-step account this job server opened, so a sealed value lifted into another command, or a command put back in the queue, is refused.",
+                SqlScript = @"
+IF OBJECT_ID('dbo.ScriptRunAsUses','U') IS NULL
+BEGIN
+    CREATE TABLE [dbo].[ScriptRunAsUses] (
+        [SealId]      CHAR(64)         NOT NULL,
+        [CommandId]   UNIQUEIDENTIFIER NOT NULL,
+        [NotAfterUtc] DATETIME2        NOT NULL,
+        [UsedAt]      DATETIME2        NOT NULL CONSTRAINT [DF_ScriptRunAsUses_UsedAt] DEFAULT SYSUTCDATETIME(),
+        CONSTRAINT [PK_ScriptRunAsUses] PRIMARY KEY CLUSTERED ([SealId])
+    );
+    CREATE NONCLUSTERED INDEX [IX_ScriptRunAsUses_NotAfterUtc] ON [dbo].[ScriptRunAsUses]([NotAfterUtc]);
+END;
+"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

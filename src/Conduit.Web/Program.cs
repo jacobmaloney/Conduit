@@ -625,12 +625,16 @@ builder.Services.AddScoped<Conduit.Web.Services.IScriptRunKey>(sp => new Conduit
     sp.GetRequiredService<SystemConfigurationService>(),
     sp.GetRequiredService<Conduit.Sync.Security.CredentialProtector>(),
     sp.GetRequiredService<ILogger<Conduit.Web.Services.ScriptRunKeyStore>>()));
+// RUN-AS-REPLAY-01: each sealed account is opened once; the ledger records it in ScriptRunAsUses (migration 40).
+builder.Services.AddScoped<Conduit.DataAccess.Repositories.ScriptRunAsUseRepository>();
+builder.Services.AddScoped<Conduit.Web.Services.IScriptRunAsLedger, Conduit.Web.Services.ScriptRunAsLedger>();
 builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Conduit.Web.Services.ScriptRunExecutor(
     sp.GetRequiredService<Conduit.Web.Services.IScriptRunSwitch>(),
     sp.GetRequiredService<Conduit.Web.Services.IOpenAccessReading>(),
     sp.GetRequiredService<Conduit.Web.Services.IScriptProcessRunner>(),
     sp.GetRequiredService<ILogger<Conduit.Web.Services.ScriptRunExecutor>>(),
-    sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>()));
+    sp.GetRequiredService<Conduit.Web.Services.IScriptRunKey>(),
+    sp.GetRequiredService<Conduit.Web.Services.IScriptRunAsLedger>()));
 // ApplyAwsWrite executor — validates + allow-lists an IC-routed AWS IAM change
 // (tag, group membership, managed-policy attach/detach, access-key status, console-
 // access removal) and drives AwsIamWriter; ALL AWS SDK calls stay in the connector.
