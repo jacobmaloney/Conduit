@@ -64,12 +64,13 @@ public class SyncProjectBlueprintTests
         StepsOf(p).Where(s => s.Step.StepType == WorkflowStepTypes.Mapping).ToList();
 
     [Fact]
-    public void Catalog_ShipsThe15CuratedBlueprints_WithUniqueIdsAndNames()
+    public void Catalog_ShipsThe18CuratedBlueprints_WithUniqueIdsAndNames()
     {
-        Assert.Equal(15, SyncProjectBlueprintCatalog.All.Count);
+        Assert.Equal(18, SyncProjectBlueprintCatalog.All.Count);
         foreach (var id in new[]
         {
-            "entra-directory-governance", "m365-license-usage",
+            "entra-standard", "m365-license-usage", "entra-devices-roles",
+            "entra-enterprise-apps", "entra-directory-governance",
             "sharepoint-collaboration-governance", "azure-resource-inventory",
             "aws-iam-governance", "aws-identity-center-governance",
             "gws-directory-governance", "active-directory-governance",
@@ -285,12 +286,48 @@ public class SyncProjectBlueprintTests
     }
 
     [Fact]
-    public void M365LicenseUsage_Expands_To_ExplicitThreeClasses()
+    public void M365LicenseUsage_IsLadderTier2_UsersGroupsLicensesUsage()
     {
         var bp = SyncProjectBlueprintCatalog.GetById("m365-license-usage")!;
         var project = ExpandOne(bp);
 
-        Assert.Equal(new[] { "user", "license", "m365usage" }, MappingClasses(project));
+        Assert.Equal(new[] { "user", "group", "license", "m365usage" }, MappingClasses(project));
+    }
+
+    [Fact]
+    public void EntraLadder_EachTierHoldsTheTierBefore_AndTier5IsEverythingTheSourceReads()
+    {
+        var ladder = new[]
+        {
+            "entra-standard", "m365-license-usage", "entra-devices-roles",
+            "entra-enterprise-apps", "entra-directory-governance"
+        }.Select(id => SyncProjectBlueprintCatalog.GetById(id)!).ToList();
+
+        // Shown in this order, one after another, and named by tier so the order reads in the list too.
+        var entra = SyncProjectBlueprintCatalog.ForSourceSystemType("EntraID").Select(b => b.Id).ToList();
+        Assert.Equal(ladder.Select(b => b.Id), entra.Take(5));
+        for (var i = 0; i < ladder.Count; i++)
+            Assert.StartsWith($"Entra ID {i + 1} - ", ladder[i].Name);
+
+        var gen = NewGenerator();
+        var tiers = ladder.Select(b => b.ResolveClasses(gen)).ToList();
+        Assert.Equal(new[] { "user", "group" }, tiers[0]);
+        for (var i = 1; i < tiers.Count; i++)
+        {
+            if (i < 4) Assert.Equal(tiers[i - 1], tiers[i].Take(tiers[i - 1].Count));   // tier before, same order, then more
+            Assert.Empty(tiers[i - 1].Except(tiers[i]));
+            Assert.True(tiers[i].Count > tiers[i - 1].Count, $"tier {i + 1} adds nothing");
+        }
+
+        // Tier 5 (the Full mode) adds only conditional access and the sign-in log to tier 4.
+        Assert.Equal(new[] { "conditionalAccessPolicy", "signinlog" },
+            tiers[4].Except(tiers[3]).OrderBy(c => c, StringComparer.Ordinal));
+        Assert.Empty(tiers[3].Except(tiers[4]));
+
+        // Every tier expands to mapping steps that all carry mappings.
+        foreach (var bp in ladder)
+            Assert.All(MappingStepsOf(ExpandOne(bp)), s => Assert.True(s.Mappings.Count > 0,
+                $"{bp.Id}: class {s.Step.ObjectClass} should have > 0 mappings"));
     }
 
     [Fact]

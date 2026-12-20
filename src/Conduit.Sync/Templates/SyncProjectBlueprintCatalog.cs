@@ -108,26 +108,110 @@ public static class SyncProjectBlueprintCatalog
         "Sign-in event logs require the AuditLog.Read.All Graph scope and Entra ID P1+ "
         + "(~30-day retention). High volume — pulls roughly the last 30 days of sign-ins.";
 
+    // The Entra ladder's class lists. Each tier is the one before it plus its own classes.
+    private static readonly string[] EntraTier1 = { "user", "group" };
+    private static readonly string[] EntraTier2 = EntraTier1.Concat(new[] { "license", "m365usage" }).ToArray();
+    private static readonly string[] EntraTier3 =
+        EntraTier2.Concat(new[] { "device", "directoryRole", "administrativeUnit", "domain" }).ToArray();
+    private static readonly string[] EntraTier4 =
+        EntraTier3.Concat(new[] { "servicePrincipal", "application", "approleassignment", "oAuth2PermissionGrant" }).ToArray();
+
+    private const string Tier1Scopes =
+        "Users and groups: User.Read.All, Group.Read.All, and AuditLog.Read.All with Entra ID P1 or P2 "
+        + "for last sign-in. Without AuditLog.Read.All Microsoft Graph refuses the whole user read.";
+    private const string Tier2Scopes =
+        "Licenses and usage: Organization.Read.All for the tenant's licenses, Reports.Read.All for usage.";
+    private const string Tier3Scopes =
+        "Devices and roles: Device.Read.All, RoleManagement.Read.Directory, AdministrativeUnit.Read.All, "
+        + "Domain.Read.All.";
+    private const string Tier4Scopes =
+        "Applications: Application.Read.All, and Directory.Read.All for application assignments and "
+        + "consented permissions.";
+
     private static readonly IReadOnlyList<SyncProjectBlueprint> _all = new List<SyncProjectBlueprint>
     {
+        // ── Entra ID ladder (ENTRA-LADDER-01) ──────────────────────────────────
+        // Five blueprints, each one everything in the tier before it plus one area, so an
+        // operator starts small and steps up as the app registration is granted more scopes.
+        // Every class here is one EntraIDSource already reads; the order inside each list is
+        // the EntraFull order, so tier 5 and the Full mode agree.
+        new SyncProjectBlueprint
+        {
+            Id = "entra-standard",
+            Name = "Entra ID 1 - Standard",
+            Description =
+                "Users and groups: profile, manager, sign-in status, last sign-in, group members "
+                + "and group owners.",
+            SourceSystemType = "EntraID",
+            ExplicitClasses = EntraTier1,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[] { Tier1Scopes }
+        },
+        new SyncProjectBlueprint
+        {
+            Id = "m365-license-usage",
+            Name = "Entra ID 2 - Licenses and Mailboxes",
+            Description =
+                "Standard, plus the licenses the tenant owns and who holds each one, and Microsoft 365 "
+                + "usage per person: last activity in each workload, mailbox size and quota.",
+            SourceSystemType = "EntraID",
+            // BLUEPRINT-CLASSES-READABLE-01: this list once named "site", which only a SharePoint connection reads.
+            ExplicitClasses = EntraTier2,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[] { Tier1Scopes, Tier2Scopes, DisplayConcealedNamesPrereq },
+            ClassAdvisories = new Dictionary<string, string>
+            {
+                ["m365usage"] = DisplayConcealedNamesPrereq
+            }
+        },
+        new SyncProjectBlueprint
+        {
+            Id = "entra-devices-roles",
+            Name = "Entra ID 3 - Devices and Admin Roles",
+            Description =
+                "Licenses and Mailboxes, plus devices, the directory's admin roles and who holds them, "
+                + "administrative units and the tenant's domains.",
+            SourceSystemType = "EntraID",
+            ExplicitClasses = EntraTier3,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[] { Tier1Scopes, Tier2Scopes, Tier3Scopes, DisplayConcealedNamesPrereq },
+            ClassAdvisories = new Dictionary<string, string>
+            {
+                ["m365usage"] = DisplayConcealedNamesPrereq
+            }
+        },
+        new SyncProjectBlueprint
+        {
+            Id = "entra-enterprise-apps",
+            Name = "Entra ID 4 - Enterprise Applications",
+            Description =
+                "Devices and Admin Roles, plus app registrations and enterprise applications with "
+                + "their owners and secret and certificate expiry dates, who is assigned to each "
+                + "application, and the permissions consented to them.",
+            SourceSystemType = "EntraID",
+            ExplicitClasses = EntraTier4,
+            DefaultCronSchedule = DailyCron,
+            Notes = new[] { Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes, DisplayConcealedNamesPrereq },
+            ClassAdvisories = new Dictionary<string, string>
+            {
+                ["m365usage"] = DisplayConcealedNamesPrereq,
+                ["oAuth2PermissionGrant"] = "Requires the broad Directory.Read.All scope."
+            }
+        },
         new SyncProjectBlueprint
         {
             Id = "entra-directory-governance",
-            Name = "Entra ID Directory Governance",
+            Name = "Entra ID 5 - Everything",
             Description =
-                "Inventories the whole Entra ID directory — users, groups, service principals, "
-                + "directory roles, applications, devices, administrative units, conditional access "
-                + "policies, OAuth2 permission grants, domains, and Microsoft 365 usage — into "
-                + "Identity Center for governance.",
+                "Enterprise Applications, plus conditional access policies and the sign-in log. "
+                + "Everything this connection can read.",
             SourceSystemType = "EntraID",
             Mode = GenerationMode.Full,
             DefaultCronSchedule = DailyCron,
             Notes = new[]
             {
-                "Requires Graph application scopes: Application.Read.All, RoleManagement.Read.Directory, "
-                    + "Device.Read.All, AdministrativeUnit.Read.All, Policy.Read.All, Directory.Read.All, "
-                    + "Domain.Read.All.",
-                "oAuth2PermissionGrant requires Directory.Read.All (unavoidably broad).",
+                Tier1Scopes, Tier2Scopes, Tier3Scopes, Tier4Scopes,
+                "Conditional access policies: Policy.Read.All.",
                 DisplayConcealedNamesPrereq,
                 SignInLogPrereq
             },
@@ -136,30 +220,6 @@ public static class SyncProjectBlueprintCatalog
                 ["m365usage"] = DisplayConcealedNamesPrereq,
                 ["oAuth2PermissionGrant"] = "Requires the broad Directory.Read.All scope.",
                 ["signinlog"] = SignInLogPrereq
-            }
-        },
-        new SyncProjectBlueprint
-        {
-            Id = "m365-license-usage",
-            Name = "Microsoft 365 License & Usage",
-            Description =
-                "Focused on license and usage signal: users, the licenses assigned to them, and "
-                + "Microsoft 365 usage reports. Rides the same Entra ID connection.",
-            SourceSystemType = "EntraID",
-            // BLUEPRINT-CLASSES-READABLE-01: this list named "site", which only a SharePoint connection reads; every run of
-            // a project made from it ended Partial with "EntraID source does not support object class 'site'". Sites
-            // belong to the SharePoint blueprint below. The licenses the name promises are read by this connection.
-            ExplicitClasses = new[] { "user", "license", "m365usage" },
-            DefaultCronSchedule = DailyCron,
-            Notes = new[]
-            {
-                DisplayConcealedNamesPrereq,
-                "Requires the Reports.Read.All Graph scope (plus the base directory scopes for users "
-                    + "and their licenses)."
-            },
-            ClassAdvisories = new Dictionary<string, string>
-            {
-                ["m365usage"] = DisplayConcealedNamesPrereq
             }
         },
         new SyncProjectBlueprint
