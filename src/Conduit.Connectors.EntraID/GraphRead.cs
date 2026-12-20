@@ -21,6 +21,26 @@ internal static class GraphRead
             || string.Equals(code, "Forbidden", StringComparison.OrdinalIgnoreCase);
     }
 
+    /// <summary>
+    /// Graph's error code when the data needs a Microsoft Entra ID P1 or P2 licence the tenant does not have
+    /// (sign-in logs, sign-in activity, MFA registration details). It arrives as a 403 like a missing permission,
+    /// so without this check the run would tell the admin to grant a permission that is already granted.
+    /// </summary>
+    public const string PremiumLicenseMissingCode = "Authentication_RequestFromNonPremiumTenantOrB2CTenant";
+
+    /// <summary>True when Graph refused the call because the tenant lacks the Entra ID P1/P2 licence it needs.</summary>
+    public static bool IsPremiumLicenseMissing(Microsoft.Graph.Models.ODataErrors.ODataError ex) =>
+        string.Equals(ex.Error?.Code, PremiumLicenseMissingCode, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Why Graph refused a read, in words an admin can act on: the missing licence when that is the cause,
+    /// otherwise the permission to grant. ENTRA-SYNC-FIDELITY-01.
+    /// </summary>
+    public static string RefusalReason(Microsoft.Graph.Models.ODataErrors.ODataError ex, string scope) =>
+        IsPremiumLicenseMissing(ex)
+            ? "the tenant has no Microsoft Entra ID P1 or P2 licence, which Microsoft requires for this data"
+            : $"the app registration lacks Graph scope {scope}";
+
     /// <summary>Sets <paramref name="key"/> only when the value is present: null and empty strings are left out.</summary>
     public static void Set(Dictionary<string, object?> dict, string key, object? value)
     {
@@ -46,16 +66,26 @@ internal static class GraphRead
         }
         catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsForbidden(ex))
         {
+            var reason = RefusalReason(ex, scope);
             if (required)
                 throw new InvalidOperationException(
-                    $"EntraID {objectClass} read failed: the app registration lacks Graph scope {scope} (403 on {what}). " +
-                    $"Grant {scope} (application) and admin-consent it, then re-run.", ex);
+                    $"EntraID {objectClass} read failed: {reason} (403 on {what}). " +
+                    (IsPremiumLicenseMissing(ex) ? "Add the licence, then re-run." : $"Grant {scope} (application) and admin-consent it, then re-run."), ex);
             logger.LogWarning(
-                "EntraID: skipping {ObjectClass} ({What}): app registration lacks scope {Scope} (403)",
-                objectClass, what, scope);
+                "EntraID: skipping {ObjectClass} ({What}): {Reason} (403)",
+                objectClass, what, reason);
+            await SkipToRunLogAsync(objectClass, reason);
             return false;
         }
     }
+
+    /// <summary>
+    /// Puts a skipped class in the run's own log, so the Sync History page says why a class read nothing instead
+    /// of showing a plain zero. Before ENTRA-SYNC-FIDELITY-01 the reason went only to the service log.
+    /// </summary>
+    public static Task SkipToRunLogAsync(string objectClass, string reason) =>
+        Conduit.Sync.Orchestration.SourceRunLogContext.LogAsync(
+            "Warning", $"EntraID: {objectClass} was not read: {reason}.");
 
     /// <summary>A date in UTC ISO 8601: IdentityCenter's import drops an offset rather than applying it.</summary>
     public static string? Utc(DateTimeOffset? value) => value?.UtcDateTime.ToString("o");

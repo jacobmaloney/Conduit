@@ -282,6 +282,8 @@ internal sealed class M365UsageReportSource
                 _logger.LogWarning(
                     "EntraID m365usage: skipping report {Report} — app registration lacks scope {Scope} (403)",
                     reportFunction, scopeHint);
+                await Conduit.Sync.Orchestration.SourceRunLogContext.LogAsync(
+                    "Warning", $"EntraID: usage report {reportFunction} was not read: the app registration lacks Graph scope {scopeHint}.");
                 return null;
             }
             resp.EnsureSuccessStatusCode();

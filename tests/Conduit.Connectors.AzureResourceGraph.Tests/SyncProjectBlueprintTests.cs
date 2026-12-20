@@ -36,6 +36,26 @@ public class SyncProjectBlueprintTests
         return Assert.Single(projects);
     }
 
+    // ENTRA-SYNC-FIDELITY-01: the first live blueprint project was named "<source> to <target> (Full) #3".
+    [Fact]
+    public void A_project_made_from_a_blueprint_carries_the_blueprint_name_and_description()
+    {
+        var bp = SyncProjectBlueprintCatalog.All.First(b => b.Name.StartsWith("Entra ID 6 - ", StringComparison.Ordinal));
+        var project = ExpandOne(bp).Project;
+        Assert.Equal($"{bp.Name} (Source System)", project.Name);
+        Assert.Equal(bp.Description, project.Description);
+    }
+
+    [Fact]
+    public void A_second_project_from_the_same_blueprint_gets_a_number()
+    {
+        Assert.Equal("Entra ID 1 - Standard (Tenant A)",
+            SyncProjectBlueprint.BlueprintProjectName("Entra ID 1 - Standard", "Tenant A", Array.Empty<string>()));
+        Assert.Equal("Entra ID 1 - Standard (Tenant A) #3",
+            SyncProjectBlueprint.BlueprintProjectName("Entra ID 1 - Standard", "Tenant A",
+                new[] { "Entra ID 1 - Standard (Tenant A)", "entra id 1 - standard (tenant a) #2" }));
+    }
+
     // V23.1: each class is its own workflow. Flatten back to a step list (workflow order,
     // then step order) so the behavioral assertions below read as before the IC-parity split.
     private static List<GeneratedSyncStep> StepsOf(GeneratedSyncProject p) =>

@@ -213,8 +213,9 @@ internal sealed class EntraLicenseSource
                     $"Grant {scope} (application) and admin-consent it, then re-run.", ex);
 
             _logger.LogWarning(
-                "EntraID: skipping class {ObjectClass} ({What}) — app registration lacks scope {Scope} (403)",
-                ObjectClassName, what, scope);
+                "EntraID: skipping class {ObjectClass} ({What}): {Reason} (403)",
+                ObjectClassName, what, RefusalReason(ex, scope));
+            await SkipToRunLogAsync(ObjectClassName, RefusalReason(ex, scope));
             return false;
         }
     }

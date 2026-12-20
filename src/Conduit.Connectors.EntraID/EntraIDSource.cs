@@ -17,6 +17,7 @@ using Microsoft.Graph.Models;
 using GraphDirectoryObject = Microsoft.Graph.Models.DirectoryObject;
 using GraphGroup = Microsoft.Graph.Models.Group;
 using GraphUser = Microsoft.Graph.Models.User;
+using Conduit.Sync.Orchestration;
 using static Conduit.Connectors.EntraID.GraphRead;
 
 namespace Conduit.Connectors.EntraID;
@@ -573,13 +574,20 @@ public sealed class EntraIDSource : IConnectorSource
         GraphServiceClient client, string? filter, int pageSize,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var page = await client.Users.GetAsync(req =>
+        Microsoft.Graph.Models.UserCollectionResponse? page;
+        try
         {
-            req.QueryParameters.Top = pageSize;
-            req.QueryParameters.Select = UserSelectFields;
-            req.QueryParameters.Expand = new[] { "manager($select=id)" };
-            if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
-        }, cancellationToken);
+            page = await client.Users.GetAsync(req => ConfigureUserRead(req.QueryParameters, UserSelectFields, pageSize, filter), cancellationToken);
+        }
+        catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsPremiumLicenseMissing(ex))
+        {
+            // ENTRA-SYNC-FIDELITY-01: without Entra ID P1/P2 Graph refuses the WHOLE user read when signInActivity
+            // is selected, so a full sync read no users at all. Read them without the last sign-in time instead.
+            const string reason = "the tenant has no Microsoft Entra ID P1 or P2 licence, so users are read without their last sign-in time";
+            _logger.LogWarning("EntraID: {Reason}", reason);
+            await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
+            page = await client.Users.GetAsync(req => ConfigureUserRead(req.QueryParameters, UserSelectFieldsWithoutSignIn, pageSize, filter), cancellationToken);
+        }
 
         while (page?.Value != null)
         {
@@ -591,6 +599,16 @@ public sealed class EntraIDSource : IConnectorSource
             if (string.IsNullOrEmpty(page.OdataNextLink)) yield break;
             page = await client.Users.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: cancellationToken);
         }
+    }
+
+    private static void ConfigureUserRead(
+        Microsoft.Graph.Users.UsersRequestBuilder.UsersRequestBuilderGetQueryParameters q,
+        string[] select, int pageSize, string? filter)
+    {
+        q.Top = pageSize;
+        q.Select = select;
+        q.Expand = new[] { "manager($select=id)" };
+        if (!string.IsNullOrWhiteSpace(filter)) q.Filter = filter;
     }
 
     private async IAsyncEnumerable<ConnectorObject> EnumerateGroupsAsync(
@@ -889,8 +907,9 @@ public sealed class EntraIDSource : IConnectorSource
         catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsForbidden(ex))
         {
             _logger.LogWarning(
-                "EntraID: skipping class {ObjectClass} — app registration lacks scope {Scope} (403)",
-                objectClass, scopeHint);
+                "EntraID: skipping class {ObjectClass}: {Reason} (403)",
+                objectClass, RefusalReason(ex, scopeHint));
+            await SkipToRunLogAsync(objectClass, RefusalReason(ex, scopeHint));
             return false;
         }
     }
@@ -1119,7 +1138,7 @@ public sealed class EntraIDSource : IConnectorSource
 
     // ─── converters (parity with IC GraphQueryService) ────────────────────
 
-    private static readonly string[] UserSelectFields = new[]
+    internal static readonly string[] UserSelectFields = new[]
     {
         "id", "displayName", "userPrincipalName", "mail", "givenName", "surname",
         "department", "jobTitle", "companyName", "officeLocation",
@@ -1139,19 +1158,19 @@ public sealed class EntraIDSource : IConnectorSource
         "signInActivity"
     };
 
-    // Delta supports a narrower select set. Graph rejects some fields (e.g.
-    // businessPhones is multi-value tracked separately, proxyAddresses likewise).
-    // Keep this subset honest — full hydrate happens on the scheduled full pass.
-    private static readonly string[] UserDeltaSelectFields = new[]
-    {
-        "id", "displayName", "userPrincipalName", "mail", "givenName", "surname",
-        "department", "jobTitle", "companyName", "officeLocation",
-        "mobilePhone", "employeeId", "accountEnabled",
-        "onPremisesSamAccountName", "mailNickname"
-        // signInActivity is NOT supported on /users/delta $select (Graph rejects it) — it flows on the full read only.
-    };
+    // ENTRA-SYNC-FIDELITY-01: the delta read is the DEFAULT read (every project is incremental), so it must
+    // carry the same fields as the full read. It used to keep only 15, so every incremental run dropped phones,
+    // proxy addresses, user type, usage location, the password date and the extension attributes. Proven live on
+    // 2026-12-20: /users/delta accepts every field below. Only signInActivity is left out: Graph rejects it on
+    // delta (it flows on the full read, and only on tenants with Entra ID P1/P2).
+    internal static readonly string[] UserDeltaSelectFields =
+        UserSelectFields.Where(f => f != "signInActivity").ToArray();
 
-    private static readonly string[] GroupSelectFields = new[]
+    // The full read without signInActivity: used when the tenant has no Entra ID P1/P2 licence, where Graph
+    // refuses the WHOLE user read if signInActivity is selected.
+    internal static readonly string[] UserSelectFieldsWithoutSignIn = UserDeltaSelectFields;
+
+    internal static readonly string[] GroupSelectFields = new[]
     {
         "id", "displayName", "description", "mail", "mailEnabled",
         "securityEnabled", "groupTypes", "createdDateTime",
@@ -1159,11 +1178,11 @@ public sealed class EntraIDSource : IConnectorSource
         "proxyAddresses", "mailNickname"
     };
 
-    private static readonly string[] GroupDeltaSelectFields = new[]
-    {
-        "id", "displayName", "description", "mail", "mailEnabled",
-        "securityEnabled", "onPremisesSamAccountName", "mailNickname"
-    };
+    // ENTRA-SYNC-FIDELITY-01: same fields as the full group read, so an incremental run keeps groupTypes,
+    // createdDateTime and proxyAddresses. Proven live on 2026-12-20: /groups/delta rejects only
+    // onPremisesDistinguishedName ("Invalid property").
+    internal static readonly string[] GroupDeltaSelectFields =
+        GroupSelectFields.Where(f => f != "onPremisesDistinguishedName").ToArray();
 
     // ─── extended directory $select sets (template attributes only) ────────
     // keyCredentials / passwordCredentials ARE selected on application and

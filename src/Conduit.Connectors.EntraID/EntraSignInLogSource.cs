@@ -177,8 +177,9 @@ internal sealed class EntraSignInLogSource
         catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsForbidden(ex))
         {
             _logger.LogWarning(
-                "EntraID: skipping class {ObjectClass} — app registration lacks scope {Scope} (403)",
-                ObjectClassName, "AuditLog.Read.All");
+                "EntraID: skipping class {ObjectClass}: {Reason} (403)",
+                ObjectClassName, RefusalReason(ex, "AuditLog.Read.All"));
+            await SkipToRunLogAsync(ObjectClassName, RefusalReason(ex, "AuditLog.Read.All"));
             return false;
         }
     }

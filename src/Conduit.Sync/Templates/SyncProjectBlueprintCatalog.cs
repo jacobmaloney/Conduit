@@ -80,10 +80,35 @@ public sealed class SyncProjectBlueprint
         Conduit.Sync.Connectors.ConnectorCapabilities? sinkCapabilities = null)
     {
         var cron = cronSchedule ?? DefaultCronSchedule;
-        if (Mode.HasValue)
-            return generator.Generate(sourceTenant, sinkTenant, Mode.Value, cron, existingNames, sinkCapabilities);
-        return generator.Generate(
-            sourceTenant, sinkTenant, ExplicitClasses ?? Array.Empty<string>(), cron, existingNames, sinkCapabilities);
+        var generated = Mode.HasValue
+            ? generator.Generate(sourceTenant, sinkTenant, Mode.Value, cron, existingNames, sinkCapabilities)
+            : generator.Generate(
+                sourceTenant, sinkTenant, ExplicitClasses ?? Array.Empty<string>(), cron, existingNames, sinkCapabilities);
+
+        // ENTRA-SYNC-FIDELITY-01: a project made from a blueprint carries the blueprint's name and description.
+        // It used to get the generic "<source> to <target> (Full) #3", so on the list it could not be told apart
+        // from an auto-generated project, while the confirmation named the blueprint.
+        if (generated.Count == 1)
+        {
+            var project = generated[0].Project;
+            project.Name = BlueprintProjectName(Name, sourceTenant.Name, existingNames);
+            project.Description = Description;
+        }
+        return generated;
+    }
+
+    /// <summary>
+    /// "<blueprint> (<source connection>)", with " #2", " #3" ... when a project of that name already exists, the
+    /// same rule the generator uses for its own names.
+    /// </summary>
+    public static string BlueprintProjectName(string blueprintName, string sourceName, IReadOnlyCollection<string> existingNames)
+    {
+        var baseName = $"{blueprintName} ({sourceName})";
+        var taken = new HashSet<string>(existingNames, StringComparer.OrdinalIgnoreCase);
+        if (!taken.Contains(baseName)) return baseName;
+        var n = 2;
+        while (taken.Contains($"{baseName} #{n}")) n++;
+        return $"{baseName} #{n}";
     }
 }
 

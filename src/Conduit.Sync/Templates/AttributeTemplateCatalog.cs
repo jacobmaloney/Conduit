@@ -724,6 +724,13 @@ public static class AttributeTemplateCatalog
             E("mailNickname", "mailNickname", sinkOnly: true),
             E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sinkOnly: true),
             E("msExchRecipientTypeDetails", "msExchRecipientTypeDetails", sinkOnly: true),
+            // ENTRA-SYNC-FIDELITY-01: what kind of Entra group it is (security, Microsoft 365, mail-enabled security,
+            // dynamic). The Entra template has carried these three since the start, but with no row here the resolver
+            // dropped them on every run (the first live run logged it). SINK-ONLY: IdentityCenter reads them and never
+            // writes a group's kind back to a directory.
+            E("SecurityEnabled", "SecurityEnabled", false, "Boolean", sinkOnly: true),
+            E("GroupTypes", "GroupTypes", sinkOnly: true),
+            E("MailEnabled", "MailEnabled", false, "Boolean", sinkOnly: true),
         };
 
         // ─────────────────────────────── EntraID ────────────────────────────────
