@@ -573,9 +573,10 @@ public sealed class EntraIDSource : IConnectorSource
     {
         spec = GraphCollections.Resolve(objectClass, scope.StepConfiguration, out var error)
                ?? throw new InvalidOperationException(error);
-        var scopeHint = GraphCollections.Find(objectClass)?.Scope ?? "the permission this Graph path needs";
+        var entry = GraphCollections.Find(objectClass);
+        var scopeHint = entry?.Scope ?? "the permission this Graph path needs";
         reader = new GraphCollectionReader(client, _logger);
-        return reader.ReadAsync(objectClass, spec, scopeHint, CancellationToken.None);
+        return reader.ReadAsync(objectClass, spec, scopeHint, CancellationToken.None, entry?.Licence);
     }
 
     /// <summary>

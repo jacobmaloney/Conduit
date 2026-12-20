@@ -30,7 +30,9 @@ internal static class GraphRead
 
     /// <summary>True when Graph refused the call because the tenant lacks the Entra ID P1/P2 licence it needs.</summary>
     public static bool IsPremiumLicenseMissing(Microsoft.Graph.Models.ODataErrors.ODataError ex) =>
-        string.Equals(ex.Error?.Code, PremiumLicenseMissingCode, StringComparison.OrdinalIgnoreCase);
+        string.Equals(ex.Error?.Code, PremiumLicenseMissingCode, StringComparison.OrdinalIgnoreCase)
+        // GRAPH-COLLECTION-01, first live run: PIM answers 400 AadPremiumLicenseRequired for the same cause.
+        || string.Equals(ex.Error?.Code, "AadPremiumLicenseRequired", StringComparison.OrdinalIgnoreCase);
 
     /// <summary>
     /// Why Graph refused a read, in words an admin can act on: the missing licence when that is the cause,

@@ -51,7 +51,7 @@ internal sealed class GraphCollectionReader
 
     public async IAsyncEnumerable<ConnectorObject> ReadAsync(
         string objectClass, GraphCollectionSpec spec, string scopeHint,
-        [EnumeratorCancellation] CancellationToken cancellationToken)
+        [EnumeratorCancellation] CancellationToken cancellationToken, string? licence = null)
     {
         string? url = GraphCollections.UrlFor(spec);
         var pages = 0;
@@ -69,9 +69,13 @@ internal sealed class GraphCollectionReader
             {
                 doc = await GetAsync(url, cancellationToken);
             }
-            catch (ODataError ex) when (IsForbidden(ex))
+            catch (ODataError ex) when (IsForbidden(ex) || IsPremiumLicenseMissing(ex))
             {
-                var reason = RefusalReason(ex, scopeHint);
+                // A plain 403 cannot say whether the permission or a licence is missing. When the collection is known
+                // to need a licence, both are named: on the first live run every "lacks scope" here was a licence.
+                var reason = !IsPremiumLicenseMissing(ex) && licence is not null
+                    ? $"Graph refused it: the tenant may lack {licence}, or the app registration lacks Graph scope {scopeHint}"
+                    : RefusalReason(ex, scopeHint);
                 _logger.LogWarning("EntraID: skipping {ObjectClass} ({Path}): {Reason} (403)", objectClass, spec.Path, reason);
                 await SkipToRunLogAsync(objectClass, reason);
                 yield break;

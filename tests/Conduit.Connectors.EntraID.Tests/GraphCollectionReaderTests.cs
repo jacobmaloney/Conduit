@@ -109,6 +109,35 @@ public class GraphCollectionReaderTests
     }
 
     [Fact]
+    public async Task A_premium_licence_refusal_sent_as_400_is_a_skip_not_a_failure()
+    {
+        var (reader, _) = NewReader(_ => (HttpStatusCode.BadRequest,
+            """{"error":{"code":"AadPremiumLicenseRequired","message":"needs P2"}}"""));
+        var rows = await ReadAll(reader, "graph.roleeligibility", "/roleManagement/directory/roleEligibilitySchedules");
+        Assert.Empty(rows);
+        Assert.False(reader.Complete);
+    }
+
+    [Fact]
+    public async Task A_plain_403_on_a_collection_that_needs_a_licence_names_the_licence_and_the_scope()
+    {
+        var graph = new FakeGraph(_ => (HttpStatusCode.Forbidden, """{"error":{"code":"Forbidden","message":"no"}}"""));
+        var reader = new GraphCollectionReader(new GraphServiceClient(new HttpClient(graph)), NullLogger.Instance);
+        var lines = new List<string>();
+        SourceRunLogContext.Append = (_, m) => { lines.Add(m); return Task.CompletedTask; };
+        try
+        {
+            var spec = new GraphCollectionSpec("/security/alerts_v2", "v1.0", null, null);
+            await foreach (var _ in reader.ReadAsync("graph.securityalerts", spec, "SecurityAlert.Read.All",
+                               CancellationToken.None, "Microsoft Defender")) { }
+            var line = Assert.Single(lines);
+            Assert.Contains("may lack Microsoft Defender", line);
+            Assert.Contains("SecurityAlert.Read.All", line);
+        }
+        finally { SourceRunLogContext.Append = null; }
+    }
+
+    [Fact]
     public async Task A_path_graph_does_not_know_fails_the_step_with_graph_s_own_words()
     {
         var (reader, _) = NewReader(_ => (HttpStatusCode.BadRequest,

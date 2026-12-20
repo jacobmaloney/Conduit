@@ -60,7 +60,7 @@ public static class GraphCollections
         // Sign-in policy
         new GraphCollection("namedlocations", "Named locations", "/identity/conditionalAccess/namedLocations", "Policy.Read.All", "Microsoft Entra ID P1", "Policy"),
         new GraphCollection("authstrengths", "Authentication strengths", "/policies/authenticationStrengthPolicies", "Policy.Read.All", null, "Policy"),
-        new GraphCollection("authmethods", "Authentication methods policy", "/policies/authenticationMethodsPolicy/authenticationMethodConfigurations", "Policy.Read.All", null, "Policy"),
+        new GraphCollection("authmethods", "Authentication methods policy", "/policies/authenticationMethodsPolicy", "Policy.Read.All", null, "Policy"),
         new GraphCollection("authorizationpolicy", "Tenant authorization settings", "/policies/authorizationPolicy", "Policy.Read.All", null, "Policy"),
         new GraphCollection("securitydefaults", "Security defaults", "/policies/identitySecurityDefaultsEnforcementPolicy", "Policy.Read.All", null, "Policy"),
         new GraphCollection("adminconsentpolicy", "Admin consent request settings", "/policies/adminConsentRequestPolicy", "Policy.Read.All", null, "Policy"),
