@@ -89,6 +89,30 @@ internal static class GraphRead
         Conduit.Sync.Orchestration.SourceRunLogContext.LogAsync(
             "Warning", $"EntraID: {objectClass} was not read: {reason}.");
 
+    /// <summary>
+    /// A GET of any Graph URL as JSON, through the client's own pipeline (its token, throttling and retry). A Graph
+    /// error arrives as an <see cref="Microsoft.Graph.Models.ODataErrors.ODataError"/>, so <see cref="IsForbidden"/>
+    /// and <see cref="RefusalReason"/> apply. Shared by the Graph collection reader and the licence reader
+    /// (LICENSE-RENEWALS-01).
+    /// </summary>
+    public static async Task<System.Text.Json.JsonDocument?> GetJsonAsync(
+        Microsoft.Graph.GraphServiceClient client, string url, System.Threading.CancellationToken cancellationToken)
+    {
+        var request = new Microsoft.Kiota.Abstractions.RequestInformation
+        {
+            HttpMethod = Microsoft.Kiota.Abstractions.Method.GET,
+            URI = new Uri(url)
+        };
+        request.Headers.Add("Accept", "application/json");
+        var errors = new Dictionary<string, Microsoft.Kiota.Abstractions.Serialization.ParsableFactory<Microsoft.Kiota.Abstractions.Serialization.IParsable>>
+        {
+            ["XXX"] = Microsoft.Graph.Models.ODataErrors.ODataError.CreateFromDiscriminatorValue
+        };
+        await using var stream = await client.RequestAdapter.SendPrimitiveAsync<System.IO.Stream>(request, errors, cancellationToken);
+        if (stream is null) return null;
+        return await System.Text.Json.JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+    }
+
     /// <summary>A date in UTC ISO 8601: IdentityCenter's import drops an offset rather than applying it.</summary>
     public static string? Utc(DateTimeOffset? value) => value?.UtcDateTime.ToString("o");
 }

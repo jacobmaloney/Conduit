@@ -86,6 +86,10 @@ internal sealed class EntraLicenseSource
             yield break;
         }
 
+        // LICENSE-RENEWALS-01: each product's trial flag, status and next renewal or end date, from the tenant's
+        // subscriptions. Optional: a refusal skips these facts with a warning in the run log; the licences still sync.
+        var subscriptions = await ReadSubscriptionsAsync(cancellationToken);
+
         // 2) Per-user assignedLicenses, paged. A 403 here aborts (no assignments to emit).
         UserCollectionResponse? page = null;
         if (!await TryAsync(
@@ -120,7 +124,7 @@ internal sealed class EntraLicenseSource
                     }
                     emitted++;
                     assignedSkus.Add(skuId);
-                    yield return Build(u, skuId, pool);
+                    yield return WithSubscription(Build(u, skuId, pool), skuId, subscriptions);
                 }
                 if (capped) break;
             }
@@ -143,7 +147,77 @@ internal sealed class EntraLicenseSource
         // IdentityCenter. One pool-only row each: no user, so IdentityCenter upserts the pool and records no assignment.
         foreach (var (skuId, pool) in pools)
             if (!assignedSkus.Contains(skuId))
-                yield return BuildPoolOnly(skuId, pool);
+                yield return WithSubscription(BuildPoolOnly(skuId, pool), skuId, subscriptions);
+    }
+
+    /// <summary>What the tenant's subscriptions say about one product (all its subscriptions together).</summary>
+    internal sealed record SubscriptionFacts(bool IsTrial, string Status, DateTime? NextLifecycleAtUtc);
+
+    private async Task<Dictionary<string, SubscriptionFacts>> ReadSubscriptionsAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var doc = await GetJsonAsync(_client, "https://graph.microsoft.com/v1.0/directory/subscriptions", cancellationToken);
+            return doc is null ? new() : ParseSubscriptions(doc.RootElement);
+        }
+        catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsForbidden(ex))
+        {
+            var reason = RefusalReason(ex, "LicenseAssignment.Read.All or Directory.Read.All");
+            _logger.LogWarning("EntraID license: trial and renewal dates not read: {Reason}", reason);
+            await Conduit.Sync.Orchestration.SourceRunLogContext.LogAsync("Warning",
+                $"EntraID: licence trial and renewal dates were not read: {reason}. The licences still sync.");
+            return new();
+        }
+    }
+
+    // Worst first: a product with one suspended subscription is suspended, whatever its others say.
+    private static readonly string[] StatusSeverity = { "Deleted", "LockedOut", "Suspended", "Warning", "Enabled" };
+
+    /// <summary>
+    /// Folds /directory/subscriptions into one fact per SKU: a trial when any of its subscriptions is a trial, the
+    /// worst status, and the EARLIEST next renewal or end date (the one that needs attention first).
+    /// </summary>
+    internal static Dictionary<string, SubscriptionFacts> ParseSubscriptions(System.Text.Json.JsonElement root)
+    {
+        var result = new Dictionary<string, SubscriptionFacts>(StringComparer.OrdinalIgnoreCase);
+        if (!root.TryGetProperty("value", out var value) || value.ValueKind != System.Text.Json.JsonValueKind.Array)
+            return result;
+        foreach (var s in value.EnumerateArray())
+        {
+            var skuId = s.TryGetProperty("skuId", out var k) ? k.GetString() : null;
+            if (string.IsNullOrEmpty(skuId)) continue;
+            var trial = s.TryGetProperty("isTrial", out var t) && t.ValueKind == System.Text.Json.JsonValueKind.True;
+            var status = s.TryGetProperty("status", out var st) && st.ValueKind == System.Text.Json.JsonValueKind.String
+                ? st.GetString() ?? "Enabled" : "Enabled";
+            DateTime? next = s.TryGetProperty("nextLifecycleDateTime", out var n) && n.ValueKind == System.Text.Json.JsonValueKind.String
+                && DateTimeOffset.TryParse(n.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.AssumeUniversal, out var dto)
+                ? dto.UtcDateTime : null;
+
+            if (result.TryGetValue(skuId, out var prior))
+            {
+                var worse = Array.IndexOf(StatusSeverity, status) is var a && Array.IndexOf(StatusSeverity, prior.Status) is var b
+                            && a >= 0 && (b < 0 || a < b) ? status : prior.Status;
+                var earliest = prior.NextLifecycleAtUtc is null ? next
+                    : next is null ? prior.NextLifecycleAtUtc
+                    : (next < prior.NextLifecycleAtUtc ? next : prior.NextLifecycleAtUtc);
+                result[skuId] = new SubscriptionFacts(prior.IsTrial || trial, worse, earliest);
+            }
+            else
+            {
+                result[skuId] = new SubscriptionFacts(trial, status, next);
+            }
+        }
+        return result;
+    }
+
+    private static ConnectorObject WithSubscription(ConnectorObject o, string skuId, Dictionary<string, SubscriptionFacts> subscriptions)
+    {
+        if (!subscriptions.TryGetValue(skuId, out var f)) return o;
+        o.Attributes["SubscriptionIsTrial"] = f.IsTrial ? "true" : "false";
+        o.Attributes["SubscriptionStatus"] = f.Status;
+        if (f.NextLifecycleAtUtc is { } next)
+            o.Attributes["SubscriptionNextLifecycleAt"] = next.ToString("o", CultureInfo.InvariantCulture);
+        return o;
     }
 
     /// <summary>A product with no assignment: the pool's fields only, keyed by the SKU.</summary>

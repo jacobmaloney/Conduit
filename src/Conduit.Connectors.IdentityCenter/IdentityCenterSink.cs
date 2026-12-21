@@ -1175,7 +1175,12 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
             UserPrincipalName = LookupAttr(o, "UserPrincipalName"),
             UserSourceUniqueId = LookupAttr(o, "UserSourceUniqueId"),
             AssignedAt = ParseNullableDateTime(LookupAttr(o, "AssignedAt")),
-            AssignmentSource = LookupAttr(o, "AssignmentSource")
+            AssignmentSource = LookupAttr(o, "AssignmentSource"),
+            // LICENSE-RENEWALS-01: the product's trial flag, status and next renewal or end date (pool-level, the same
+            // on every row of a SKU). Absent when the tenant's subscriptions could not be read.
+            SubscriptionIsTrial = LookupAttr(o, "SubscriptionIsTrial") is { } trial ? string.Equals(trial, "true", StringComparison.OrdinalIgnoreCase) : (bool?)null,
+            SubscriptionStatus = LookupAttr(o, "SubscriptionStatus"),
+            SubscriptionNextLifecycleAt = ParseNullableDateTime(LookupAttr(o, "SubscriptionNextLifecycleAt"))
         };
     }
 

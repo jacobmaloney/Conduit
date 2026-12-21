@@ -136,18 +136,8 @@ internal sealed class GraphCollectionReader
         Complete = true;
     }
 
-    private async Task<JsonDocument?> GetAsync(string url, CancellationToken cancellationToken)
-    {
-        var request = new RequestInformation { HttpMethod = Method.GET, URI = new Uri(url) };
-        request.Headers.Add("Accept", "application/json");
-        var errors = new Dictionary<string, ParsableFactory<IParsable>>
-        {
-            ["XXX"] = ODataError.CreateFromDiscriminatorValue
-        };
-        await using var stream = await _client.RequestAdapter.SendPrimitiveAsync<Stream>(request, errors, cancellationToken);
-        if (stream is null) return null;
-        return await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-    }
+    private Task<JsonDocument?> GetAsync(string url, CancellationToken cancellationToken) =>
+        GetJsonAsync(_client, url, cancellationToken);
 
     private static string? NextLink(JsonElement root) =>
         root.TryGetProperty("@odata.nextLink", out var n) && n.ValueKind == JsonValueKind.String ? n.GetString() : null;

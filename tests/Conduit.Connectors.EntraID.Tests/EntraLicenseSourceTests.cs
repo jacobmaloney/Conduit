@@ -156,4 +156,53 @@ public class EntraLicenseSourceTests
         Assert.False(poolOnly.Attributes.ContainsKey("UserSourceUniqueId"));
         Assert.False(poolOnly.Attributes.ContainsKey("UserPrincipalName"));
     }
+
+    // ─── LICENSE-RENEWALS-01: trial, status and next renewal or end, per product ──
+
+    [Fact]
+    public void Subscriptions_fold_per_product_to_any_trial_the_worst_status_and_the_earliest_date()
+    {
+        using var doc = System.Text.Json.JsonDocument.Parse("""
+            {"value":[
+             {"skuId":"A","isTrial":true,"status":"Enabled","nextLifecycleDateTime":"2027-01-18T09:12:48Z"},
+             {"skuId":"B","isTrial":false,"status":"Enabled","nextLifecycleDateTime":"2027-03-28T00:00:00Z"},
+             {"skuId":"B","isTrial":false,"status":"Warning","nextLifecycleDateTime":"2027-02-01T00:00:00Z"},
+             {"skuId":"C","isTrial":false,"status":"Enabled"}]}
+            """);
+        var facts = EntraLicenseSource.ParseSubscriptions(doc.RootElement);
+
+        Assert.True(facts["A"].IsTrial);
+        Assert.Equal(new DateTime(2027, 1, 18, 9, 12, 48, DateTimeKind.Utc), facts["A"].NextLifecycleAtUtc);
+        Assert.False(facts["B"].IsTrial);
+        Assert.Equal("Warning", facts["B"].Status);
+        Assert.Equal(new DateTime(2027, 2, 1, 0, 0, 0, DateTimeKind.Utc), facts["B"].NextLifecycleAtUtc);
+        Assert.Null(facts["C"].NextLifecycleAtUtc);
+    }
+
+    [Fact]
+    public async Task Every_row_of_a_product_carries_its_trial_and_renewal_and_a_refusal_still_syncs_the_licences()
+    {
+        const string intune = "061f9ace-7d42-4136-88ac-31dc755f143f";
+        HttpResponseMessage Skus() => Json($$$"""{"value":[{"skuId":"{{{intune}}}","skuPartNumber":"INTUNE_A","consumedUnits":0,"prepaidUnits":{"enabled":25,"warning":0,"suspended":0}}]}""");
+        async Task<List<ConnectorObject>> Read(Func<HttpRequestMessage, HttpResponseMessage?> subs)
+        {
+            var handler = new CannedHandler(req =>
+                req.RequestUri!.AbsolutePath.Contains("subscribedSkus", StringComparison.OrdinalIgnoreCase) ? Skus()
+                : req.RequestUri!.AbsolutePath.Contains("directory/subscriptions", StringComparison.OrdinalIgnoreCase) ? subs(req)!
+                : Json("""{"value":[]}"""));
+            var source = new EntraLicenseSource(new GraphServiceClient(new HttpClient(handler)), NullLogger.Instance);
+            var rows = new List<ConnectorObject>();
+            await foreach (var o in source.ReadAsync(new SyncProjectScope(), CancellationToken.None)) rows.Add(o);
+            return rows;
+        }
+
+        var row = Assert.Single(await Read(_ => Json($$$"""{"value":[{"skuId":"{{{intune}}}","isTrial":true,"status":"Enabled","nextLifecycleDateTime":"2027-01-18T09:12:48Z"}]}""")));
+        Assert.Equal("true", row.Attributes["SubscriptionIsTrial"]);
+        Assert.Equal("Enabled", row.Attributes["SubscriptionStatus"]);
+        Assert.Equal("2027-01-18T09:12:48.0000000Z", row.Attributes["SubscriptionNextLifecycleAt"]);
+
+        var refused = Assert.Single(await Read(_ => Forbidden()));
+        Assert.False(refused.Attributes.ContainsKey("SubscriptionIsTrial"));   // the pool still syncs, without the facts
+        Assert.Equal("25", refused.Attributes["TotalUnits"]);
+    }
 }
