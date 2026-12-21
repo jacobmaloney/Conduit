@@ -16,10 +16,13 @@ namespace Conduit.Web.Services;
 ///   0  This job server's own switch (<see cref="EntraWriteSwitch"/>): off until an administrator here switches it on.
 ///      A credential stored for reading a tenant changes nothing in it until then.
 ///   1  Strict typed parse; over 16 KB fails; schemaVersion must be 1.
-///   2  Closed operation list: Enable, Disable, AddGroupMember, RemoveGroupMember. Anything else is refused by name.
+///   2  Closed operation list: Enable, Disable, AddGroupMember, RemoveGroupMember, SetAttributes. Anything else is
+///      refused by name. SetAttributes takes a closed list of plain attributes per class (<see cref="EntraWriteGate.UserAttributes"/>,
+///      <see cref="EntraWriteGate.GroupAttributes"/>): never a sign-in name, a mail address or a password.
 ///      Owners, client secrets, consents, roles and licences are NOT here: they are not sent until each has its own
 ///      check on this side.
-///   3  The class must fit the operation: Enable and Disable take a user; the membership pair takes a group.
+///   3  The class must fit the operation: Enable and Disable take a user; the membership pair takes a group;
+///      SetAttributes takes either.
 ///   4  Credentials are Conduit's: sourceConnectionName -> Conduit tenant -> 'entraid' credential, and that tenant
 ///      must be an Entra connection. Fail closed.
 ///   5  Group check, read live from Entra before a member is added or removed (<see cref="EntraWriteGate.CheckGroup"/>):
@@ -28,6 +31,9 @@ namespace Conduit.Web.Services;
 ///      Account check, read live before an account is switched on or off (<see cref="EntraWriteGate.CheckAccount"/>):
 ///      an account that holds an admin role, itself or through a group that can hold one, is refused, and so is one
 ///      whose roles cannot be read. An administrator's account is switched on or off in Entra, by an administrator.
+///      Before attributes are changed the same live reads run (<see cref="EntraWriteGate.CheckAccountEdit"/>,
+///      <see cref="EntraWriteGate.CheckGroupEdit"/>): an administrator's account, a group that can hold admin roles,
+///      and anything synced from on-premises are refused.
 ///   6  Never throws to the caller; never logs the payload; Graph error text never crosses back.
 ///   7  Every change writes a structured audit line (command id, operation, target, Conduit tenant, outcome).
 /// </summary>
@@ -143,6 +149,40 @@ public sealed class EntraAgentWriteExecutor
                         ? $"Removed [{member}] from the Entra group [{facts!.DisplayName}]."
                         : $"[{member}] was not a member of the Entra group [{facts!.DisplayName}].");
                 }
+                case EntraWriteGate.OpSetAttributes:
+                {
+                    var isGroup = string.Equals(payload.ObjectClass?.Trim(), "group", StringComparison.OrdinalIgnoreCase);
+                    var patch = EntraWriteGate.BuildPatch(isGroup, payload.Attributes!);
+                    string? name;
+                    string? editRefusal;
+                    // (5) Read the object live before any of its attributes change.
+                    if (isGroup)
+                    {
+                        var live = await writer.GetGroupFactsAsync(target, ct);
+                        editRefusal = EntraWriteGate.CheckGroupEdit(live);
+                        name = live?.DisplayName;
+                    }
+                    else
+                    {
+                        var live = await writer.GetAccountFactsAsync(target, ct);
+                        editRefusal = EntraWriteGate.CheckAccountEdit(live);
+                        name = live?.DisplayName;
+                    }
+                    if (editRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + editRefusal);
+                        return (false, editRefusal);
+                    }
+                    // The audit line names the attributes, never their values.
+                    var names = string.Join(", ", patch.Keys);
+                    Audit(commandId, op, target, null, tenantId.Value, "sending " + names);
+                    if (isGroup) await writer.SetGroupAttributesAsync(target, patch, ct);
+                    else await writer.SetUserAttributesAsync(target, patch, ct);
+                    Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                    return (true, isGroup
+                        ? $"Updated {names} on the Entra group [{name}]."
+                        : $"Updated {names} on the Entra account [{name}].");
+                }
                 default:
                     return (false, $"ApplyEntraWrite: operation '{op}' is not allowed.");
             }
@@ -181,10 +221,120 @@ public static class EntraWriteGate
     public const string OpDisable = "Disable";
     public const string OpAddMember = "AddGroupMember";
     public const string OpRemoveMember = "RemoveGroupMember";
+    public const string OpSetAttributes = "SetAttributes";
+
+    /// <summary>
+    /// The account attributes this job server changes, by the directory name IdentityCenter sends, with the Graph
+    /// property each one is. Closed: a sign-in name, a mail address, a mail nickname and anything else not listed is
+    /// refused by name. IdentityCenter holds the same list (EntraAgentRoute).
+    ///
+    /// The mobile and office phone are NOT here, on purpose: Entra can send a password reset code to the phone on an
+    /// account's profile, so whoever can set that number can take the account over, and the live check cannot see
+    /// every kind of administrator (a role that is only eligible, an owner of an app). They are changed in Entra.
+    /// </summary>
+    public static readonly IReadOnlyDictionary<string, string> UserAttributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["displayName"] = "displayName",
+        ["givenName"] = "givenName",
+        ["sn"] = "surname",
+        ["department"] = "department",
+        ["title"] = "jobTitle",
+        ["company"] = "companyName",
+        ["facsimileTelephoneNumber"] = "faxNumber",
+        ["streetAddress"] = "streetAddress",
+        ["l"] = "city",
+        ["st"] = "state",
+        ["postalCode"] = "postalCode",
+        ["co"] = "country",
+        ["physicalDeliveryOfficeName"] = "officeLocation",
+        ["employeeID"] = "employeeId",
+        ["employeeType"] = "employeeType",
+    };
+
+    /// <summary>The group attributes this job server changes. A group's mail address and its kind are not among them.</summary>
+    public static readonly IReadOnlyDictionary<string, string> GroupAttributes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+    {
+        ["displayName"] = "displayName",
+        ["description"] = "description",
+    };
+
+    public const int MaxAttributes = 20;
+    public const int MaxValueLength = 256;
+    public const int MaxDescriptionLength = 1024;
+
+    /// <summary>Null when the attribute set may be sent for the class; otherwise the refusal.</summary>
+    public static string? CheckAttributes(bool isGroup, IReadOnlyDictionary<string, string?>? attributes)
+    {
+        if (attributes is null || attributes.Count == 0) return "ApplyEntraWrite: SetAttributes names no attribute.";
+        if (attributes.Count > MaxAttributes) return $"ApplyEntraWrite: SetAttributes takes at most {MaxAttributes} attributes.";
+        var allowed = isGroup ? GroupAttributes : UserAttributes;
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (name, value) in attributes)
+        {
+            if (string.IsNullOrEmpty(name) || !allowed.TryGetValue(name, out var graph))
+                return $"ApplyEntraWrite: refused: '{name}' is not an attribute this job server changes on {(isGroup ? "a group" : "an account")}.";
+            if (!seen.Add(graph)) return $"ApplyEntraWrite: refused: '{name}' is named twice.";
+            var cap = graph == "description" ? MaxDescriptionLength : MaxValueLength;
+            if (value is { Length: > 0 })
+            {
+                if (value.Length > cap) return $"ApplyEntraWrite: refused: the value of '{name}' is longer than {cap} characters.";
+                foreach (var ch in value)
+                {
+                    if (char.IsControl(ch)) return $"ApplyEntraWrite: refused: the value of '{name}' holds a control character.";
+                    // Characters that are not shown, or that reverse the reading order, make one name pass for another.
+                    if (char.GetUnicodeCategory(ch) == System.Globalization.UnicodeCategory.Format)
+                        return $"ApplyEntraWrite: refused: the value of '{name}' holds a character that is not shown.";
+                }
+            }
+            if (graph == "displayName" && string.IsNullOrWhiteSpace(value))
+                return "ApplyEntraWrite: refused: a display name cannot be emptied.";
+        }
+        return null;
+    }
+
+    /// <summary>
+    /// The Graph patch for a checked attribute set: Graph property name to value. An empty value clears the property (null).
+    /// </summary>
+    public static Dictionary<string, object?> BuildPatch(bool isGroup, IReadOnlyDictionary<string, string?> attributes)
+    {
+        var allowed = isGroup ? GroupAttributes : UserAttributes;
+        var patch = new Dictionary<string, object?>(StringComparer.Ordinal);
+        foreach (var (name, value) in attributes)
+        {
+            var graph = allowed[name];
+            patch[graph] = string.IsNullOrEmpty(value) ? null : value;
+        }
+        return patch;
+    }
+
+    /// <summary>The live account check before its attributes change. Null when the change may proceed; otherwise the refusal.</summary>
+    public static string? CheckAccountEdit(EntraDirectoryWriter.AccountFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        // An administrator's name and details are what people trust when they act on a request: they stay in Entra.
+        if (live.HoldsAdminRole)
+            return "ApplyEntraWrite: refused: this account holds an admin role. Change an administrator's details in Microsoft Entra.";
+        if (live.InAdminRoleGroup)
+            return "ApplyEntraWrite: refused: this account is in a group that can be given admin roles. Change its details in Microsoft Entra.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this account is synced from on-premises Active Directory; change it there.";
+        return null;
+    }
+
+    /// <summary>The live group check before its name or description changes. Null when the change may proceed; otherwise the refusal.</summary>
+    public static string? CheckGroupEdit(EntraDirectoryWriter.GroupFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the group was not found in Entra.";
+        if (live.IsAssignableToRole == true)
+            return "ApplyEntraWrite: refused: this group can be given admin roles, so it is not changed from here.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this group is synced from on-premises Active Directory; change it there.";
+        return null;
+    }
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -237,6 +387,13 @@ public static class EntraWriteGate
                 return (null, "ApplyEntraWrite: memberObjectGuid is not a valid id.");
             if (string.Equals(p.MemberObjectGuid, p.ObjectGuid, StringComparison.OrdinalIgnoreCase))
                 return (null, "ApplyEntraWrite: a group cannot be a member of itself.");
+        }
+        else if (op == OpSetAttributes)
+        {
+            var isGroup = string.Equals(cls, "group", StringComparison.OrdinalIgnoreCase);
+            if (!isGroup && !string.Equals(cls, "user", StringComparison.OrdinalIgnoreCase))
+                return (null, $"ApplyEntraWrite: {op} applies to a user account or a group, not to '{p.ObjectClass}'.");
+            if (CheckAttributes(isGroup, p.Attributes) is { } attributeRefusal) return (null, attributeRefusal);
         }
         else if (!string.Equals(cls, "user", StringComparison.OrdinalIgnoreCase))
         {
@@ -291,4 +448,6 @@ public sealed class ApplyEntraWritePayload
     [JsonPropertyName("memberDisplayName")] public string? MemberDisplayName { get; set; }
     /// <summary>When the membership ends. IdentityCenter keeps and enforces it and reads it back at settlement; it is not sent to Entra.</summary>
     [JsonPropertyName("icMembershipExpiresAt")] public string? IcMembershipExpiresAt { get; set; }
+    /// <summary>SetAttributes only: directory attribute name to its new value; an empty or null value clears it.</summary>
+    [JsonPropertyName("attributes")] public Dictionary<string, string?>? Attributes { get; set; }
 }

@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Linq;
 using System.Text.RegularExpressions;
 using System.Threading;
@@ -14,8 +15,8 @@ namespace Conduit.Connectors.EntraID;
 /// ENTRA-WRITE-VIA-AGENT-01: the only code that sends a directory change IdentityCenter asked for to Microsoft Graph:
 /// switch an account on or off, add a member to a group, remove one. The executor in Conduit.Web owns every
 /// trust-boundary check (operation list, class, the live group check); this class validates the ids again and makes
-/// the call. Needs User.ReadWrite.All (accountEnabled), GroupMember.ReadWrite.All (members) and Directory.Read.All
-/// (the live checks).
+/// the call. Needs User.ReadWrite.All (accountEnabled, account attributes), GroupMember.ReadWrite.All (members),
+/// Group.ReadWrite.All (a group's name and description) and Directory.Read.All (the live checks).
 /// </summary>
 public sealed class EntraDirectoryWriter
 {
@@ -90,7 +91,7 @@ public sealed class EntraDirectoryWriter
     }
 
     /// <summary>What the account check needs to know about an account, read live before it is switched on or off.</summary>
-    public sealed record AccountFacts(string? DisplayName, bool HoldsAdminRole, bool InAdminRoleGroup);
+    public sealed record AccountFacts(string? DisplayName, bool HoldsAdminRole, bool InAdminRoleGroup, bool SyncedFromOnPremises = false);
 
     /// <summary>
     /// The account as Entra has it now, with every group and role it is in, directly or through another group; null
@@ -100,11 +101,13 @@ public sealed class EntraDirectoryWriter
     {
         Require(userId, "account");
         string? name;
+        bool synced;
         try
         {
-            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName" }, ct);
+            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "onPremisesSyncEnabled" }, ct);
             if (u is null) return null;
             name = u.DisplayName;
+            synced = u.OnPremisesSyncEnabled == true;
         }
         catch (ODataError e) when (e.ResponseStatusCode == 404)
         {
@@ -123,7 +126,7 @@ public sealed class EntraDirectoryWriter
             if (string.IsNullOrEmpty(page.OdataNextLink)) break;
             page = await _client.Users[userId].TransitiveMemberOf.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
         }
-        return new AccountFacts(name, role, roleGroup);
+        return new AccountFacts(name, role, roleGroup, synced);
     }
 
     public Task SetAccountEnabledAsync(string userId, bool enabled, CancellationToken ct)
@@ -131,6 +134,49 @@ public sealed class EntraDirectoryWriter
         Require(userId, "account");
         return _client.Users[userId].PatchAsync(new User { AccountEnabled = enabled }, cancellationToken: ct);
     }
+
+    // The Graph properties this writer will patch. The executor's gate maps and checks the names IdentityCenter
+    // sent; this is the second, independent list, so a property is sent only when both agree.
+    private static readonly HashSet<string> UserProperties = new(StringComparer.Ordinal)
+    {
+        "displayName", "givenName", "surname", "department", "jobTitle", "companyName",
+        "faxNumber", "streetAddress", "city", "state", "postalCode", "country", "officeLocation", "employeeId", "employeeType",
+    };
+
+    private static readonly HashSet<string> GroupProperties = new(StringComparer.Ordinal) { "displayName", "description" };
+
+    /// <summary>Patches the named Graph properties of an account. A null value clears the property.</summary>
+    public Task SetUserAttributesAsync(string userId, IReadOnlyDictionary<string, object?> patch, CancellationToken ct)
+    {
+        Require(userId, "account");
+        return _client.Users[userId].PatchAsync(new User { AdditionalData = CheckedPatch(patch, UserProperties) }, cancellationToken: ct);
+    }
+
+    /// <summary>Patches a group's name or description. A null description clears it.</summary>
+    public Task SetGroupAttributesAsync(string groupId, IReadOnlyDictionary<string, object?> patch, CancellationToken ct)
+    {
+        Require(groupId, "group");
+        return _client.Groups[groupId].PatchAsync(new Microsoft.Graph.Models.Group { AdditionalData = CheckedPatch(patch, GroupProperties) }, cancellationToken: ct);
+    }
+
+    /// <summary>The patch as Graph is sent it, refused when it is empty or names a property outside the list.</summary>
+    public static IDictionary<string, object> CheckedPatch(IReadOnlyDictionary<string, object?> patch, IReadOnlySet<string> allowed)
+    {
+        if (patch is null || patch.Count == 0) throw new EntraWriteRejectedException("no attribute was named.");
+        var body = new Dictionary<string, object>(StringComparer.Ordinal);
+        foreach (var (property, value) in patch)
+        {
+            if (!allowed.Contains(property)) throw new EntraWriteRejectedException($"'{property}' is not a property this job server changes.");
+            body[property] = value!;   // a null stays a null: Graph reads it as "clear this property"
+        }
+        return body;
+    }
+
+    /// <summary>The account properties <see cref="SetUserAttributesAsync"/> takes.</summary>
+    public static IReadOnlySet<string> UserPropertyNames => UserProperties;
+
+    /// <summary>The group properties <see cref="SetGroupAttributesAsync"/> takes.</summary>
+    public static IReadOnlySet<string> GroupPropertyNames => GroupProperties;
 
     private static void Require(string id, string what)
     {
