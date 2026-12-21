@@ -684,6 +684,10 @@ WHERE dp.name = 'guest' AND dperm.permission_name = 'CONNECT' AND dperm.state_de
     {
         if (string.IsNullOrWhiteSpace(raw)) return string.Empty;
         var trimmed = raw.Trim();
+        // SQL-LICENSE-FACTS-01: SQL Server 2025 names its free developer editions "Standard Developer Edition" and
+        // "Enterprise Developer Edition". The prefix match below read them as Standard and Enterprise, so License
+        // Center counted a free development server (the lab's own) as a paid licence. Developer is checked first.
+        if (trimmed.Contains("Developer", StringComparison.OrdinalIgnoreCase)) return "Developer";
         foreach (var known in new[] { "Enterprise", "Standard", "Developer", "Express", "Web", "Workgroup", "Datacenter", "Business Intelligence", "Azure" })
         {
             if (trimmed.StartsWith(known, StringComparison.OrdinalIgnoreCase))

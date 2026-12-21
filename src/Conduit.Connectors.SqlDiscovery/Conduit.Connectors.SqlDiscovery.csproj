@@ -12,6 +12,8 @@
     <!-- SqlAgentWriteExecutor (Conduit.Web) reuses the internal SqlDiscoveryConfigReader
          to obtain the per-connection scan credential the discovery source already uses. -->
     <InternalsVisibleTo Include="Conduit.Web" />
+    <!-- SqlLicenseFactsTests pins the edition normalizer License Center prices by. -->
+    <InternalsVisibleTo Include="Conduit.Web.Tests" />
   </ItemGroup>
 
   <ItemGroup>

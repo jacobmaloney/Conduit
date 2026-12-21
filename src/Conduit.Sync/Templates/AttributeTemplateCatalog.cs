@@ -1845,6 +1845,18 @@ public static class AttributeTemplateCatalog
             E("sqlPrincipalsJson", "sqlPrincipalsJson"),
             E("cpuCores", "cpuCores", false, "Integer"),
             E("memoryGB", "memoryGB", false, "Integer"),
+            // SQL-LICENSE-FACTS-01 (Jacob 2026-12-21): the scanner emitted these, IC's SQL inventory projection reads
+            // them (physical cores and VM type for core licensing, CPU for right-sizing, activity for idle servers),
+            // and the template dropped them, so License Center never saw them.
+            E("sqlVirtualMachineType", "sqlVirtualMachineType"),
+            E("sqlSocketCount", "sqlSocketCount", false, "Integer"),
+            E("sqlCoresPerSocket", "sqlCoresPerSocket", false, "Integer"),
+            E("sqlPhysicalCores", "sqlPhysicalCores", false, "Integer"),
+            E("sqlCpuAvgPercent", "sqlCpuAvgPercent", false, "Integer"),
+            E("sqlCpuPeakPercent", "sqlCpuPeakPercent", false, "Integer"),
+            E("sqlCpuSampleMinutes", "sqlCpuSampleMinutes", false, "Integer"),
+            E("sqlLastUserActivity", "sqlLastUserActivity", false, "DateTime"),
+            E("sqlActiveUserSessions", "sqlActiveUserSessions", false, "Integer"),
             E("ipHostNumber", "ipHostNumber"),
             E("sqlLastScannedAt", "sqlLastScannedAt", false, "DateTime"),
             E("sqlScanStatus", "sqlScanStatus"),
