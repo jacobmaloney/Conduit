@@ -1655,6 +1655,34 @@ END;
 "
             });
 
+            // LICENSE-RENEWALS-01: the Entra licence read now carries each product's trial flag, status and next renewal
+            // or end date, and the licence template maps them. A step's mappings are fixed when it is created, so every
+            // existing Entra licence step with mappings gets the same three rows here; a step without mappings already
+            // passes every field through and is left alone.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 41,
+                Name = "Licence steps map trial and renewal facts",
+                Description = "Adds the SubscriptionIsTrial, SubscriptionStatus and SubscriptionNextLifecycleAt mappings to every existing Entra licence step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.ObjectClass = 'license' AND ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Name, a.Name, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+CROSS JOIN (VALUES ('SubscriptionIsTrial', 1), ('SubscriptionStatus', 2), ('SubscriptionNextLifecycleAt', 3)) a(Name, Ord)
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

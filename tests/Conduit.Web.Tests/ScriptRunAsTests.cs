@@ -684,7 +684,7 @@ public class ScriptRunAsTests
         Assert.Contains("catch (SqlException ex) when (ex.Number is 2627 or 2601)", repository);
 
         var migrator = new Conduit.DataAccess.DatabaseMigrator("Server=offline;Database=offline;", NullLogger<Conduit.DataAccess.DatabaseMigrator>.Instance);
-        var m40 = Assert.Single(migrator.GetRequiredMigrations(new Conduit.DataAccess.SchemaAnalysisResult { CurrentVersion = 39 }));
+        var m40 = Assert.Single(migrator.GetRequiredMigrations(new Conduit.DataAccess.SchemaAnalysisResult { CurrentVersion = 39 }), m => m.Version == 40);
         Assert.Equal(40, m40.Version);
         Assert.Contains("CONSTRAINT [PK_ScriptRunAsUses] PRIMARY KEY CLUSTERED ([SealId])", m40.SqlScript);
         Assert.Contains("IF OBJECT_ID('dbo.ScriptRunAsUses','U') IS NULL", m40.SqlScript);

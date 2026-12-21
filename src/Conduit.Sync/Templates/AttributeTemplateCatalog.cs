@@ -1035,6 +1035,11 @@ public static class AttributeTemplateCatalog
             E("UserPrincipalName", "UserPrincipalName"),
             E("UserSourceUniqueId", "UserSourceUniqueId"),
             E("AssignmentSource", "AssignmentSource"),
+            // LICENSE-RENEWALS-01: the product's trial flag, status and next renewal or end date. Existing licence steps
+            // get these three rows from Conduit migration 41 (a step's mappings are fixed when it is created).
+            E("SubscriptionIsTrial", "SubscriptionIsTrial"),
+            E("SubscriptionStatus", "SubscriptionStatus"),
+            E("SubscriptionNextLifecycleAt", "SubscriptionNextLifecycleAt", false, "DateTime"),
         };
 
         // Entra enterprise-app role-assignment stream (objectClass "approleassignment").
