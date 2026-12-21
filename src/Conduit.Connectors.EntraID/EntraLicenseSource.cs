@@ -99,6 +99,7 @@ internal sealed class EntraLicenseSource
 
         var emitted = 0;
         var capped = false;
+        var assignedSkus = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
 
         while (page?.Value != null)
         {
@@ -118,6 +119,7 @@ internal sealed class EntraLicenseSource
                         break;
                     }
                     emitted++;
+                    assignedSkus.Add(skuId);
                     yield return Build(u, skuId, pool);
                 }
                 if (capped) break;
@@ -129,12 +131,39 @@ internal sealed class EntraLicenseSource
         }
 
         if (capped)
+        {
             _logger.LogWarning(
                 "EntraID license: read CAPPED after {Emitted} assignment(s) (maxObjects={Max}). Some assignments were not emitted this run.",
                 emitted, scope.MaxObjects!.Value);
+            yield break;
+        }
+
+        // LICENSE-ESTATE-01: a product with nothing assigned still exists and still costs money (or is a trial about to).
+        // Pools used to travel only on assignment rows, so a product bought but never assigned never reached
+        // IdentityCenter. One pool-only row each: no user, so IdentityCenter upserts the pool and records no assignment.
+        foreach (var (skuId, pool) in pools)
+            if (!assignedSkus.Contains(skuId))
+                yield return BuildPoolOnly(skuId, pool);
     }
 
-    private readonly record struct PoolInfo(
+    /// <summary>A product with no assignment: the pool's fields only, keyed by the SKU.</summary>
+    internal static ConnectorObject BuildPoolOnly(string skuId, PoolInfo pool)
+    {
+        var attrs = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["objectClass"] = ObjectClassName,
+            ["SkuId"] = skuId,
+            ["SkuName"] = pool.SkuName,
+            ["TotalUnits"] = pool.TotalUnits.ToString(CultureInfo.InvariantCulture),
+            ["ConsumedUnits"] = pool.ConsumedUnits.ToString(CultureInfo.InvariantCulture),
+            ["WarningUnits"] = pool.WarningUnits.ToString(CultureInfo.InvariantCulture),
+            ["SuspendedUnits"] = pool.SuspendedUnits.ToString(CultureInfo.InvariantCulture),
+        };
+        Set(attrs, "SkuPartNumber", pool.SkuPartNumber);
+        return new ConnectorObject { SourceId = "pool:" + skuId, ObjectClass = ObjectClassName, Attributes = attrs };
+    }
+
+    internal readonly record struct PoolInfo(
         string SkuName, string? SkuPartNumber,
         int TotalUnits, int ConsumedUnits, int WarningUnits, int SuspendedUnits);
 

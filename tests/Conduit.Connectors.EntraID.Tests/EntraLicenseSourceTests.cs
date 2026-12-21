@@ -6,6 +6,7 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Conduit.Core.SyncModels;
+using Conduit.Sync.Connectors;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.Graph;
 using Microsoft.Graph.Models;
@@ -121,5 +122,38 @@ public class EntraLicenseSourceTests
 
         Assert.Contains("Organization.Read.All", ex.Message);
         Assert.Contains("subscribedSkus", ex.Message);
+    }
+
+    // ─── LICENSE-ESTATE-01: a product with nothing assigned still reaches IdentityCenter ──
+
+    private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
+    {
+        Content = new StringContent(body, Encoding.UTF8, "application/json")
+    };
+
+    [Fact]
+    public async Task A_product_with_nothing_assigned_is_emitted_once_as_a_pool_without_a_user()
+    {
+        // The lab tenant: Business Basic 5/5 assigned, Intune Plan 1 trial 0/25 assigned.
+        const string basic = "3b555118-da6a-4418-894f-7df1e2096870";
+        const string intune = "061f9ace-7d42-4136-88ac-31dc755f143f";
+        var handler = new CannedHandler(req =>
+            req.RequestUri!.AbsolutePath.Contains("subscribedSkus", StringComparison.OrdinalIgnoreCase)
+                ? Json($$$"""{"value":[{"skuId":"{{{basic}}}","skuPartNumber":"O365_BUSINESS_ESSENTIALS","consumedUnits":1,"prepaidUnits":{"enabled":5,"warning":0,"suspended":0}},{"skuId":"{{{intune}}}","skuPartNumber":"INTUNE_A","consumedUnits":0,"prepaidUnits":{"enabled":25,"warning":0,"suspended":0}}]}""")
+                : Json($$$"""{"value":[{"id":"u1","userPrincipalName":"a@contoso.com","assignedLicenses":[{"skuId":"{{{basic}}}"}],"licenseAssignmentStates":[]}]}"""));
+
+        var source = new EntraLicenseSource(new GraphServiceClient(new HttpClient(handler)), NullLogger.Instance);
+        var rows = new List<ConnectorObject>();
+        await foreach (var o in source.ReadAsync(new SyncProjectScope(), CancellationToken.None)) rows.Add(o);
+
+        Assert.Equal(2, rows.Count);
+        var assigned = Assert.Single(rows, r => (string?)r.Attributes["SkuPartNumber"] == "O365_BUSINESS_ESSENTIALS");
+        Assert.Equal("u1", assigned.Attributes["UserSourceUniqueId"]);
+
+        var poolOnly = Assert.Single(rows, r => (string?)r.Attributes["SkuPartNumber"] == "INTUNE_A");
+        Assert.Equal("pool:" + intune, poolOnly.SourceId);
+        Assert.Equal("25", poolOnly.Attributes["TotalUnits"]);
+        Assert.False(poolOnly.Attributes.ContainsKey("UserSourceUniqueId"));
+        Assert.False(poolOnly.Attributes.ContainsKey("UserPrincipalName"));
     }
 }
