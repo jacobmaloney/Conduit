@@ -23,7 +23,7 @@ namespace Conduit.Web.Services;
 ///   4  Credentials are Conduit's: sourceConnectionName -> Conduit tenant -> 'entraid' credential, and that tenant
 ///      must be an Entra connection. Fail closed.
 ///   5  Group check, read live from Entra before a member is added or removed (<see cref="EntraWriteGate.CheckGroup"/>):
-///      a group that can hold admin roles is refused, and so is one whose answer cannot be read; a group Entra fills
+///      a group that can hold admin roles is refused, and so is one that cannot be read at all; a group Entra fills
 ///      by its own rule, and one synced from on-premises, are refused because Entra would refuse or undo the change.
 ///      Account check, read live before an account is switched on or off (<see cref="EntraWriteGate.CheckAccount"/>):
 ///      an account that holds an admin role, itself or through a group that can hold one, is refused, and so is one
@@ -251,11 +251,12 @@ public static class EntraWriteGate
     public static string? CheckGroup(EntraDirectoryWriter.GroupFacts? live)
     {
         if (live is null) return "ApplyEntraWrite: refused: the group was not found in Entra.";
-        // A group that can hold admin roles gives its members those roles. Unknown is treated as yes.
-        if (live.IsAssignableToRole != false)
-            return live.IsAssignableToRole == true
-                ? "ApplyEntraWrite: refused: this group can be given admin roles, so its members are not changed from here."
-                : "ApplyEntraWrite: refused: Entra did not say whether this group can be given admin roles, so its members are not changed.";
+        // A group that can hold admin roles gives its members those roles. The flag is set only when a group is created
+        // and never changes; Entra reports it as true for such a group and as nothing at all for every other group
+        // (observed on the first live write, 2026-12-21: an ordinary group read back with the flag absent). So an absent
+        // flag on a group that was read is "no". A read that fails never reaches here: it throws, and the change is refused.
+        if (live.IsAssignableToRole == true)
+            return "ApplyEntraWrite: refused: this group can be given admin roles, so its members are not changed from here.";
         if (live.IsDynamic)
             return "ApplyEntraWrite: refused: Entra fills this group by its own rule, so members cannot be added or removed by hand.";
         if (live.SyncedFromOnPremises)

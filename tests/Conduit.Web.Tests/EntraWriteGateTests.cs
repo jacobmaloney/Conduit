@@ -165,9 +165,23 @@ public class EntraWriteGateTests
     }
 
     [Fact]
-    public void A_group_whose_role_answer_is_missing_is_refused_not_assumed_safe()
+    public void A_group_Entra_reports_no_admin_role_flag_for_is_an_ordinary_group()
     {
-        Assert.Contains("did not say whether", EntraWriteGate.CheckGroup(Group(roleAssignable: null)));
+        // The first live write (2026-12-21): Entra returned the flag absent for an ordinary group, and every membership
+        // change was refused. The flag is true or absent; a group that could not be read at all never gets this far.
+        Assert.Null(EntraWriteGate.CheckGroup(Group(roleAssignable: null)));
+        Assert.Null(EntraWriteGate.CheckGroup(Group(roleAssignable: false)));
+    }
+
+    [Fact]
+    public void A_group_read_that_fails_refuses_the_change_because_nothing_is_written_before_the_check()
+    {
+        var src = File.ReadAllText(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var read = src.IndexOf("var facts = await writer.GetGroupFactsAsync(target, ct);", StringComparison.Ordinal);
+        var write = src.IndexOf("writer.AddGroupMemberAsync(", StringComparison.Ordinal);
+        Assert.True(read > 0 && write > read);
+        // A thrown read lands in the catch, which reports a failure and has written nothing.
+        Assert.Contains("return (false, $\"ApplyEntraWrite: {op} failed (see the Conduit agent log).\");", src);
     }
 
     [Fact]
