@@ -39,6 +39,23 @@ public class SqlLicenseFactsTests
         Assert.True(missing.Count == 0, "The scanner emits fields the template drops: " + string.Join(", ", missing));
     }
 
+    [Fact]
+    public void A_scanned_host_AD_already_holds_is_written_under_the_AD_connection_not_the_scan_project()
+    {
+        // Walk 2026-12-21: every scanned host became a second object under "SQL-Servers-Domain.local" because the
+        // mapping step dropped the scanner's stamp and the project's own name was written in its place.
+        var adHost = new Conduit.Sync.Connectors.ConnectorObject { SourceId = "0b1e5c2a-0000-4000-8000-00000000c0de", ObjectClass = "computer" };
+        adHost.Attributes["_sourceConnection"] = "Corp directory";
+        Assert.Equal("Corp directory", Conduit.Sync.Orchestration.SyncProjectOrchestrator.SourceConnectionStamp(adHost, "SQL Servers"));
+
+        // A host AD does not hold carries no stamp: the project's source connection names it.
+        var outside = new Conduit.Sync.Connectors.ConnectorObject { SourceId = "sqldisc:SQL01", ObjectClass = "computer" };
+        Assert.Equal("SQL Servers", Conduit.Sync.Orchestration.SyncProjectOrchestrator.SourceConnectionStamp(outside, "SQL Servers"));
+        outside.Attributes["_sourceConnection"] = "  ";
+        Assert.Equal("SQL Servers", Conduit.Sync.Orchestration.SyncProjectOrchestrator.SourceConnectionStamp(outside, "SQL Servers"));
+        Assert.Null(Conduit.Sync.Orchestration.SyncProjectOrchestrator.SourceConnectionStamp(outside, null));
+    }
+
     [Theory]
     [InlineData("Standard Developer Edition (64-bit)", "Developer")]
     [InlineData("Enterprise Developer Edition (64-bit)", "Developer")]

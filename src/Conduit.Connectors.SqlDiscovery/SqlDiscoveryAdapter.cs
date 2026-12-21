@@ -61,13 +61,13 @@ public sealed class SqlDiscoveryAdapter : IConnectorAdapter
                 new CredentialFieldSpec
                 {
                     Key = "AdConnectionName", Label = "AD connection name",
-                    Placeholder = "domain.local2",
+                    Placeholder = "The name of an Active Directory connection, as listed under Connections",
                     Help = "Name of an existing Active Directory Connected System whose host + ldap credential drive SPN enumeration. Required for SPN / Both."
                 },
                 new CredentialFieldSpec
                 {
                     Key = "InstanceList", Label = "Manual instance list", IsMultiline = true,
-                    Placeholder = "192.168.1.56\nsql01.corp.local\\PAYROLL\nsql02.corp.local,1455",
+                    Placeholder = "sql01.example.com\nsql02.example.com\\PAYROLL\nsql03.example.com,1455",
                     Help = "One entry per line: host[\\instance][,port]. For servers not joined to (or discoverable via) AD."
                 },
                 new CredentialFieldSpec
@@ -77,7 +77,7 @@ public sealed class SqlDiscoveryAdapter : IConnectorAdapter
                     DefaultValue = "SqlAuth",
                     Help = "SqlAuth uses the username/password below on every instance. WindowsAuth uses the Conduit service account (integrated security)."
                 },
-                new CredentialFieldSpec { Key = "SqlUsername", Label = "SQL username", Placeholder = "sa" },
+                new CredentialFieldSpec { Key = "SqlUsername", Label = "SQL username", Placeholder = "A login that can read server metadata" },
                 new CredentialFieldSpec { Key = "SqlPassword", Label = "SQL password", IsSecret = true },
                 new CredentialFieldSpec
                 {

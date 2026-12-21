@@ -512,7 +512,7 @@
                 // is gated.
                 var domainReq = GetTenantFieldRequirement(form.SystemType, "Domain");
                 var domainRequired = domainReq?.Required == true;
-                var domainPlaceholder = domainReq?.Placeholder ?? "e.g. it.demo.local (optional)";
+                var domainPlaceholder = domainReq?.Placeholder ?? "e.g. it.example.com (optional)";
                 var domainHelp = domainReq?.HelpText;
                 // Connector-shaped credential capture, folded into create/edit so a
                 // newly-connected system is immediately usable. The adapter for the

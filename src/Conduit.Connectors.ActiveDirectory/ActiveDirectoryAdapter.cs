@@ -64,7 +64,7 @@ public sealed class ActiveDirectoryAdapter : IConnectorAdapter
             FieldName = "Domain",
             Required = true,
             HelpText = "LDAP server host. Format: 'dc01.demo.local' or 'dc01.demo.local:636' for LDAPS.",
-            Placeholder = "dc01.demo.local or dc01.demo.local:636"
+            Placeholder = "dc01.example.com or dc01.example.com:636"
         }
     };
 

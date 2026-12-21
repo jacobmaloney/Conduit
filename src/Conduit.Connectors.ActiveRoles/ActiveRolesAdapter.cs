@@ -57,7 +57,7 @@ public sealed class ActiveRolesAdapter : IConnectorAdapter
             Required = false,
             HelpText = "Optional Active Roles Administration Service host (EDMS:// target). " +
                        "Leave blank to use the AR ADSI provider's default service.",
-            Placeholder = "ars01.domain.local"
+            Placeholder = "ars01.example.com"
         }
     };
 
@@ -76,7 +76,7 @@ public sealed class ActiveRolesAdapter : IConnectorAdapter
                     Key = "arsServiceHost",
                     Label = "AR Administration Service host",
                     IsRequired = true,
-                    Placeholder = "ars01.domain.local",
+                    Placeholder = "ars01.example.com",
                     Help = "Host of the Active Roles Administration Service the EDMS:// provider binds through."
                 },
                 new CredentialFieldSpec
@@ -98,7 +98,7 @@ public sealed class ActiveRolesAdapter : IConnectorAdapter
                     Key = "adHost",
                     Label = "AD host (fast read)",
                     IsRequired = false,
-                    Placeholder = "dc01.domain.local",
+                    Placeholder = "dc01.example.com",
                     Help = "A domain controller for the fast direct-LDAP read path. " +
                            "Falls back to the AR service host when blank. Required for readMode=fast."
                 },

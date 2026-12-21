@@ -1506,8 +1506,13 @@ public sealed class SyncProjectOrchestrator
             // internal "_" key is lifted out by the sink, never written as a
             // real ObjectAttribute. ConnectorMappingPlan returns a fresh object that
             // doesn't carry "_"-prefixed keys, so stamp it on sinkObj here.
-            if (!string.IsNullOrWhiteSpace(ctx.SourceTenant.Name) && !sinkObj.Attributes.ContainsKey("_sourceConnection"))
-                sinkObj.Attributes["_sourceConnection"] = ctx.SourceTenant.Name;
+            // SOURCE-CONNECTION-STAMP-01 (2026-12-21): a source may name the connection a record belongs to (SQL
+            // Discovery stamps the AD connection on a host AD already holds, so the scan enriches that computer). The
+            // mapping plan drops "_" keys, so that stamp was lost and every scanned host became a second object under
+            // the discovery project's own name. The source's stamp wins; the project's source name is the fallback.
+            if (!sinkObj.Attributes.ContainsKey("_sourceConnection")
+                && SourceConnectionStamp(sourceObj, ctx.SourceTenant.Name) is { } sourceConnection)
+                sinkObj.Attributes["_sourceConnection"] = sourceConnection;
 
             // Stamp this step's tag names so the IC sink can apply them as ObjectTags.
             // Mirrors "_sourceConnection": an internal "_"-key the sink lifts out and
@@ -2162,6 +2167,15 @@ public sealed class SyncProjectOrchestrator
     /// or an object[] (AD multi-valued attributes arrive as object[]). Empties are
     /// dropped. Anything unparseable yields an empty list.
     /// </summary>
+    /// <summary>
+    /// SOURCE-CONNECTION-STAMP-01: the connection a record is written under. A source that names one on the record
+    /// ("_sourceConnection") is obeyed; otherwise the project's source connection name. Null when neither is known.
+    /// </summary>
+    public static string? SourceConnectionStamp(ConnectorObject sourceObj, string? sourceTenantName) =>
+        sourceObj.Attributes.TryGetValue("_sourceConnection", out var stamped) && stamped is string named && !string.IsNullOrWhiteSpace(named)
+            ? named
+            : string.IsNullOrWhiteSpace(sourceTenantName) ? null : sourceTenantName;
+
     private static List<string> CoerceToStringList(object? value)
     {
         var result = new List<string>();
