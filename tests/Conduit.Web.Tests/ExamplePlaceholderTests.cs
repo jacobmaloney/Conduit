@@ -28,6 +28,8 @@ public class ExamplePlaceholderTests
         (new Regex(@"\b(domain|demo|corp)\.local\b", RegexOptions.IgnoreCase), "a lab or real-looking domain (use example.com)"),
         (new Regex(@"\bWIN-[A-Z0-9]{6,}\b"), "a real machine name"),
         (new Regex(@"^(sa|administrator|root)$", RegexOptions.IgnoreCase), "a real built-in account"),
+        // EXAMPLE-TEXT-03 (walk 2026-12-21): "CONTOSO\jane.doe" in the product; the host rule only reads contoso.com.
+        (new Regex(@"\b(contoso|fabrikam|northwind|adventure ?works|woodgrove|litware|tailspin)\b", RegexOptions.IgnoreCase), "a vendor's sample company (say it in words)"),
     };
 
     // EXAMPLE-TEXT-02 (walk 2026-12-21): company.com, domain.com, contoso.com, a vendor's own domain and a real SMTP host
@@ -65,6 +67,7 @@ public class ExamplePlaceholderTests
     [InlineData("WIN-V4C0OU9VE03")]
     [InlineData("your.email@company.com")]
     [InlineData("first.last@contoso.com")]
+    [InlineData("CONTOSO\\jane.doe")]
     public void The_guard_catches_what_it_is_for(string example) =>
         Assert.NotEmpty(Problems(example));
 
