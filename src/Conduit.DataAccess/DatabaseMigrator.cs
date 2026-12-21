@@ -1683,6 +1683,32 @@ CROSS JOIN (VALUES ('SubscriptionIsTrial', 1), ('SubscriptionStatus', 2), ('Subs
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name);"
             });
 
+            // LICENSE-GROUPS-01: the granting group and the assignment's state and error, added to existing licence
+            // steps the same way as migration 41.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 42,
+                Name = "Licence steps map the granting group",
+                Description = "Adds the SourceGroupId, AssignmentState and AssignmentError mappings to every existing Entra licence step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.ObjectClass = 'license' AND ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Name, a.Name, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+CROSS JOIN (VALUES ('SourceGroupId', 1), ('AssignmentState', 2), ('AssignmentError', 3)) a(Name, Ord)
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

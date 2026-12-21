@@ -1040,6 +1040,11 @@ public static class AttributeTemplateCatalog
             E("SubscriptionIsTrial", "SubscriptionIsTrial"),
             E("SubscriptionStatus", "SubscriptionStatus"),
             E("SubscriptionNextLifecycleAt", "SubscriptionNextLifecycleAt", false, "DateTime"),
+            // LICENSE-GROUPS-01: the granting group and the assignment's state and error. Existing licence steps get
+            // these from Conduit migration 42.
+            E("SourceGroupId", "SourceGroupId"),
+            E("AssignmentState", "AssignmentState"),
+            E("AssignmentError", "AssignmentError"),
         };
 
         // Entra enterprise-app role-assignment stream (objectClass "approleassignment").

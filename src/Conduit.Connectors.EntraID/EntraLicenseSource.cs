@@ -258,6 +258,15 @@ internal sealed class EntraLicenseSource
         };
         Set(attrs, "SkuPartNumber", pool.SkuPartNumber);
         Set(attrs, "UserPrincipalName", u.UserPrincipalName);
+        // LICENSE-GROUPS-01: the group that grants this licence, and whether Microsoft could apply it. Only when Graph
+        // returned the states collection: without it nothing is known, and the row says nothing rather than "fine".
+        if (u.LicenseAssignmentStates is not null)
+        {
+            var g = DeriveGroupFacts(u.LicenseAssignmentStates, skuId);
+            Set(attrs, "SourceGroupId", g.GroupId);
+            Set(attrs, "AssignmentState", g.State);
+            Set(attrs, "AssignmentError", g.Error);
+        }
 
         return new ConnectorObject
         {
@@ -290,6 +299,46 @@ internal sealed class EntraLicenseSource
         }
         return matched ? "Group" : "Unknown";
     }
+
+    internal readonly record struct GroupFacts(string? GroupId, string? State, string? Error);
+
+    /// <summary>
+    /// LICENSE-GROUPS-01: for one SKU, the granting group (the lowest group id when several grant it, so re-runs agree;
+    /// null when only a direct grant exists), and the worst state across the SKU's entries (Error, then
+    /// ActiveWithError, then Disabled, then Active) with that entry's error code ("None" is no error). A user can hold
+    /// a direct grant and a group grant of one SKU: AssignmentSource says Direct, and the group id is still given, so
+    /// IdentityCenter can show the direct grant as one that can be removed. Internal-static for the unit tests.
+    /// </summary>
+    internal static GroupFacts DeriveGroupFacts(List<LicenseAssignmentState> states, string skuId)
+    {
+        string? group = null, state = null, error = null;
+        var worst = -1;
+        foreach (var s in states)
+        {
+            if (!string.Equals(s.SkuId?.ToString(), skuId, StringComparison.OrdinalIgnoreCase)) continue;
+            if (!string.IsNullOrWhiteSpace(s.AssignedByGroup)
+                && (group is null || string.CompareOrdinal(s.AssignedByGroup, group) < 0))
+                group = s.AssignedByGroup;
+            var rank = StateRank(s.State);
+            if (rank > worst)
+            {
+                worst = rank;
+                state = string.IsNullOrWhiteSpace(s.State) ? null : s.State;
+                error = string.IsNullOrWhiteSpace(s.Error) || string.Equals(s.Error, "None", StringComparison.OrdinalIgnoreCase)
+                    ? null : s.Error;
+            }
+        }
+        return new GroupFacts(group, state, error);
+    }
+
+    private static int StateRank(string? state) => state?.ToLowerInvariant() switch
+    {
+        "error" => 4,
+        "activewitherror" => 3,
+        "disabled" => 2,
+        "active" => 1,
+        _ => 0,
+    };
 
     /// <summary>
     /// Run a Graph call and assign its result. Returns true to continue. A 403 (the

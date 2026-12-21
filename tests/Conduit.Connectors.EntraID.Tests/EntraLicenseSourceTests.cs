@@ -29,11 +29,61 @@ public class EntraLicenseSourceTests
     private static readonly string SkuA = "aaaaaaaa-1111-2222-3333-444444444444";
     private static readonly string SkuB = "bbbbbbbb-1111-2222-3333-444444444444";
 
-    private static LicenseAssignmentState State(string skuId, string? assignedByGroup) => new()
+    private static LicenseAssignmentState State(string skuId, string? assignedByGroup, string? state = null, string? error = null) => new()
     {
         SkuId = Guid.Parse(skuId),
-        AssignedByGroup = assignedByGroup
+        AssignedByGroup = assignedByGroup,
+        State = state,
+        Error = error
     };
+
+    // ─── LICENSE-GROUPS-01: the granting group, state and error ──────────────
+
+    [Fact]
+    public void Group_facts_name_the_granting_group_and_a_clean_state()
+    {
+        var g = EntraLicenseSource.DeriveGroupFacts(new() { State(SkuA, "group-b", "Active", "None") }, SkuA);
+        Assert.Equal("group-b", g.GroupId);
+        Assert.Equal("Active", g.State);
+        Assert.Null(g.Error); // "None" is no error
+    }
+
+    [Fact]
+    public void Group_facts_pick_the_lowest_group_id_so_reruns_agree()
+    {
+        var g = EntraLicenseSource.DeriveGroupFacts(new() { State(SkuA, "group-b", "Active"), State(SkuA, "group-a", "Active") }, SkuA);
+        Assert.Equal("group-a", g.GroupId);
+    }
+
+    [Fact]
+    public void Group_facts_report_the_worst_state_with_its_error()
+    {
+        var g = EntraLicenseSource.DeriveGroupFacts(new()
+        {
+            State(SkuA, "group-a", "Active", "None"),
+            State(SkuA, "group-b", "Error", "CountViolation"),
+            State(SkuA, null, "ActiveWithError", "DependencyViolation"),
+        }, SkuA);
+        Assert.Equal("Error", g.State);
+        Assert.Equal("CountViolation", g.Error);
+    }
+
+    [Fact]
+    public void Group_facts_keep_the_group_when_a_direct_grant_also_exists()
+    {
+        // AssignmentSource says Direct (the grant an operator can act on); the group is still named, so the direct
+        // grant can be shown as redundant.
+        var states = new List<LicenseAssignmentState> { State(SkuA, null, "Active"), State(SkuA, "group-a", "Active") };
+        Assert.Equal("Direct", EntraLicenseSource.DeriveAssignmentSource(states, SkuA));
+        Assert.Equal("group-a", EntraLicenseSource.DeriveGroupFacts(states, SkuA).GroupId);
+    }
+
+    [Fact]
+    public void Group_facts_ignore_other_skus()
+    {
+        var g = EntraLicenseSource.DeriveGroupFacts(new() { State(SkuB, "group-a", "Error", "CountViolation") }, SkuA);
+        Assert.Equal(new EntraLicenseSource.GroupFacts(null, null, null), g);
+    }
 
     // ─── (1) AssignmentSource derivation ─────────────────────────────────────
 
@@ -155,6 +205,33 @@ public class EntraLicenseSourceTests
         Assert.Equal("25", poolOnly.Attributes["TotalUnits"]);
         Assert.False(poolOnly.Attributes.ContainsKey("UserSourceUniqueId"));
         Assert.False(poolOnly.Attributes.ContainsKey("UserPrincipalName"));
+    }
+
+    [Fact]
+    public async Task A_group_granted_licence_carries_its_group_state_and_error_and_a_row_without_states_carries_none()
+    {
+        // LICENSE-GROUPS-01. u1 holds Business Basic through a group that ran out of seats; u2's states were not returned.
+        const string basic = "3b555118-da6a-4418-894f-7df1e2096870";
+        const string group = "6c1a0f3e-1111-4222-8333-944455556666";
+        var handler = new CannedHandler(req =>
+            req.RequestUri!.AbsolutePath.Contains("subscribedSkus", StringComparison.OrdinalIgnoreCase)
+                ? Json($$$"""{"value":[{"skuId":"{{{basic}}}","skuPartNumber":"O365_BUSINESS_ESSENTIALS","consumedUnits":2,"prepaidUnits":{"enabled":5,"warning":0,"suspended":0}}]}""")
+                : Json($$$"""{"value":[{"id":"u1","userPrincipalName":"a@contoso.com","assignedLicenses":[{"skuId":"{{{basic}}}"}],"licenseAssignmentStates":[{"skuId":"{{{basic}}}","assignedByGroup":"{{{group}}}","state":"Error","error":"CountViolation"}]},{"id":"u2","userPrincipalName":"b@contoso.com","assignedLicenses":[{"skuId":"{{{basic}}}"}]}]}"""));
+
+        var source = new EntraLicenseSource(new GraphServiceClient(new HttpClient(handler)), NullLogger.Instance);
+        var rows = new List<ConnectorObject>();
+        await foreach (var o in source.ReadAsync(new SyncProjectScope(), CancellationToken.None)) rows.Add(o);
+
+        var u1 = Assert.Single(rows, r => (string?)r.Attributes["UserSourceUniqueId"] == "u1");
+        Assert.Equal("Group", u1.Attributes["AssignmentSource"]);
+        Assert.Equal(group, u1.Attributes["SourceGroupId"]);
+        Assert.Equal("Error", u1.Attributes["AssignmentState"]);
+        Assert.Equal("CountViolation", u1.Attributes["AssignmentError"]);
+
+        var u2 = Assert.Single(rows, r => (string?)r.Attributes["UserSourceUniqueId"] == "u2");
+        Assert.Equal("Unknown", u2.Attributes["AssignmentSource"]);
+        Assert.False(u2.Attributes.ContainsKey("SourceGroupId"));
+        Assert.False(u2.Attributes.ContainsKey("AssignmentState"));
     }
 
     // ─── LICENSE-RENEWALS-01: trial, status and next renewal or end, per product ──

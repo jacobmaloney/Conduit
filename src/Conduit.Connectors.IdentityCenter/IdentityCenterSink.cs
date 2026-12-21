@@ -1180,7 +1180,11 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
             // on every row of a SKU). Absent when the tenant's subscriptions could not be read.
             SubscriptionIsTrial = LookupAttr(o, "SubscriptionIsTrial") is { } trial ? string.Equals(trial, "true", StringComparison.OrdinalIgnoreCase) : (bool?)null,
             SubscriptionStatus = LookupAttr(o, "SubscriptionStatus"),
-            SubscriptionNextLifecycleAt = ParseNullableDateTime(LookupAttr(o, "SubscriptionNextLifecycleAt"))
+            SubscriptionNextLifecycleAt = ParseNullableDateTime(LookupAttr(o, "SubscriptionNextLifecycleAt")),
+            // LICENSE-GROUPS-01: the granting group's Entra id, and whether Microsoft could apply the licence.
+            SourceGroupId = LookupAttr(o, "SourceGroupId"),
+            AssignmentState = LookupAttr(o, "AssignmentState"),
+            AssignmentError = LookupAttr(o, "AssignmentError")
         };
     }
 

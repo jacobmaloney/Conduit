@@ -14,8 +14,7 @@ public class LicenceRenewalMappingMigrationTests
     public void Migration_41_adds_the_three_mappings_once_to_entra_licence_steps_that_have_mappings()
     {
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m41 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 40 }));
-        Assert.Equal(41, m41.Version);
+        var m41 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 40 }).Single(m => m.Version == 41);
         var sql = m41.SqlScript;
 
         foreach (var name in new[] { "SubscriptionIsTrial", "SubscriptionStatus", "SubscriptionNextLifecycleAt" })
@@ -25,6 +24,23 @@ public class LicenceRenewalMappingMigrationTests
         // A step with no mappings already passes every field; it is left alone.
         Assert.Contains("EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)", sql);
         // Running it twice adds nothing the second time.
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name)", sql);
+    }
+
+    [Fact]
+    public void Migration_42_adds_the_group_mappings_once_to_entra_licence_steps_that_have_mappings()
+    {
+        // LICENSE-GROUPS-01: the granting group and the assignment's state and error, the same way as 41.
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m42 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 41 }));
+        Assert.Equal(42, m42.Version);
+        var sql = m42.SqlScript;
+
+        foreach (var name in new[] { "SourceGroupId", "AssignmentState", "AssignmentError" })
+            Assert.Contains($"('{name}',", sql);
+        Assert.Contains("ws.ObjectClass = 'license'", sql);
+        Assert.Contains("t.SystemType = 'EntraID'", sql);
+        Assert.Contains("EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)", sql);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name)", sql);
     }
 }
