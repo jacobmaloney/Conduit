@@ -32,8 +32,7 @@ public class LicenceRenewalMappingMigrationTests
     {
         // LICENSE-GROUPS-01: the granting group and the assignment's state and error, the same way as 41.
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m42 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 41 }));
-        Assert.Equal(42, m42.Version);
+        var m42 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 41 }).Single(m => m.Version == 42);
         var sql = m42.SqlScript;
 
         foreach (var name in new[] { "SourceGroupId", "AssignmentState", "AssignmentError" })
@@ -42,5 +41,19 @@ public class LicenceRenewalMappingMigrationTests
         Assert.Contains("t.SystemType = 'EntraID'", sql);
         Assert.Contains("EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)", sql);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name)", sql);
+    }
+
+    [Fact]
+    public void Migration_43_adds_the_device_owner_mappings_once_to_entra_device_steps_that_have_mappings()
+    {
+        // DEVICE-OWNERS-01: a device's registered owners, the same way as 41 and 42.
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m43 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 42 }));
+        Assert.Equal(43, m43.Version);
+        foreach (var name in new[] { "owners", "ownerCount", "ownerIds", "ownerNames" })
+            Assert.Contains($"('{name}',", m43.SqlScript);
+        Assert.Contains("ws.ObjectClass = 'device'", m43.SqlScript);
+        Assert.Contains("t.SystemType = 'EntraID'", m43.SqlScript);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name)", m43.SqlScript);
     }
 }

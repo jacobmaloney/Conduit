@@ -30,16 +30,16 @@ public class SyncExecutionServerBindingContractTests
         Assert.Contains("WHERE [IdentityCenterProjectId] IS NOT NULL", m36.SqlScript);
 
         // Idempotent at the list level: an applied 36 is not offered again; versions are unique. 37 is ZERO-TOUCH-01 (the
-        // fingerprint of the IdentityCenter definition a mirrored project was built from); 39 is UC039-F104 (a blocked container in the creation allow-list); 40 is RUN-AS-REPLAY-01 (sealed script accounts opened once); 41 and 42 add licence mappings (LICENSE-RENEWALS-01, LICENSE-GROUPS-01), the tip is 42; 38 is (UC017-F47,
+        // fingerprint of the IdentityCenter definition a mirrored project was built from); 39 is UC039-F104 (a blocked container in the creation allow-list); 40 is RUN-AS-REPLAY-01 (sealed script accounts opened once); 41 and 42 add licence mappings (LICENSE-RENEWALS-01, LICENSE-GROUPS-01), 43 maps device owners (DEVICE-OWNERS-01), the tip is 43; 38 is (UC017-F47,
         // delete detection across a split read, pinned by PartitionGroupDeleteDetectionTests).
         var m37 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 36 }).First();
         Assert.Equal(37, m37.Version);
         Assert.Contains("IF COL_LENGTH('dbo.SyncProjects','IdentityCenterDefinitionFingerprint') IS NULL", m37.SqlScript);
         Assert.Contains("ADD [IdentityCenterDefinitionFingerprint] NVARCHAR(64) NULL;", m37.SqlScript);
-        Assert.Empty(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 42 }));
+        Assert.Empty(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 43 }));
         var all = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 0 });
         Assert.Equal(all.Count, all.Select(m => m.Version).Distinct().Count());
-        Assert.Equal(42, all.Max(m => m.Version));
+        Assert.Equal(43, all.Max(m => m.Version));
     }
 
     [Fact]

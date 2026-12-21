@@ -205,6 +205,21 @@ public class EntraIDCollectionMetadataTests
     }
 
     [Fact]
+    public void Device_carries_its_registered_owners_and_a_refused_owner_read_stamps_nothing()
+    {
+        // DEVICE-OWNERS-01: the person who joined or registered the device, in the owner fields apps carry.
+        var d = new Device { Id = "d-1", DisplayName = "LAPTOP-01" };
+        var owned = EntraIDSource.ConvertDevice(d, new List<DirectoryObject> { new User { Id = "u-1", DisplayName = "John Smith", UserPrincipalName = "john.smith@example.com" } });
+        Assert.Equal(1, owned.Attributes["ownerCount"]);
+        Assert.Equal(new List<string> { "u-1" }, owned.Attributes["ownerIds"]);
+        Assert.Equal(new List<string> { "John Smith" }, owned.Attributes["ownerNames"]);
+
+        var unknown = EntraIDSource.ConvertDevice(d, null);   // the owner read was refused: unknown, not "no owner"
+        Assert.False(unknown.Attributes.ContainsKey("ownerCount"));
+        Assert.Equal(0, EntraIDSource.ConvertDevice(d, new List<DirectoryObject>()).Attributes["ownerCount"]);
+    }
+
+    [Fact]
     public void OAuth2_grant_emits_service_principal_join_keys_and_split_scopes()
     {
         var g = new OAuth2PermissionGrant

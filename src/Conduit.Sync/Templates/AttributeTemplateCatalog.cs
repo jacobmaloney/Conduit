@@ -917,6 +917,12 @@ public static class AttributeTemplateCatalog
             E("lastSignInDateTime", "LastLogonTimestamp"),
             E("createdDateTime", "WhenCreated"),
             E("registrationDateTime", "RegistrationDateTime"),
+            // DEVICE-OWNERS-01: registered owners (EntraOwnerMetadata), so a person's devices can be found. Existing device
+            // steps get these from Conduit migration 43.
+            E("owners", "owners"),
+            E("ownerCount", "ownerCount", false, "Integer"),
+            E("ownerIds", "ownerIds"),
+            E("ownerNames", "ownerNames"),
         };
         c[(Systems.EntraID, "AdministrativeUnit")] = new[]
         {

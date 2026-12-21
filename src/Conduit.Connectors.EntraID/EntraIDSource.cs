@@ -821,13 +821,24 @@ public sealed class EntraIDSource : IConnectorSource
             r => page = r, "device", "Device.Read.All"))
             yield break;
 
+        // DEVICE-OWNERS-01: a device's registered owners (the person who joined or registered it), the same owner fields
+        // apps carry, so IdentityCenter can show a person's devices. A refused owner read stamps nothing (unknown, not none).
+        var ownerState = new OwnerFetchState();
         while (page?.Value != null)
         {
             foreach (var d in page.Value)
             {
                 cancellationToken.ThrowIfCancellationRequested();
                 if (string.IsNullOrEmpty(d.Id)) continue;
-                yield return ConvertDevice(d);
+                var owners = await TryGetOwnersAsync(
+                    () => client.Devices[d.Id].RegisteredOwners.GetAsync(req =>
+                    {
+                        req.QueryParameters.Top = 999;
+                        req.QueryParameters.Select = EntraOwnerMetadata.OwnerSelect;
+                    }, cancellationToken),
+                    link => client.Devices[d.Id].RegisteredOwners.WithUrl(link).GetAsync(cancellationToken: cancellationToken),
+                    ownerState, "device", d.Id, "Device.Read.All");
+                yield return ConvertDevice(d, owners);
             }
             if (string.IsNullOrEmpty(page.OdataNextLink)) yield break;
             page = await client.Devices.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: cancellationToken);
@@ -1550,7 +1561,7 @@ public sealed class EntraIDSource : IConnectorSource
         return DirectoryObject("directoryRole", r.Id, attrs);
     }
 
-    internal static ConnectorObject ConvertDevice(Device d)
+    internal static ConnectorObject ConvertDevice(Device d, IReadOnlyList<DirectoryObject>? owners = null)
     {
         var attrs = NewDirectoryAttrs("device", d.Id);
         Set(attrs, "displayName", d.DisplayName);
@@ -1571,6 +1582,7 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["registrationDateTime"] = d.RegistrationDateTime.Value.ToString("o");
             attrs["createdDateTime"] = d.RegistrationDateTime.Value.ToString("o");
         }
+        EntraOwnerMetadata.Apply(attrs, owners);
         return DirectoryObject("device", d.Id, attrs);
     }
 
