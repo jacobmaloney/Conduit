@@ -642,6 +642,8 @@ builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Con
 // command from its scope.
 builder.Services.AddScoped<Conduit.Web.Services.AwsAgentWriteExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneAgentActionExecutor>();
+builder.Services.AddScoped<Conduit.Web.Services.EntraWriteSwitch>();
+builder.Services.AddScoped<Conduit.Web.Services.EntraAgentWriteExecutor>();
 // ApplyScimWrite executor — validates + allow-lists an IC-routed lifecycle change to one
 // SCIM user (enable/disable, replace attributes through a closed name map, set manager)
 // and drives ScimSink's PatchOp writes; ALL SCIM HTTP stays in the connector. Scoped: it

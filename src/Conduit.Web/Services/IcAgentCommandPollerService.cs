@@ -47,6 +47,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandApplyAwsWrite = "ApplyAwsWrite";
     private const string CommandApplyIntuneAction = "ApplyIntuneAction";
     private const string CommandApplyScimWrite = "ApplyScimWrite";
+    private const string CommandApplyEntraWrite = "ApplyEntraWrite";
     private const string CommandCreateAdAccount = "CreateAdAccount";
     private const string CommandBrowseContainers = "BrowseContainers";
     private const string CommandEvaluateDynamicGroup = "EvaluateDynamicGroup";
@@ -553,6 +554,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message) = await ApplyIntuneActionAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, CommandApplyEntraWrite, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message) = await ApplyEntraWriteAsync(command.Id, command.PayloadJson, ct);
+        }
         else if (string.Equals(command.CommandType, CommandApplyScimWrite, StringComparison.OrdinalIgnoreCase))
         {
             (success, message) = await ApplyScimWriteAsync(command.Id, command.PayloadJson, ct);
@@ -723,6 +728,18 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     {
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.IntuneAgentActionExecutor>();
+        return await executor.ExecuteAsync(commandId, payloadJson, ct);
+    }
+
+    /// <summary>
+    /// ApplyEntraWrite (ENTRA-WRITE-VIA-AGENT-01): one change to an Entra account or group through this agent. Thin
+    /// shim: the operation list, the class check, the live group check and the Graph calls live in
+    /// EntraAgentWriteExecutor (+ EntraDirectoryWriter). The raw payload is never logged here.
+    /// </summary>
+    private async Task<(bool Success, string Message)> ApplyEntraWriteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.EntraAgentWriteExecutor>();
         return await executor.ExecuteAsync(commandId, payloadJson, ct);
     }
 
