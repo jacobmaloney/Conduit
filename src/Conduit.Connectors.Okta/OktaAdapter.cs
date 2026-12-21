@@ -42,7 +42,7 @@ public sealed class OktaAdapter : IConnectorAdapter
             Description = "Okta org URL + SSWS API token.",
             Fields = new[]
             {
-                new CredentialFieldSpec { Key = "OrgUrl", Label = "Org URL", Placeholder = "https://your-org.okta.com", IsRequired = true },
+                new CredentialFieldSpec { Key = "OrgUrl", Label = "Org URL", Placeholder = "Your Okta address, ending .okta.com", IsRequired = true },
                 new CredentialFieldSpec { Key = "ApiToken", Label = "API Token", IsRequired = true, IsSecret = true },
             }
         }

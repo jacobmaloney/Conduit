@@ -78,7 +78,7 @@ public sealed class IdentityCenterAdapter : IConnectorAdapter
             {
                 new CredentialFieldSpec
                 {
-                    Key = "BaseUrl", Label = "Base URL", Placeholder = "http://identitycenter.local:8080", IsRequired = true,
+                    Key = "BaseUrl", Label = "Base URL", Placeholder = "http://identity.example.com:8080", IsRequired = true,
                     Help = "Your on-prem Identity Center API base URL — e.g. http://identitycenter.local:8080. Match the scheme+port the API actually listens on (default plain HTTP on :8080; the :7048 web portal is NOT the API). Tip: enroll with a code (--enroll-url/--enroll-code) and this is filled in automatically."
                 },
                 new CredentialFieldSpec

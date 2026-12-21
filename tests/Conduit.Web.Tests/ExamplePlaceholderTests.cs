@@ -30,6 +30,21 @@ public class ExamplePlaceholderTests
         (new Regex(@"^(sa|administrator|root)$", RegexOptions.IgnoreCase), "a real built-in account"),
     };
 
+    // EXAMPLE-TEXT-02 (walk 2026-12-21): company.com, domain.com, contoso.com, a vendor's own domain and a real SMTP host
+    // were examples too. A host name in example text is under example.com, example.org or example.net; a real
+    // service's suffix is written in words ("ending .okta.com"), which this rule does not read as a host.
+    private static readonly Regex HostName = new(@"(?<![\w.-])(?:[A-Za-z0-9-]+\.)+(?:com|net|org|io|local|corp|internal|lan)\b", RegexOptions.IgnoreCase);
+    private static readonly Regex ReservedExample = new(@"(^|\.)example\.(com|org|net)$", RegexOptions.IgnoreCase);
+
+    private static System.Collections.Generic.IEnumerable<string> Problems(string value)
+    {
+        var trimmed = value.Trim();
+        foreach (var (pattern, why) in Forbidden)
+            if (pattern.IsMatch(trimmed)) yield return why;
+        foreach (Match host in HostName.Matches(trimmed))
+            if (!ReservedExample.IsMatch(host.Value)) yield return string.Concat("a real domain, ", host.Value, " (use example.com)");
+    }
+
     [Fact]
     public void No_example_text_names_an_address_the_lab_or_a_built_in_account()
     {
@@ -38,7 +53,7 @@ public class ExamplePlaceholderTests
                         && !f.Contains($"{Path.DirectorySeparatorChar}bin{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
                         && !f.Contains($"{Path.DirectorySeparatorChar}obj{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
             .SelectMany(f => Example.Matches(File.ReadAllText(f)).Select(m => (File: Path.GetFileName(f), Value: m.Groups["v"].Value)))
-            .SelectMany(x => Forbidden.Where(p => p.Pattern.IsMatch(x.Value.Trim())).Select(p => $"{x.File}: \"{x.Value}\" is {p.Why}"))
+            .SelectMany(x => Problems(x.Value).Select(why => $"{x.File}: \"{x.Value}\" is {why}"))
             .ToList();
         Assert.True(found.Count == 0, string.Join(Environment.NewLine, found));
     }
@@ -48,6 +63,16 @@ public class ExamplePlaceholderTests
     [InlineData("dc01.domain.local")]
     [InlineData("sa")]
     [InlineData("WIN-V4C0OU9VE03")]
+    [InlineData("your.email@company.com")]
+    [InlineData("first.last@contoso.com")]
     public void The_guard_catches_what_it_is_for(string example) =>
-        Assert.Contains(Forbidden, p => p.Pattern.IsMatch(example));
+        Assert.NotEmpty(Problems(example));
+
+    [Theory]
+    [InlineData("user@example.com")]
+    [InlineData("MSSQLSvc/sql01.example.com:1433")]
+    [InlineData("Your Okta address, ending .okta.com")]
+    [InlineData("name@domain")]
+    public void The_guard_lets_reserved_examples_and_words_through(string example) =>
+        Assert.Empty(Problems(example));
 }

@@ -1489,7 +1489,7 @@
                     break;
                 case "Okta":
                     <div class="icb-form-field">
-                        <BrandTextField Label="Org URL" Id="credOrgUrl" @bind-Value="credForm.OrgUrl" Placeholder="https://your-org.okta.com" />
+                        <BrandTextField Label="Org URL" Id="credOrgUrl" @bind-Value="credForm.OrgUrl" Placeholder="Your Okta address, ending .okta.com" />
                     </div>
                     <div class="icb-form-field">
                         <BrandTextField Label="API Token (SSWS)" Type="password" Id="credApiToken" @bind-Value="credForm.ApiToken" AutoComplete="new-password" />
@@ -1502,7 +1502,7 @@
                     </div>
                     <div class="icb-form-field">
                         <label class="icb-form-label" for="credAdminEmail">Admin Email (impersonation target)</label>
-                        <input id="credAdminEmail" class="icb-form-input" @bind="credForm.AdminEmail" placeholder="admin@your-domain.com" />
+                        <input id="credAdminEmail" class="icb-form-input" @bind="credForm.AdminEmail" placeholder="admin@example.com" />
                     </div>
                     <div class="icb-form-field">
                         <BrandTextField Label="Domain (optional, leave blank for my_customer)" Id="credGwsDomain" @bind-Value="credForm.Domain" />
@@ -1626,7 +1626,7 @@
                         </div>
                     </div>
                     <div class="icb-form-field">
-                        <BrandTextField Label="Base URL" Id="credIcBaseUrl" @bind-Value="credForm.BaseUrl" Placeholder="https://identitycenter.local:7048" />
+                        <BrandTextField Label="Base URL" Id="credIcBaseUrl" @bind-Value="credForm.BaseUrl" Placeholder="https://identity.example.com:7048" />
                     </div>
                     <div class="icb-form-field">
                         <BrandTextField Label="API Key (X-API-Key, admin scope)" Type="password" Id="credIcApiKey" @bind-Value="credForm.ApiKey" AutoComplete="new-password" />

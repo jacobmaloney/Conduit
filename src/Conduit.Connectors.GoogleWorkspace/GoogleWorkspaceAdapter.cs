@@ -44,7 +44,7 @@ public sealed class GoogleWorkspaceAdapter : IConnectorAdapter
             Fields = new[]
             {
                 new CredentialFieldSpec { Key = "ServiceAccountJson", Label = "Service Account JSON", IsRequired = true, IsSecret = true, IsMultiline = true, Placeholder = "{\"type\":\"service_account\",...}" },
-                new CredentialFieldSpec { Key = "AdminEmail", Label = "Admin Email (impersonation target)", IsRequired = true, Placeholder = "admin@your-domain.com" },
+                new CredentialFieldSpec { Key = "AdminEmail", Label = "Admin Email (impersonation target)", IsRequired = true, Placeholder = "admin@example.com" },
                 new CredentialFieldSpec { Key = "Domain", Label = "Domain (optional, leave blank for my_customer)" },
             }
         }
