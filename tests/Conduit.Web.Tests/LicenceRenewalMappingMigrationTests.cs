@@ -48,12 +48,26 @@ public class LicenceRenewalMappingMigrationTests
     {
         // DEVICE-OWNERS-01: a device's registered owners, the same way as 41 and 42.
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m43 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 42 }));
+        var m43 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 42 }).Single(m => m.Version == 43);
         Assert.Equal(43, m43.Version);
         foreach (var name in new[] { "owners", "ownerCount", "ownerIds", "ownerNames" })
             Assert.Contains($"('{name}',", m43.SqlScript);
         Assert.Contains("ws.ObjectClass = 'device'", m43.SqlScript);
         Assert.Contains("t.SystemType = 'EntraID'", m43.SqlScript);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name)", m43.SqlScript);
+    }
+
+    [Fact]
+    public void Migration_44_adds_the_two_group_facts_once_to_entra_group_steps_that_have_mappings()
+    {
+        // ENTRA-GROUP-FACTS-01: whether a group can hold admin roles, and whether it is copied from Active Directory.
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m44 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 43 }));
+        Assert.Equal(44, m44.Version);
+        Assert.Contains("('isAssignableToRole', 'IsAssignableToRole', 1)", m44.SqlScript);
+        Assert.Contains("('onPremisesSyncEnabled', 'OnPremisesSyncEnabled', 2)", m44.SqlScript);
+        Assert.Contains("ws.ObjectClass = 'group'", m44.SqlScript);
+        Assert.Contains("t.SystemType = 'EntraID'", m44.SqlScript);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source)", m44.SqlScript);
     }
 }

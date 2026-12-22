@@ -1734,6 +1734,31 @@ CROSS JOIN (VALUES ('owners', 1), ('ownerCount', 2), ('ownerIds', 3), ('ownerNam
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Name);"
             });
 
+            // ENTRA-GROUP-FACTS-01: two read-only facts of an Entra group, added to existing Entra group steps the same way.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 44,
+                Name = "Entra group steps map the admin-role and copied-from-AD facts",
+                Description = "Adds the isAssignableToRole and onPremisesSyncEnabled mappings to every existing Entra group step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.ObjectClass = 'group' AND ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+CROSS JOIN (VALUES ('isAssignableToRole', 'IsAssignableToRole', 1), ('onPremisesSyncEnabled', 'OnPremisesSyncEnabled', 2)) a(Source, Sink, Ord)
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

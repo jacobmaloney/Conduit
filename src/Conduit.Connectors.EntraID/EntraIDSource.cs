@@ -1243,6 +1243,9 @@ public sealed class EntraIDSource : IConnectorSource
     {
         "id", "displayName", "description", "mail", "mailEnabled",
         "securityEnabled", "groupTypes", "createdDateTime",
+        // ENTRA-GROUP-FACTS-01: whether the group can hold admin roles, and whether it is copied from Active Directory.
+        // IdentityCenter decides from these what may be offered for request; the write gate still reads both live.
+        "isAssignableToRole", "onPremisesSyncEnabled",
         "onPremisesSamAccountName", "onPremisesDistinguishedName",
         "proxyAddresses", "mailNickname"
     };
@@ -1466,6 +1469,9 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["groupTypes"] = string.Join(";", g.GroupTypes);
         if (g.MailEnabled.HasValue)
             attrs["mailEnabled"] = g.MailEnabled.Value;
+        // Both are null on most groups in Graph; null is reported as false so a flag that was true and is cleared is cleared in the catalog too.
+        attrs["isAssignableToRole"] = g.IsAssignableToRole == true;
+        attrs["onPremisesSyncEnabled"] = g.OnPremisesSyncEnabled == true;
         Set(attrs, "onPremisesSamAccountName", g.OnPremisesSamAccountName);
         Set(attrs, "sAMAccountName", g.OnPremisesSamAccountName);
         if (g.ProxyAddresses is { Count: > 0 })
