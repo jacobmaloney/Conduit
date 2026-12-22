@@ -64,7 +64,7 @@ public static class MappingAutoFill
         if (noTemplate > 0)
             did += $" {noTemplate} step(s) have no template for their class and carry every source field through as it is.";
         if (unread > 0)
-            did += $" For {unread} step(s) the source could not list the attributes of the class, so only the template's mappings were used.";
+            did += $" For {unread} step(s) the source gave no attribute names for the class: it holds no records of it, or it refused the read. Only the template's mappings were used there.";
         return did;
     }
 }

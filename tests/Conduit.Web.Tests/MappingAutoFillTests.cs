@@ -132,7 +132,7 @@ public class MappingAutoFillTests
         var note = MappingAutoFill.AllStepsNote(2, 10, 4, 1, addedOnly: false);
         Assert.StartsWith("Mapped 2 step(s) with 10 mapping(s).", note);
         Assert.Contains("4 step(s) have no template", note);
-        Assert.Contains("For 1 step(s) the source could not list the attributes", note);
+        Assert.Contains("For 1 step(s) the source gave no attribute names for the class: it holds no records of it, or it refused the read.", note);
     }
 
     [Fact]
