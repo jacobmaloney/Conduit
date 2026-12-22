@@ -67,6 +67,9 @@ public static class DirectoryAttributeWriteRule
         "language", "languageCode",
         // Sign-in locale, a desktop profile, a shared folder, a quality-of-service policy, a Unix account line.
         "codePage", "countryCode", "desktopProfile", "userSharedFolder", "userSharedFolderOther", "gecos", "dnQualifier",
+        // Walk 2026-12-22 (every name that showed an add on a lab user was read): where an account may sign in from,
+        // its former names, legacy group and routing settings, a management path.
+        "otherLoginWorkstations", "accountNameHistory", "groupPriority", "groupsToIgnore", "networkAddress", "protocolSettings", "mhsORAddress", "wbemPath",
         // Counters and versions the directory or a tool keeps.
         "objectVersion", "revision", "operatorCount",
         // The directory's own bookkeeping.

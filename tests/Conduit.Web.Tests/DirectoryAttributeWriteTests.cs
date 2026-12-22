@@ -91,7 +91,8 @@ public class DirectoryAttributeWriteTests
         foreach (var syntax in new[] { "DN", "Binary", "Sid", "Integer", "DateTime", "Other", null })   // a list of other objects is a membership or a link
             Assert.Contains("not text", DirectoryAttributeWriteRule.WhyNotListed(true, syntax, false, false));
         // The blocked list is the same one: a membership, an address list and a service name are never changed this way.
-        foreach (var name in new[] { "member", "memberOf", "proxyAddresses", "servicePrincipalName", "altSecurityIdentities", "userCertificate", "userWorkstations" })
+        foreach (var name in new[] { "member", "memberOf", "proxyAddresses", "servicePrincipalName", "altSecurityIdentities", "userCertificate", "userWorkstations",
+                     "otherLoginWorkstations", "accountNameHistory", "groupPriority", "groupsToIgnore", "networkAddress", "protocolSettings", "mhsORAddress", "wbemPath" })
             Assert.NotNull(DirectoryAttributeWriteRule.WhyBlocked(name));
         foreach (var name in new[] { "otherTelephone", "otherMobile", "otherHomePhone", "url", "roomNumber", "departmentNumber", "businessCategory", "postalAddress" })
             Assert.Null(DirectoryAttributeWriteRule.WhyBlocked(name));
