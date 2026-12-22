@@ -244,6 +244,10 @@ public static class AttributeTemplateCatalog
             E("lastLogon", "LastLogon"),
             E("userAccountControl", "UserAccountControl", false, "Integer"),
             E("pwdLastSet", "PasswordLastSet", false, "DateTime"),
+            // PROTECTED-MARKS-01: a domain controller's account is a critical system object; IdentityCenter marks it built-in.
+            E("objectSid", "objectSid", sourceOnly: true),
+            E("adminCount", "AdminCount", false, "Integer", sourceOnly: true),
+            E("isCriticalSystemObject", "IsCriticalSystemObject", sourceOnly: true),
         };
         c[(Systems.ActiveDirectory, "Contact")] = new[]
         {
