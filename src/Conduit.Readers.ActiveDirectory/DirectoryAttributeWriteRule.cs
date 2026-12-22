@@ -52,6 +52,15 @@ public static class DirectoryAttributeWriteRule
         // What another directory or a mailbox store reads as an instruction.
         "adminDescription", "mDBUseDefaults", "mDBStorageQuota", "mDBOverQuotaLimit", "mDBOverHardQuotaLimit", "delivContLength", "submissionContLength",
         "hideDLMembership", "homeMDB", "homeMTA",
+        // Walk 2026-12-22 (every name that showed an edit on a lab user and group was read): a mail system's older
+        // attributes that carry no family prefix. Forwarding and automatic replies route or answer a person's mail.
+        "forwardingAddress", "autoReply", "autoReplyMessage", "deliveryMechanism", "deletedItemFlags", "enabledProtocols", "folderPathname",
+        "garbageCollPeriod", "heuristics", "importedFrom", "internetEncoding", "maxStorage", "reportToOriginator", "reportToOwner", "groupAttributes",
+        "language", "languageCode",
+        // Sign-in locale, a desktop profile, a shared folder, a quality-of-service policy, a Unix account line.
+        "codePage", "countryCode", "desktopProfile", "userSharedFolder", "userSharedFolderOther", "gecos", "dnQualifier",
+        // Counters and versions the directory or a tool keeps.
+        "objectVersion", "revision", "operatorCount",
         // The directory's own bookkeeping.
         "uSNChanged", "uSNCreated", "whenCreated", "whenChanged", "dSCorePropagationData", "replPropertyMetaData", "wellKnownObjects",
         "otherWellKnownObjects", "lastKnownParent", "isDeleted", "isRecycled",
@@ -64,6 +73,8 @@ public static class DirectoryAttributeWriteRule
         "msRADIUS", "msRASSaved", "msIIS", "msCOM", "msWMI", "msImaging", "msKds", "msAuthz", "msSPP", "gPC", "fRS", "nTFRS", "rID", "trust", "dNS", "dns", "fSMO",
         "repl", "repsFrom", "repsTo", "tokenGroups", "terminalServer", "netboot", "pKI", "shadow",
         "msDFS", "mSSMS", "ms-net-ieee-", "ipsec", "mS-SQL-", "mSMQ",
+        // Walk 2026-12-22: update sequence numbers in any spelling, and a mail system's unprefixed families.
+        "uSN", "msOrg-", "pOP", "dLMem", "mAPI", "oOF", "aCS",
         // On an account these have their own guarded change; on a computer or a group another directory reads them as a device or group mark.
         "extensionAttribute",
     };

@@ -35,12 +35,19 @@ public class DirectoryAttributeWriteTests
     [InlineData("pwdProperties")] [InlineData("minPwdLength")] [InlineData("maxPwdAge")] [InlineData("lockoutThreshold")] [InlineData("lockOutObservationWindow")] [InlineData("forceLogoff")]
     [InlineData("dSHeuristics")] [InlineData("defaultSecurityDescriptor")] [InlineData("searchFlags")] [InlineData("uNCName")] [InlineData("serverName")] [InlineData("serviceDNSName")]
     [InlineData("flatName")] [InlineData("adminDescription")] [InlineData("mDBUseDefaults")] [InlineData("extensionAttribute7")] [InlineData("msDFS-LinkPathv2")] [InlineData("mSSMSSiteCode")]
+    // Walk 2026-12-22: every name that showed an edit on a lab user and a lab group was read, and these were not facts about a person.
+    [InlineData("forwardingAddress")] [InlineData("autoReply")] [InlineData("autoReplyMessage")] [InlineData("oOFReplyToOriginator")] [InlineData("deliveryMechanism")]
+    [InlineData("dLMemDefault")] [InlineData("mAPIRecipient")] [InlineData("pOPContentFormat")] [InlineData("enabledProtocols")] [InlineData("maxStorage")]
+    [InlineData("USNIntersite")] [InlineData("uSNSource")] [InlineData("objectVersion")] [InlineData("revision")] [InlineData("codePage")] [InlineData("countryCode")]
+    [InlineData("desktopProfile")] [InlineData("userSharedFolder")] [InlineData("aCSPolicyName")] [InlineData("gecos")] [InlineData("msOrg-IsOrganizational")]
     // A family, by an attribute this list has never heard of, in any casing.
     [InlineData("msDS-SomethingNewNextYear")] [InlineData("MSDS-somethingElse")] [InlineData("msExchAnythingAtAll")] [InlineData("msPKI-Whatever")]
     public void An_attribute_that_is_more_than_a_fact_about_the_object_is_blocked(string name) =>
         Assert.NotNull(DirectoryAttributeWriteRule.WhyBlocked(name));
 
     [Theory]
+    [InlineData("personalPager")] [InlineData("middleName")] [InlineData("generationQualifier")] [InlineData("homePostalAddress")] [InlineData("preferredLanguage")]
+    [InlineData("telephoneAssistant")] [InlineData("primaryTelexNumber")] [InlineData("adminDisplayName")]
     [InlineData("employeeNumber")] [InlineData("division")] [InlineData("roomNumber")] [InlineData("carLicense")] [InlineData("comment")] [InlineData("personalTitle")]
     [InlineData("costCenter")] [InlineData("badgeNumber")] [InlineData("departmentNumber")]
     public void A_descriptive_attribute_or_an_organisations_own_extension_is_not(string name) =>
