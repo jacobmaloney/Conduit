@@ -34,6 +34,12 @@ namespace Conduit.Web.Services;
 ///      Before attributes are changed the same live reads run (<see cref="EntraWriteGate.CheckAccountEdit"/>,
 ///      <see cref="EntraWriteGate.CheckGroupEdit"/>): an administrator's account, a group that can hold admin roles,
 ///      and anything synced from on-premises are refused.
+///   P  The privileged five (AddOwner, RemoveOwner, RemoveCredential, RevokeOAuthGrant, UpdateOAuthGrantScopes) run
+///      only while this job server's SECOND switch is on as well (<see cref="EntraWriteSwitch.PrivilegedKey"/>).
+///      Each reads its target live first. Never changed: the app this job server signs in with, an app another
+///      organisation owns (Microsoft's among them), an app that holds any admin role, and an app that holds any
+///      application permission that is not read-only. An owner must be an enabled member user. A consent is only
+///      narrowed or revoked, never widened, and never this job server's own. A new client secret is not made here.
 ///   6  Never throws to the caller; never logs the payload; Graph error text never crosses back.
 ///   7  Every change writes a structured audit line (command id, operation, target, Conduit tenant, outcome).
 /// </summary>
@@ -69,6 +75,10 @@ public sealed class EntraAgentWriteExecutor
         if (payload is null) return (false, refusal!);
         var op = payload.Operation!;
         var target = payload.ObjectGuid!;
+
+        // (P) The second switch, for the changes that can hand someone control of an app.
+        if (EntraWriteGate.IsPrivileged(op) && !await _switch.IsPrivilegedEnabledAsync())
+            return (false, EntraWriteGate.PrivilegedSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -183,6 +193,82 @@ public sealed class EntraAgentWriteExecutor
                         ? $"Updated {names} on the Entra group [{name}]."
                         : $"Updated {names} on the Entra account [{name}].");
                 }
+                case EntraWriteGate.OpAddOwner:
+                case EntraWriteGate.OpRemoveOwner:
+                case EntraWriteGate.OpRemoveCredential:
+                {
+                    var isApplication = string.Equals(payload.ObjectClass?.Trim(), "application", StringComparison.OrdinalIgnoreCase);
+                    // (P) Read the app live: never this job server's own app, never one that can run the tenant.
+                    var app = await writer.GetAppFactsAsync(isApplication, target, ct);
+                    var appRefusal = EntraWriteGate.CheckApp(app);
+                    if (appRefusal is not null)
+                    {
+                        Audit(commandId, op, target, payload.OwnerObjectGuid ?? payload.KeyId, tenantId.Value, "refused: " + appRefusal);
+                        return (false, appRefusal);
+                    }
+                    if (op == EntraWriteGate.OpRemoveCredential)
+                    {
+                        var keyId = payload.KeyId!;
+                        Audit(commandId, op, target, keyId, tenantId.Value, "sending");
+                        await writer.RemovePasswordAsync(isApplication, target, keyId, ct);
+                        Audit(commandId, op, target, keyId, tenantId.Value, "accepted by Entra");
+                        return (true, $"Removed the client secret [{keyId}] from the Entra app [{app!.DisplayName}].");
+                    }
+                    var owner = payload.OwnerObjectGuid!;
+                    if (op == EntraWriteGate.OpAddOwner)
+                    {
+                        // (P) Read who is being made an owner: an owner can make secrets for the app.
+                        var ownerRefusal = EntraWriteGate.CheckOwner(await writer.GetOwnerFactsAsync(owner, ct));
+                        if (ownerRefusal is not null)
+                        {
+                            Audit(commandId, op, target, owner, tenantId.Value, "refused: " + ownerRefusal);
+                            return (false, ownerRefusal);
+                        }
+                    }
+                    Audit(commandId, op, target, owner, tenantId.Value, "sending");
+                    if (op == EntraWriteGate.OpAddOwner)
+                    {
+                        var added = await writer.AddOwnerAsync(isApplication, target, owner, ct);
+                        Audit(commandId, op, target, owner, tenantId.Value, added ? "accepted by Entra" : "already an owner");
+                        return (true, added
+                            ? $"Added [{owner}] as an owner of the Entra app [{app!.DisplayName}]."
+                            : $"[{owner}] was already an owner of the Entra app [{app!.DisplayName}].");
+                    }
+                    var removed = await writer.RemoveOwnerAsync(isApplication, target, owner, ct);
+                    Audit(commandId, op, target, owner, tenantId.Value, removed ? "accepted by Entra" : "was not an owner");
+                    return (true, removed
+                        ? $"Removed [{owner}] as an owner of the Entra app [{app!.DisplayName}]."
+                        : $"[{owner}] was not an owner of the Entra app [{app!.DisplayName}].");
+                }
+                case EntraWriteGate.OpRevokeGrant:
+                case EntraWriteGate.OpGrantScopes:
+                {
+                    // (P) Read the consent live: it must exist, and its scopes may only shrink.
+                    var grant = await writer.GetGrantFactsAsync(target, ct);
+                    var grantRefusal = EntraWriteGate.CheckGrant(grant);
+                    if (grantRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + grantRefusal);
+                        return (false, grantRefusal);
+                    }
+                    if (op == EntraWriteGate.OpRevokeGrant)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "sending");
+                        await writer.RevokeGrantAsync(target, ct);
+                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                        return (true, "Revoked the consent in Entra.");
+                    }
+                    var (narrowed, scopeRefusal) = EntraWriteGate.NarrowedScopes(grant!.Scope, payload.Scopes);
+                    if (narrowed is null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + scopeRefusal);
+                        return (false, scopeRefusal!);
+                    }
+                    Audit(commandId, op, target, null, tenantId.Value, "sending");
+                    await writer.SetGrantScopesAsync(target, narrowed, ct);
+                    Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                    return (true, $"The consent now allows: {narrowed}.");
+                }
                 default:
                     return (false, $"ApplyEntraWrite: operation '{op}' is not allowed.");
             }
@@ -222,6 +308,77 @@ public static class EntraWriteGate
     public const string OpAddMember = "AddGroupMember";
     public const string OpRemoveMember = "RemoveGroupMember";
     public const string OpSetAttributes = "SetAttributes";
+
+    // The privileged five. They run only while the second switch is on.
+    public const string OpAddOwner = "AddOwner";
+    public const string OpRemoveOwner = "RemoveOwner";
+    public const string OpRemoveCredential = "RemoveCredential";
+    public const string OpRevokeGrant = "RevokeOAuthGrant";
+    public const string OpGrantScopes = "UpdateOAuthGrantScopes";
+
+    private static readonly HashSet<string> Privileged = new(StringComparer.Ordinal)
+        { OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes };
+
+    public static bool IsPrivileged(string operation) => Privileged.Contains(operation);
+
+    /// <summary>What IdentityCenter is told while the second switch is off.</summary>
+    public const string PrivilegedSwitchedOff =
+        "ApplyEntraWrite: this job server does not change app owners, client secrets or consents yet. An administrator switches that on in Conduit, under Configuration, General.";
+
+    /// <summary>The live app check before its owners or secrets change. Null when the change may proceed; otherwise the refusal.</summary>
+    public static string? CheckApp(EntraDirectoryWriter.AppFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the app was not found in Entra.";
+        if (live.IsOwnApp)
+            return "ApplyEntraWrite: refused: this is the app this job server signs in to Entra with. Its owners and secrets are changed in Microsoft Entra.";
+        if (live.OwnedElsewhere)
+            return "ApplyEntraWrite: refused: this app belongs to another organisation or to Microsoft. Only your own organisation's apps are changed from here.";
+        if (live.HoldsAdminRole)
+            return "ApplyEntraWrite: refused: this app holds an admin role. Its owners and secrets are changed in Microsoft Entra.";
+        if (live.ChangingPermission is { } permission)
+            return $"ApplyEntraWrite: refused: this app can change things on its own ({permission}). Only apps whose permissions are read-only are changed from here; change this one in Microsoft Entra.";
+        return null;
+    }
+
+    /// <summary>The live check of the account being made an owner. Null when it may be; otherwise the refusal.</summary>
+    public static string? CheckOwner(EntraDirectoryWriter.OwnerFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: an owner must be a user account in this organisation, and no such user was found.";
+        if (!live.IsMember) return "ApplyEntraWrite: refused: a guest is not made an owner of an app from here.";
+        if (!live.Enabled) return "ApplyEntraWrite: refused: a switched-off account is not made an owner of an app.";
+        return null;
+    }
+
+    /// <summary>The live consent check. Null when it may be revoked or narrowed; otherwise the refusal.</summary>
+    public static string? CheckGrant(EntraDirectoryWriter.GrantFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the consent was not found in Entra.";
+        if (live.ClientIsOwnApp)
+            return "ApplyEntraWrite: refused: this consent belongs to the app this job server signs in to Entra with. It is changed in Microsoft Entra.";
+        return null;
+    }
+
+    private static readonly System.Text.RegularExpressions.Regex ScopeToken =
+        new(@"\A[A-Za-z0-9_.\-]{1,100}\z", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// The scope list to send, or null and the refusal. The asked list must be well formed, must name at least one
+    /// scope, and every scope in it must be one the consent allows now: a consent is narrowed from here, never widened.
+    /// </summary>
+    public static (string? Scopes, string? Refusal) NarrowedScopes(string? live, string? asked)
+    {
+        var want = (asked ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (want.Length is 0 or > 50 || want.Any(t => !ScopeToken.IsMatch(t)))
+            return (null, "ApplyEntraWrite: refused: the scope list is not well formed. To remove every scope, revoke the consent.");
+        // Keyed by the scope, holding Entra's own spelling of it: what is sent back is what Entra already held.
+        var has = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var scope in (live ?? "").Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+            has.TryAdd(scope, scope);
+        var extra = want.Where(t => !has.ContainsKey(t)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+        if (extra.Count > 0)
+            return (null, $"ApplyEntraWrite: refused: a consent is only narrowed from here, and this would add {string.Join(", ", extra)}. Grant more in Microsoft Entra.");
+        return (string.Join(' ', want.Distinct(StringComparer.OrdinalIgnoreCase).Select(t => has[t])), null);
+    }
 
     /// <summary>
     /// The account attributes this job server changes, by the directory name IdentityCenter sends, with the Graph
@@ -334,7 +491,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -375,10 +532,36 @@ public static class EntraWriteGate
 
         if (string.IsNullOrWhiteSpace(p.SourceConnectionName))
             return (null, "ApplyEntraWrite: sourceConnectionName is missing.");
-        if (!EntraDirectoryWriter.IsValidId(p.ObjectGuid))
-            return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
 
         var cls = p.ObjectClass?.Trim();
+        if (op is OpRevokeGrant or OpGrantScopes)
+        {
+            // A consent's id is Entra's own token, not a GUID.
+            if (!string.Equals(cls, "oauth2permissiongrant", StringComparison.OrdinalIgnoreCase))
+                return (null, $"ApplyEntraWrite: {op} applies to a consent, not to '{p.ObjectClass}'.");
+            if (!EntraDirectoryWriter.IsValidGrantId(p.ObjectGuid))
+                return (null, "ApplyEntraWrite: objectGuid is not a valid consent id.");
+            if (op == OpGrantScopes && string.IsNullOrWhiteSpace(p.Scopes))
+                return (null, "ApplyEntraWrite: UpdateOAuthGrantScopes names no scope.");
+            return (p, null);
+        }
+        if (!EntraDirectoryWriter.IsValidId(p.ObjectGuid))
+            return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
+        if (op is OpAddOwner or OpRemoveOwner or OpRemoveCredential)
+        {
+            if (!string.Equals(cls, "application", StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(cls, "serviceprincipal", StringComparison.OrdinalIgnoreCase))
+                return (null, $"ApplyEntraWrite: {op} applies to an application or a service principal, not to '{p.ObjectClass}'.");
+            if (op == OpRemoveCredential)
+            {
+                if (!EntraDirectoryWriter.IsValidId(p.KeyId)) return (null, "ApplyEntraWrite: keyId is not a valid id.");
+            }
+            else if (!EntraDirectoryWriter.IsValidId(p.OwnerObjectGuid))
+            {
+                return (null, "ApplyEntraWrite: ownerObjectGuid is not a valid id.");
+            }
+            return (p, null);
+        }
         if (IsMembership(op))
         {
             if (!string.Equals(cls, "group", StringComparison.OrdinalIgnoreCase))
@@ -450,4 +633,11 @@ public sealed class ApplyEntraWritePayload
     [JsonPropertyName("icMembershipExpiresAt")] public string? IcMembershipExpiresAt { get; set; }
     /// <summary>SetAttributes only: directory attribute name to its new value; an empty or null value clears it.</summary>
     [JsonPropertyName("attributes")] public Dictionary<string, string?>? Attributes { get; set; }
+    /// <summary>AddOwner, RemoveOwner: the Entra object id of the owner.</summary>
+    [JsonPropertyName("ownerObjectGuid")] public string? OwnerObjectGuid { get; set; }
+    [JsonPropertyName("ownerDisplayName")] public string? OwnerDisplayName { get; set; }
+    /// <summary>RemoveCredential: the key id of the client secret to remove. Never a secret's value.</summary>
+    [JsonPropertyName("keyId")] public string? KeyId { get; set; }
+    /// <summary>UpdateOAuthGrantScopes: the scopes the consent is to keep, separated by spaces.</summary>
+    [JsonPropertyName("scopes")] public string? Scopes { get; set; }
 }

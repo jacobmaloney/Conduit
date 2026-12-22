@@ -12,20 +12,34 @@ public sealed class EntraWriteSwitch
     public const string Key = "EntraWrites.Enabled";
     public const string LastChangeKey = "EntraWrites.Enabled.LastChange";
 
+    /// <summary>
+    /// The second switch: the changes that can hand someone control of an app or of what it may do (app owners,
+    /// client secrets, consents). Off on its own until an administrator here switches it on, and it does nothing
+    /// while the first switch is off. Kept apart because the everyday changes are a helpdesk's and these are not.
+    /// </summary>
+    public const string PrivilegedKey = "EntraWrites.Privileged.Enabled";
+    public const string PrivilegedLastChangeKey = "EntraWrites.Privileged.Enabled.LastChange";
+
     private readonly SystemConfigurationService _configuration;
+    private readonly OpenAccessState _openAccess;
     private readonly ILogger<EntraWriteSwitch> _logger;
 
-    public EntraWriteSwitch(SystemConfigurationService configuration, ILogger<EntraWriteSwitch> logger)
+    public EntraWriteSwitch(SystemConfigurationService configuration, OpenAccessState openAccess, ILogger<EntraWriteSwitch> logger)
     {
         _configuration = configuration;
+        _openAccess = openAccess;
         _logger = logger;
     }
 
-    /// <summary>False when the setting is absent, is anything but "true", or cannot be read.</summary>
+    /// <summary>
+    /// False when the setting is absent, is anything but "true", or cannot be read. False also while portal sign-in
+    /// is off (open access): then whoever reaches this job server is an administrator, and nobody chose that.
+    /// </summary>
     public async Task<bool> IsEnabledAsync()
     {
         try
         {
+            if (_openAccess.IsEnabled) return false;
             return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key));
         }
         catch (Exception ex)
@@ -33,6 +47,39 @@ public sealed class EntraWriteSwitch
             _logger.LogWarning(ex, "The Entra changes setting could not be read; Entra changes are treated as switched off.");
             return false;
         }
+    }
+
+    /// <summary>True only when both switches are on. False when either cannot be read.</summary>
+    public async Task<bool> IsPrivilegedEnabledAsync()
+    {
+        try
+        {
+            if (_openAccess.IsEnabled) return false;
+            return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))
+                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The privileged Entra changes setting could not be read; those changes are treated as switched off.");
+            return false;
+        }
+    }
+
+    /// <summary>For the page: the second switch's own stored position.</summary>
+    public async Task<ScriptRunSwitchState> ReadPrivilegedAsync()
+    {
+        var enabled = ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey));
+        var (by, at) = ScriptRunSwitch.ParseLastChange(await _configuration.GetAsync(PrivilegedLastChangeKey));
+        return new ScriptRunSwitchState(enabled, by, at);
+    }
+
+    public async Task SetPrivilegedAsync(bool enabled, string changedBy)
+    {
+        await _configuration.SetAsync(PrivilegedKey, enabled ? "true" : "false", "Boolean",
+            "Change app owners, client secrets and consents in Microsoft Entra when IdentityCenter asks, when true.");
+        await _configuration.SetAsync(PrivilegedLastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
+            "Who last switched privileged Entra changes on or off on this job server, and when.");
+        _logger.LogWarning("Privileged Entra changes from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
     }
 
     /// <summary>For the page. Throws when the table cannot be read, so the page says so instead of showing a position it did not read.</summary>
@@ -50,5 +97,9 @@ public sealed class EntraWriteSwitch
         await _configuration.SetAsync(LastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
             "Who last switched Entra changes on or off on this job server, and when.");
         _logger.LogWarning("Entra changes from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
+        // Switching the first off switches the second off with it, so switching the first back on never brings the
+        // privileged changes back without somebody choosing them again.
+        if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))
+            await SetPrivilegedAsync(false, changedBy);
     }
 }

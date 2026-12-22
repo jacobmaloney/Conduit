@@ -61,7 +61,9 @@ public class EntraWriteGateTests
     [Theory]
     [InlineData("SetOwner")]
     [InlineData("AddPasswordCredential")]
-    [InlineData("RevokeOAuthGrant")]
+    [InlineData("RotateCredential")]
+    [InlineData("AddDirectoryRoleMember")]
+    [InlineData("AssignLicense")]
     [InlineData("DeleteObject")]
     [InlineData("SetManager")]
     [InlineData("enable")]      // the operation list is exact
@@ -444,6 +446,204 @@ public class EntraWriteGateTests
         var groupSend = source.IndexOf("writer.SetGroupAttributesAsync", arm, StringComparison.Ordinal);
         Assert.True(check > arm && send > check, "the account is read before its attributes change");
         Assert.True(groupCheck > arm && groupSend > groupCheck, "the group is read before its attributes change");
+    }
+
+    // ---- The privileged five: owners, client secrets, consents ----
+
+    private const string GrantId = "Vmw6sA1RDEytYm3LJZJ5Qy7Ed3GKf1dGrO0oZy0vZ3Q";
+
+    private static string Privileged(string op, string cls, string target, string extraJson = "") =>
+        "{\"schemaVersion\":1,\"operation\":\"" + op + "\",\"sourceConnectionName\":\"Contoso Entra\",\"objectClass\":\"" + cls
+        + "\",\"objectGuid\":\"" + target + "\"" + (extraJson.Length > 0 ? "," + extraJson : "") + "}";
+
+    [Theory]
+    [InlineData("AddOwner")]
+    [InlineData("RemoveOwner")]
+    [InlineData("RemoveCredential")]
+    [InlineData("RevokeOAuthGrant")]
+    [InlineData("UpdateOAuthGrantScopes")]
+    public void The_privileged_changes_are_the_ones_behind_the_second_switch(string op)
+    {
+        Assert.True(EntraWriteGate.IsPrivileged(op));
+        foreach (var everyday in new[] { "Enable", "Disable", "AddGroupMember", "RemoveGroupMember", "SetAttributes" })
+            Assert.False(EntraWriteGate.IsPrivileged(everyday));
+    }
+
+    [Theory]
+    [InlineData("application")]
+    [InlineData("serviceprincipal")]
+    public void An_owner_change_of_an_app_passes(string cls)
+    {
+        var (p, refusal) = EntraWriteGate.Parse(Privileged("AddOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\""));
+        Assert.Null(refusal);
+        Assert.Equal(UserId, p!.OwnerObjectGuid);
+        Assert.NotNull(EntraWriteGate.Parse(Privileged("RemoveOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\"")).Payload);
+    }
+
+    [Theory]
+    [InlineData("group")]
+    [InlineData("user")]
+    [InlineData("oauth2permissiongrant")]
+    [InlineData("")]
+    public void Owners_and_secrets_are_changed_on_an_app_only(string cls)
+    {
+        Assert.Contains("applies to an application or a service principal",
+            Refusal(Privileged("AddOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\"")));
+        Assert.Contains("applies to an application or a service principal",
+            Refusal(Privileged("RemoveCredential", cls, GroupId, "\"keyId\":\"" + UserId + "\"")));
+    }
+
+    [Fact]
+    public void An_owner_or_a_key_that_is_not_an_id_is_refused()
+    {
+        Assert.Contains("ownerObjectGuid is not a valid id", Refusal(Privileged("AddOwner", "application", GroupId)));
+        Assert.Contains("ownerObjectGuid is not a valid id", Refusal(Privileged("RemoveOwner", "application", GroupId, "\"ownerObjectGuid\":\"me\"")));
+        Assert.Contains("keyId is not a valid id", Refusal(Privileged("RemoveCredential", "application", GroupId)));
+        Assert.Contains("keyId is not a valid id", Refusal(Privileged("RemoveCredential", "application", GroupId, "\"keyId\":\"*\"")));
+        Assert.Contains("objectGuid is not a valid id", Refusal(Privileged("AddOwner", "application", GrantId, "\"ownerObjectGuid\":\"" + UserId + "\"")));
+    }
+
+    [Fact]
+    public void A_consent_is_named_by_its_own_kind_of_id()
+    {
+        Assert.NotNull(EntraWriteGate.Parse(Privileged("RevokeOAuthGrant", "oauth2permissiongrant", GrantId)).Payload);
+        var (p, _) = EntraWriteGate.Parse(Privileged("UpdateOAuthGrantScopes", "oauth2permissiongrant", GrantId, "\"scopes\":\"User.Read\""));
+        Assert.Equal("User.Read", p!.Scopes);
+        Assert.Contains("applies to a consent", Refusal(Privileged("RevokeOAuthGrant", "serviceprincipal", GrantId)));
+        Assert.Contains("not a valid consent id", Refusal(Privileged("RevokeOAuthGrant", "oauth2permissiongrant", "short")));
+        Assert.Contains("not a valid consent id", Refusal(Privileged("RevokeOAuthGrant", "oauth2permissiongrant", GrantId + "/../users")));
+        Assert.Contains("names no scope", Refusal(Privileged("UpdateOAuthGrantScopes", "oauth2permissiongrant", GrantId)));
+    }
+
+    [Fact]
+    public void Only_this_organisations_own_read_only_apps_are_changed()
+    {
+        Assert.Null(EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Payroll sync", false, false, false, null)));
+        Assert.Contains("was not found", EntraWriteGate.CheckApp(null));
+        Assert.Contains("signs in to Entra with", EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Job server", true, false, false, null)));
+        Assert.Contains("belongs to another organisation or to Microsoft", EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Office 365 Exchange Online", false, true, false, null)));
+        Assert.Contains("holds an admin role", EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Admin app", false, false, true, null)));
+        var changing = EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Automation", false, false, false, "Mail.Send"));
+        Assert.Contains("can change things on its own (Mail.Send)", changing);
+        // The job server's own app is named first, whatever else is true of it.
+        Assert.Contains("signs in to Entra with", EntraWriteGate.CheckApp(new EntraDirectoryWriter.AppFacts("Job server", true, true, true, "Directory.ReadWrite.All")));
+    }
+
+    [Theory]
+    [InlineData("User.Read", true)]
+    [InlineData("User.Read.All", true)]
+    [InlineData("User.ReadBasic.All", true)]
+    [InlineData("Directory.Read.All", true)]
+    [InlineData("AuditLog.Read.All", true)]
+    [InlineData("RoleManagement.Read.Directory", true)]
+    [InlineData("Sites.Read.All", true)]
+    [InlineData("Mail.ReadWrite", false)]
+    [InlineData("Directory.ReadWrite.All", false)]
+    [InlineData("RoleManagement.ReadWrite.Directory", false)]
+    [InlineData("AppRoleAssignment.ReadWrite.All", false)]
+    [InlineData("Application.ReadWrite.OwnedBy", false)]
+    [InlineData("UserAuthenticationMethod.ReadWrite.All", false)]
+    [InlineData("Mail.Send", false)]
+    [InlineData("full_access_as_app", false)]
+    [InlineData("Exchange.ManageAsApp", false)]
+    [InlineData("Sites.FullControl.All", false)]
+    [InlineData("user_impersonation", false)]
+    [InlineData("Read", false)]
+    [InlineData("Mail.Read.Write", false)]
+    [InlineData("Mail.Read All", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void A_permission_is_harmless_only_when_its_name_says_it_reads(string? name, bool readOnly)
+    {
+        Assert.Equal(readOnly, EntraDirectoryWriter.IsReadOnlyPermission(name));
+    }
+
+    [Fact]
+    public void An_owner_is_an_enabled_member_user()
+    {
+        Assert.Null(EntraWriteGate.CheckOwner(new EntraDirectoryWriter.OwnerFacts("John Smith", true, true)));
+        Assert.Contains("no such user was found", EntraWriteGate.CheckOwner(null));
+        Assert.Contains("a guest is not made an owner", EntraWriteGate.CheckOwner(new EntraDirectoryWriter.OwnerFacts("Guest", true, false)));
+        Assert.Contains("switched-off account", EntraWriteGate.CheckOwner(new EntraDirectoryWriter.OwnerFacts("Leaver", false, true)));
+    }
+
+    [Fact]
+    public void The_job_servers_own_consent_is_never_changed_from_here()
+    {
+        Assert.Null(EntraWriteGate.CheckGrant(new EntraDirectoryWriter.GrantFacts("User.Read", false)));
+        Assert.Contains("was not found", EntraWriteGate.CheckGrant(null));
+        Assert.Contains("belongs to the app this job server signs in", EntraWriteGate.CheckGrant(new EntraDirectoryWriter.GrantFacts("User.Read", true)));
+    }
+
+    [Theory]
+    [InlineData("User.Read Mail.Read Files.Read", "User.Read", "User.Read")]
+    [InlineData("User.Read Mail.Read", "mail.read  User.Read", "Mail.Read User.Read")]   // Entra's own spelling goes back
+    [InlineData("User.Read", "User.Read User.Read", "User.Read")]
+    public void A_consent_is_narrowed_to_scopes_it_already_allows(string live, string asked, string sent)
+    {
+        var (scopes, refusal) = EntraWriteGate.NarrowedScopes(live, asked);
+        Assert.Null(refusal);
+        Assert.Equal(sent, scopes);
+    }
+
+    [Theory]
+    [InlineData("User.Read", "User.Read Directory.ReadWrite.All", "would add Directory.ReadWrite.All")]
+    [InlineData("", "User.Read", "would add User.Read")]
+    [InlineData(null, "User.Read", "would add User.Read")]
+    [InlineData("User.Read", "", "not well formed")]
+    [InlineData("User.Read", "   ", "not well formed")]
+    [InlineData("User.Read", "User.Read;Mail.Read", "not well formed")]
+    [InlineData("User.Read", "User.Read\tMail.Read", "not well formed")]
+    public void A_consent_is_never_widened_from_here(string? live, string asked, string reason)
+    {
+        var (scopes, refusal) = EntraWriteGate.NarrowedScopes(live, asked);
+        Assert.Null(scopes);
+        Assert.Contains(reason, refusal);
+    }
+
+    [Fact]
+    public void The_second_switch_is_asked_before_any_credential_is_read_and_needs_the_first()
+    {
+        var root = Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src");
+        var executor = File.ReadAllText(Path.Combine(root, "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var second = executor.IndexOf("EntraWriteGate.IsPrivileged(op) && !await _switch.IsPrivilegedEnabledAsync()", StringComparison.Ordinal);
+        var credential = executor.IndexOf("_credentialMap.GetTenantIdByNameAsync", StringComparison.Ordinal);
+        Assert.True(second > 0 && credential > second, "the second switch is checked before a credential is looked up");
+
+        var sw = File.ReadAllText(Path.Combine(root, "Conduit.Web", "Services", "EntraWriteSwitch.cs")).Replace("\r\n", "\n");
+        Assert.Contains("return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))\n                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey));", sw);
+        // Neither switch counts while portal sign-in is off, and switching the first off switches the second off with it.
+        Assert.Equal(2, sw.Split("if (_openAccess.IsEnabled) return false;").Length - 1);
+        Assert.Contains("if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))\n            await SetPrivilegedAsync(false, changedBy);", sw);
+    }
+
+    [Fact]
+    public void Each_privileged_change_reads_its_target_live_first_and_no_secret_is_ever_made_here()
+    {
+        var root = Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src");
+        var executor = File.ReadAllText(Path.Combine(root, "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var arm = executor.IndexOf("case EntraWriteGate.OpAddOwner:", StringComparison.Ordinal);
+        var check = executor.IndexOf("EntraWriteGate.CheckApp(app)", arm, StringComparison.Ordinal);
+        Assert.True(arm > 0 && check > arm);
+        foreach (var write in new[] { "writer.RemovePasswordAsync", "writer.AddOwnerAsync", "writer.RemoveOwnerAsync" })
+            Assert.True(executor.IndexOf(write, arm, StringComparison.Ordinal) > check, write + " runs after the app check");
+        var grantArm = executor.IndexOf("case EntraWriteGate.OpRevokeGrant:", StringComparison.Ordinal);
+        var grantRead = executor.IndexOf("writer.GetGrantFactsAsync", grantArm, StringComparison.Ordinal);
+        Assert.True(executor.IndexOf("writer.RevokeGrantAsync", grantArm, StringComparison.Ordinal) > grantRead);
+        Assert.True(executor.IndexOf("EntraWriteGate.CheckGrant(grant)", grantArm, StringComparison.Ordinal) > grantRead);
+        Assert.True(executor.IndexOf("writer.AddOwnerAsync", arm, StringComparison.Ordinal)
+            > executor.IndexOf("EntraWriteGate.CheckOwner(await writer.GetOwnerFactsAsync(owner, ct))", arm, StringComparison.Ordinal), "the owner is read before it is added");
+        Assert.True(executor.IndexOf("writer.SetGrantScopesAsync", grantArm, StringComparison.Ordinal)
+            > executor.IndexOf("EntraWriteGate.NarrowedScopes(grant.Scope, payload.Scopes)", grantArm, StringComparison.Ordinal));
+
+        var writer = File.ReadAllText(Path.Combine(root, "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.DoesNotContain("AddPassword", writer);
+        Assert.DoesNotContain("AddKey", writer);
+        Assert.DoesNotContain("SecretText", writer);
+        // What decides an app is safe is read live, every time: who owns it, every role assignment, every permission.
+        Assert.Contains("\"appOwnerOrganizationId\"", writer);
+        Assert.Contains("_client.RoleManagement.Directory.RoleAssignments.GetAsync", writer);
+        Assert.Contains("AppRoleAssignments.GetAsync", writer);
     }
 
     private static string ThisFile([System.Runtime.CompilerServices.CallerFilePath] string path = "") => path;

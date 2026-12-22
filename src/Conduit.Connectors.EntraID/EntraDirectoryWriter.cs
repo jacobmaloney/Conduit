@@ -22,15 +22,262 @@ public sealed class EntraDirectoryWriter
 {
     private static readonly Regex GuidPattern = new(@"\A[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}\z", RegexOptions.CultureInvariant);
 
-    private readonly GraphServiceClient _client;
+    private static readonly Regex GrantIdPattern = new(@"\A[A-Za-z0-9_-]{20,200}\z", RegexOptions.CultureInvariant);
 
-    private EntraDirectoryWriter(GraphServiceClient client) => _client = client;
+    private readonly GraphServiceClient _client;
+    // Null when the stored value is not an id: then nothing can be told apart from this job server's own app, and every app is refused.
+    private readonly Guid? _ownAppId;
+    private readonly Guid? _ownTenantId;
+
+    private EntraDirectoryWriter(GraphServiceClient client, string ownAppId, string ownTenantId)
+    {
+        _client = client;
+        _ownAppId = Guid.TryParse(ownAppId?.Trim(), out var app) ? app : null;
+        _ownTenantId = Guid.TryParse(ownTenantId?.Trim(), out var tenant) ? tenant : null;
+    }
 
     /// <summary>The writer for the Conduit tenant's stored Entra credential, or null when none is stored.</summary>
     public static async Task<EntraDirectoryWriter?> CreateAsync(CredentialProtector protector, Guid tenantId)
     {
-        var client = await EntraGraph.TryCreateClientAsync(protector, tenantId);
-        return client is null ? null : new EntraDirectoryWriter(client);
+        var made = await EntraGraph.TryCreateClientWithAppIdAsync(protector, tenantId);
+        return made is null ? null : new EntraDirectoryWriter(made.Value.Client, made.Value.AppId, made.Value.EntraTenantId);
+    }
+
+    /// <summary>A consent's id is not a GUID: Entra gives it a longer token of letters, digits, '-' and '_'.</summary>
+    public static bool IsValidGrantId(string? id) => !string.IsNullOrEmpty(id) && GrantIdPattern.IsMatch(id);
+
+    // ---- Applications and service principals: owners and client secrets ----
+
+    /// <summary>
+    /// Whether an application permission only reads. The rule is the name's shape, the same on every resource API:
+    /// "Mail.Read", "User.Read.All", "User.ReadBasic.All", "Sites.Read.All". Anything else (ReadWrite, Send, Manage,
+    /// FullControl, full_access_as_app, a name with no verb at all) can change something on its own.
+    /// </summary>
+    public static bool IsReadOnlyPermission(string? name) =>
+        !string.IsNullOrWhiteSpace(name) && ReadOnlyPermission.IsMatch(name);
+
+    private static readonly Regex ReadOnlyPermission =
+        new(@"\A[A-Za-z][A-Za-z0-9]*(\.[A-Za-z][A-Za-z0-9]*)*\.(Read|ReadBasic)(\.(All|Shared|Selected|Directory|Chat|Group|User))?\z", RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// What the app check needs to know, read live before an app's owners or secrets change.
+    /// <paramref name="ChangingPermission"/> names the first application permission the app holds that is not read-only.
+    /// </summary>
+    public sealed record AppFacts(string? DisplayName, bool IsOwnApp, bool OwnedElsewhere, bool HoldsAdminRole, string? ChangingPermission);
+
+    /// <summary>
+    /// The application or service principal as Entra has it now; null when it does not exist. The roles and
+    /// permissions are those of the app's service principal, which is what signs in. A read that fails throws, and
+    /// the caller refuses: nothing here is assumed.
+    /// </summary>
+    public async Task<AppFacts?> GetAppFactsAsync(bool isApplication, string id, CancellationToken ct)
+    {
+        Require(id, isApplication ? "application" : "service principal");
+        string? name, appId, principalId;
+        var ownedElsewhere = false;
+        try
+        {
+            if (isApplication)
+            {
+                // An app registration lives in this organisation by definition.
+                var app = await _client.Applications[id].GetAsync(r => r.QueryParameters.Select = new[] { "id", "appId", "displayName" }, ct);
+                if (app is null) return null;
+                name = app.DisplayName; appId = app.AppId;
+                principalId = null;
+                if (IsValidId(appId))
+                {
+                    var found = await _client.ServicePrincipals.GetAsync(r =>
+                    {
+                        r.QueryParameters.Filter = $"appId eq '{appId}'";
+                        r.QueryParameters.Select = new[] { "id" };
+                    }, ct);
+                    principalId = found?.Value?.FirstOrDefault()?.Id;
+                }
+            }
+            else
+            {
+                var sp = await _client.ServicePrincipals[id].GetAsync(
+                    r => r.QueryParameters.Select = new[] { "id", "appId", "displayName", "appOwnerOrganizationId" }, ct);
+                if (sp is null) return null;
+                name = sp.DisplayName; appId = sp.AppId; principalId = sp.Id;
+                // A service principal of an app another organisation owns (Microsoft's own among them) has powers
+                // that show in no role and no permission here. Only this organisation's own apps are changed.
+                ownedElsewhere = _ownTenantId is null || sp.AppOwnerOrganizationId != _ownTenantId;
+            }
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+
+        var own = _ownAppId is null || !Guid.TryParse(appId?.Trim(), out var parsedAppId) || parsedAppId == _ownAppId;
+        var role = false;
+        string? changing = null;
+        if (IsValidId(principalId))
+        {
+            var page = await _client.ServicePrincipals[principalId].TransitiveMemberOf.GetAsync(r => r.QueryParameters.Top = 999, ct);
+            while (page is not null)
+            {
+                foreach (var item in page.Value ?? new())
+                {
+                    if (item is DirectoryRole) role = true;
+                    else if (item is Microsoft.Graph.Models.Group g && g.IsAssignableToRole == true) role = true;
+                }
+                if (string.IsNullOrEmpty(page.OdataNextLink)) break;
+                page = await _client.ServicePrincipals[principalId].TransitiveMemberOf.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
+            }
+
+            // Every role assignment, whatever its scope: a role over one administrative unit or one app, and a
+            // custom role, do not appear as a membership above.
+            var assignments = await _client.RoleManagement.Directory.RoleAssignments.GetAsync(r =>
+            {
+                r.QueryParameters.Filter = $"principalId eq '{principalId}'";
+                r.QueryParameters.Top = 1;
+            }, ct);
+            if (assignments?.Value is { Count: > 0 }) role = true;
+
+            // Every application permission the app holds, on every resource. A permission is harmless only when its
+            // name says it reads; the names are read from each resource's own service principal, never assumed.
+            var roleNames = new Dictionary<string, Dictionary<Guid, string?>>(StringComparer.OrdinalIgnoreCase);
+            var held = await _client.ServicePrincipals[principalId].AppRoleAssignments.GetAsync(r => r.QueryParameters.Top = 999, ct);
+            while (held is not null && changing is null)
+            {
+                foreach (var a in held.Value ?? new())
+                {
+                    if (a.AppRoleId is not { } roleId || roleId == Guid.Empty) continue;   // the default assignment of an app that defines no roles
+                    var resourceId = a.ResourceId?.ToString();
+                    if (!IsValidId(resourceId)) { changing = "a permission on a resource that could not be read"; break; }
+                    if (!roleNames.TryGetValue(resourceId!, out var names))
+                    {
+                        var resource = await _client.ServicePrincipals[resourceId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "appRoles" }, ct);
+                        names = (resource?.AppRoles ?? new()).Where(r => r.Id is not null).ToDictionary(r => r.Id!.Value, r => r.Value);
+                        roleNames[resourceId!] = names;
+                    }
+                    if (!names.TryGetValue(roleId, out var permission) || !IsReadOnlyPermission(permission))
+                    {
+                        changing = string.IsNullOrWhiteSpace(permission) ? "a permission whose name could not be read" : permission;
+                        break;
+                    }
+                }
+                if (changing is not null || string.IsNullOrEmpty(held.OdataNextLink)) break;
+                held = await _client.ServicePrincipals[principalId].AppRoleAssignments.WithUrl(held.OdataNextLink).GetAsync(cancellationToken: ct);
+            }
+        }
+        return new AppFacts(name, own, ownedElsewhere, role, changing);
+    }
+
+    /// <summary>What the owner check needs to know about the account being made an owner.</summary>
+    public sealed record OwnerFacts(string? DisplayName, bool Enabled, bool IsMember);
+
+    /// <summary>The user account being made an owner; null when no such user exists (a service principal or a group is not one).</summary>
+    public async Task<OwnerFacts?> GetOwnerFactsAsync(string ownerId, CancellationToken ct)
+    {
+        Require(ownerId, "owner");
+        try
+        {
+            var u = await _client.Users[ownerId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "accountEnabled", "userType" }, ct);
+            return u is null ? null : new OwnerFacts(u.DisplayName, u.AccountEnabled == true, string.Equals(u.UserType, "Member", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>True when the owner was added; false when it was an owner already.</summary>
+    public async Task<bool> AddOwnerAsync(bool isApplication, string id, string ownerId, CancellationToken ct)
+    {
+        Require(id, "app"); Require(ownerId, "owner");
+        var body = new ReferenceCreate { OdataId = "https://graph.microsoft.com/v1.0/directoryObjects/" + ownerId };
+        try
+        {
+            if (isApplication) await _client.Applications[id].Owners.Ref.PostAsync(body, cancellationToken: ct);
+            else await _client.ServicePrincipals[id].Owners.Ref.PostAsync(body, cancellationToken: ct);
+            return true;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 400
+            && (e.Error?.Message?.Contains("already exist", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            return false;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            throw new EntraWriteRejectedException("the owner was not found in Entra.");
+        }
+    }
+
+    /// <summary>True when the owner was removed; false when it was not an owner.</summary>
+    public async Task<bool> RemoveOwnerAsync(bool isApplication, string id, string ownerId, CancellationToken ct)
+    {
+        Require(id, "app"); Require(ownerId, "owner");
+        try
+        {
+            if (isApplication) await _client.Applications[id].Owners[ownerId].Ref.DeleteAsync(cancellationToken: ct);
+            else await _client.ServicePrincipals[id].Owners[ownerId].Ref.DeleteAsync(cancellationToken: ct);
+            return true;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>Removes one client secret by its key id. Nothing is read back: a secret's value never passes through here.</summary>
+    public async Task RemovePasswordAsync(bool isApplication, string id, string keyId, CancellationToken ct)
+    {
+        Require(id, "app");
+        if (!IsValidId(keyId) || !Guid.TryParseExact(keyId, "D", out var key))
+            throw new EntraWriteRejectedException("the key id is not a valid id.");
+        if (isApplication)
+            await _client.Applications[id].RemovePassword.PostAsync(
+                new Microsoft.Graph.Applications.Item.RemovePassword.RemovePasswordPostRequestBody { KeyId = key }, cancellationToken: ct);
+        else
+            await _client.ServicePrincipals[id].RemovePassword.PostAsync(
+                new Microsoft.Graph.ServicePrincipals.Item.RemovePassword.RemovePasswordPostRequestBody { KeyId = key }, cancellationToken: ct);
+    }
+
+    // ---- Consents (delegated permission grants) ----
+
+    /// <summary>A consent as Entra has it now: what it allows, and whether it is this job server's own app's. Null when it does not exist.</summary>
+    public sealed record GrantFacts(string Scope, bool ClientIsOwnApp);
+
+    public async Task<GrantFacts?> GetGrantFactsAsync(string grantId, CancellationToken ct)
+    {
+        RequireGrant(grantId);
+        try
+        {
+            var g = await _client.Oauth2PermissionGrants[grantId].GetAsync(cancellationToken: ct);
+            if (g is null) return null;
+            // Whose consent it is. One that cannot be told apart from this job server's own is treated as its own.
+            var own = true;
+            if (_ownAppId is not null && IsValidId(g.ClientId))
+            {
+                var client = await _client.ServicePrincipals[g.ClientId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "appId" }, ct);
+                own = !Guid.TryParse(client?.AppId?.Trim(), out var clientAppId) || clientAppId == _ownAppId;
+            }
+            return new GrantFacts(g.Scope ?? string.Empty, own);
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    public Task RevokeGrantAsync(string grantId, CancellationToken ct)
+    {
+        RequireGrant(grantId);
+        return _client.Oauth2PermissionGrants[grantId].DeleteAsync(cancellationToken: ct);
+    }
+
+    public Task SetGrantScopesAsync(string grantId, string scopes, CancellationToken ct)
+    {
+        RequireGrant(grantId);
+        return _client.Oauth2PermissionGrants[grantId].PatchAsync(new OAuth2PermissionGrant { Scope = scopes }, cancellationToken: ct);
+    }
+
+    private static void RequireGrant(string id)
+    {
+        if (!IsValidGrantId(id)) throw new EntraWriteRejectedException("the consent id is not a valid id.");
     }
 
     public static bool IsValidId(string? id) => !string.IsNullOrEmpty(id) && GuidPattern.IsMatch(id);

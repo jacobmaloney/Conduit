@@ -12,11 +12,15 @@ namespace Conduit.Connectors.EntraID;
 /// </summary>
 internal static class EntraGraph
 {
-    public static async Task<GraphServiceClient?> TryCreateClientAsync(CredentialProtector protector, Guid tenantId)
+    public static async Task<GraphServiceClient?> TryCreateClientAsync(CredentialProtector protector, Guid tenantId) =>
+        (await TryCreateClientWithAppIdAsync(protector, tenantId))?.Client;
+
+    /// <summary>The client, the application (client) id it signs in as and the Entra tenant it signs in to, so a caller can tell its own app and its own organisation from any other.</summary>
+    public static async Task<(GraphServiceClient Client, string AppId, string EntraTenantId)?> TryCreateClientWithAppIdAsync(CredentialProtector protector, Guid tenantId)
     {
         var creds = await EntraIDCredentialReader.ReadAsync(protector, tenantId);
         if (creds is null) return null;
         var credential = new ClientSecretCredential(creds.TenantId, creds.ClientId, creds.ClientSecret);
-        return new GraphServiceClient(credential, new[] { "https://graph.microsoft.com/.default" });
+        return (new GraphServiceClient(credential, new[] { "https://graph.microsoft.com/.default" }), creds.ClientId, creds.TenantId);
     }
 }

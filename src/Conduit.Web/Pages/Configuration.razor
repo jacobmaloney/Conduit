@@ -139,8 +139,8 @@
                         <div class="ic-card-body">
                             <p class="mb-3">
                                 IdentityCenter can ask this job server to change Microsoft Entra with the credential stored here for an
-                                Entra connection, so IdentityCenter needs no copy of that credential. This job server takes four changes
-                                and no others: switch an account on, switch it off, add a member to a group, remove one.
+                                Entra connection, so IdentityCenter needs no copy of that credential. This job server takes these changes
+                                and no others: switch an account on or off, add or remove a group member, and edit an account's or a group's plain details.
                                 It refuses an account that holds an admin role and a group that can be given admin roles.
                                 This stays off here until an administrator switches it on, and the setting is never changed from IdentityCenter.
                             </p>
@@ -168,6 +168,40 @@
                             else if (entraWritesRead)
                             {
                                 <div class="mb-2">Entra changes are off. A change IdentityCenter sends here is refused and says so.</div>
+                            }
+
+                            <p class="mt-3 mb-2">
+                                App owners, client secrets and consents are a second, separate choice, because whoever changes them can take
+                                control of an app. With it on, this job server adds or removes an app's owners, removes a client secret, and
+                                narrows or revokes a consent. It never touches the app it signs in with itself, never an app that holds an admin
+                                role or a permission over the whole directory, never widens a consent, and never makes a new secret.
+                            </p>
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="entraPrivilegedToggle"
+                                       @bind:get="entraPrivilegedState.Enabled"
+                                       @bind:set="OnToggleEntraPrivileged"
+                                       disabled="@(entraWritesToggling || !entraWritesRead || !entraWritesState.Enabled)" />
+                                <label class="icb-form-check-label" for="entraPrivilegedToggle">
+                                    <strong>Also change app owners, client secrets and consents</strong>
+                                </label>
+                            </div>
+                            @if (entraPrivilegedState.Enabled && entraWritesState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>App owner, secret and consent changes are ON.</strong>
+                                        Whoever may make those changes in IdentityCenter can make them in every Entra tenant this job server holds a credential for.
+                                    </div>
+                                </div>
+                            }
+                            else if (entraPrivilegedState.Enabled)
+                            {
+                                <div class="mb-2">This is set on, but does nothing while Entra changes above are off.</div>
+                            }
+                            @if (entraPrivilegedState.ChangedBy is not null)
+                            {
+                                <div class="mb-2">Last changed by @entraPrivilegedState.ChangedBy@(entraPrivilegedState.ChangedAtUtc is { } pAt ? string.Concat(" on ", pAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
                             }
 
                             @if (entraWritesState.ChangedAtUtc is { } entraChangedAt)
@@ -622,6 +656,7 @@
         try
         {
             entraWritesState = await EntraWrites.ReadAsync();
+            entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
             entraWritesRead = true;
         }
         catch (Exception ex)
@@ -631,6 +666,67 @@
             entraWritesState = new(false, null, null);
             entraWritesRead = false;
             entraWritesError = "The Entra changes setting could not be read from the database. Entra changes are treated as switched off.";
+        }
+    }
+
+    private ScriptRunSwitchState entraPrivilegedState = new(false, null, null);
+
+    private async Task OnToggleEntraPrivileged(bool enable)
+    {
+        if (entraWritesToggling) return;
+        entraWritesToggling = true;
+        entraWritesError = "";
+        StateHasChanged();
+        try
+        {
+            if (enable && OpenAccess.IsEnabled)
+            {
+                entraWritesError = "Portal sign-in is off (open access). Switch open access off before switching this on.";
+                return;
+            }
+            if (enable && !entraWritesState.Enabled)
+            {
+                entraWritesError = "Switch Entra changes on first.";
+                return;
+            }
+
+            var userName = await CurrentUserNameAsync();
+            var was = entraPrivilegedState.Enabled;
+            await EntraWrites.SetPrivilegedAsync(enable, userName);
+            entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
+            if (was != enable)
+            {
+                try
+                {
+                    await Audit.LogAsync(
+                        action: enable ? "EntraPrivilegedChangesSwitchedOn" : "EntraPrivilegedChangesSwitchedOff",
+                        resourceType: "JobServerEntraChanges",
+                        resourceId: EntraWriteSwitch.PrivilegedKey,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: enable
+                            ? "App owner, client secret and consent changes from IdentityCenter switched on for this job server."
+                            : "App owner, client secret and consent changes from IdentityCenter switched off for this job server.",
+                        oldValue: enable ? "false" : "true",
+                        newValue: enable ? "true" : "false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to write the audit entry for the privileged Entra changes setting.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The privileged Entra changes setting could not be saved.");
+            entraWritesError = "The setting could not be saved. Check the database connection.";
+            await LoadEntraWritesAsync();
+        }
+        finally
+        {
+            entraWritesToggling = false;
         }
     }
 
@@ -653,6 +749,7 @@
             var was = entraWritesState.Enabled;
             await EntraWrites.SetAsync(enable, userName);
             entraWritesState = await EntraWrites.ReadAsync();
+            entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
             if (was != enable)
             {
                 try
@@ -819,6 +916,26 @@
                     await Scripts.SetAsync(false, userName);
                     await AuditScriptsAsync(false, userName, "Scripts from IdentityCenter switched off for this job server, because open access was switched on.");
                     toggleNotice = "Scripts from IdentityCenter were switched off on this job server, because open access is now on. Scripts do not run while open access is on.";
+                }
+                // The same rule for Entra changes: off FIRST, and the second switch goes off with the first.
+                if ((await EntraWrites.ReadAsync()).Enabled)
+                {
+                    var userName = await CurrentUserNameAsync();
+                    await EntraWrites.SetAsync(false, userName);
+                    await Audit.LogAsync(
+                        action: "EntraChangesSwitchedOff",
+                        resourceType: "JobServerEntraChanges",
+                        resourceId: EntraWriteSwitch.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: "Microsoft Entra changes from IdentityCenter switched off for this job server, because open access was switched on.",
+                        oldValue: "true",
+                        newValue: "false");
+                    await LoadEntraWritesAsync();
+                    toggleNotice = string.Concat(toggleNotice, toggleNotice.Length > 0 ? " " : "",
+                        "Microsoft Entra changes from IdentityCenter were switched off too. They are not made while open access is on.");
                 }
             }
             await OpenAccess.SetAsync(enable);
