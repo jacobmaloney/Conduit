@@ -80,7 +80,7 @@ public class MappingAutoFillTests
         var dir = AppContext.BaseDirectory;
         while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
         var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
-        Assert.Contains("stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));", page);
+        Assert.Contains("stepAutoFillNote = (stepId, everyAttributeNote is null ? Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count)", page);   // MAP-EVERY-ATTRIBUTE-01 adds its own sentence when the box is ticked
         Assert.Contains("@if (stepAutoFillNote is { } autoFillNote && autoFillNote.StepId == smStepId)", page);
         // Both dialogs that carry an Auto-Fill button for a step show it: the mappings dialog and the step settings.
         Assert.Contains("@if (stepAutoFillNote is { } mmAutoFillNote && mmAutoFillNote.StepId == mmStepId)", page);

@@ -1939,7 +1939,12 @@
             }
         </TitleContent>
         <HeaderActions>
-            <div class="ms-auto me-2 d-flex gap-2">
+            <div class="ms-auto me-2 d-flex gap-2 align-items-center">
+                @* MAP-EVERY-ATTRIBUTE-01: no second button. Ticked, Auto-Fill also adds every attribute the source has for the class. *@
+                <div class="icb-form-check" title="Auto-Fill also adds every attribute the source has for this class, each carried through under its own name. Secrets, photos and values the directory only works out are never added.">
+                    <input type="checkbox" id="autoFillEveryAttribute" checked="@autoFillEveryAttribute" @onchange="@(e => autoFillEveryAttribute = e.Value is true)" />
+                    <label class="icb-form-check-label" for="autoFillEveryAttribute">Every attribute of the class</label>
+                </div>
                 <button type="button" class="ic-btn ic-btn-sm icb-btn-success"
                         @onclick="() => AutoFillMappingModal(mmStepId)"
                         disabled="@(form.SourceTenantId == Guid.Empty)"
@@ -4504,6 +4509,19 @@
             suggested = FreshPeopleMappings(proposal);
             fromTemplate = false;   // proposed from the file itself, so not chipped as Template
         }
+        // MAP-EVERY-ATTRIBUTE-01: with the box ticked, every attribute the source has for the class follows the template's rows.
+        var everyAttributeIds = new HashSet<Guid>();
+        string? everyAttributeNote = null;
+        if (autoFillEveryAttribute && fromTemplate)
+        {
+            var extra = await EveryAttributeRowsAsync(src!, stepId, stepClass, suggested);
+            if (extra is not null)
+            {
+                suggested.AddRange(extra);
+                everyAttributeIds.UnionWith(extra.Select(m => m.Id));
+            }
+            everyAttributeNote = Conduit.Web.Services.EveryAttributeMapping.Note(extra?.Count ?? 0, extra is not null);
+        }
         if (suggested.Count == 0)
         {
             formError = string.Concat("No attribute template for ", sourceType, " ", stepClass,
@@ -4529,10 +4547,11 @@
         if (stepChoice == false)
         {
             var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);
-            stepAutoFillNote = (stepId, Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count));
+            stepAutoFillNote = (stepId, everyAttributeNote is null ? Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count)
+                : string.Concat(Conduit.Web.Services.MappingAutoFill.AddedNote(missing.Count), " ", everyAttributeNote));
             if (missing.Count == 0) return;
             current.AddRange(missing);
-            if (fromTemplate) templateMappingIds.UnionWith(missing.Select(m => m.Id));
+            if (fromTemplate) templateMappingIds.UnionWith(missing.Where(m => !everyAttributeIds.Contains(m.Id)).Select(m => m.Id));
             stepMappings[stepId] = current;
             stepMappingsLoaded.Add(stepId);
             stepMappingsInherit[stepId] = false;
@@ -4543,10 +4562,43 @@
         // Re-stamp SortOrder so the seeded rows persist in template order.
         for (int i = 0; i < suggested.Count; i++) suggested[i].SortOrder = i;
         stepMappings[stepId] = suggested;
-        if (fromTemplate) templateMappingIds.UnionWith(suggested.Select(m => m.Id));   // MAP-EDITOR-CONDUIT-01: chipped as Template
+        if (fromTemplate) templateMappingIds.UnionWith(suggested.Where(m => !everyAttributeIds.Contains(m.Id)).Select(m => m.Id));   // MAP-EDITOR-CONDUIT-01: chipped as Template
+        if (everyAttributeNote is not null) stepAutoFillNote = (stepId, everyAttributeNote);
         stepMappingsLoaded.Add(stepId);
         stepMappingsInherit[stepId] = false; // step now OWNS its class-specific mappings
         workflowsDirty = true;
+    }
+
+    /// <summary>MAP-EVERY-ATTRIBUTE-01: ticked, Auto-Fill also adds every attribute the source has for the step's class.</summary>
+    private bool autoFillEveryAttribute;
+
+    /// <summary>
+    /// The rows "Every attribute of the class" adds beyond <paramref name="already"/>, or null when the source could
+    /// not say what it has. Active Directory answers from its schema for the class (every attribute the directory
+    /// allows on it, extensions included). Any other source answers with the fields of the records it reads now.
+    /// </summary>
+    private async Task<List<AttributeMapping>?> EveryAttributeRowsAsync(Tenant source, Guid stepId, string stepClass, IReadOnlyCollection<AttributeMapping> already)
+    {
+        try
+        {
+            if (string.Equals(source.SystemType, "ActiveDirectory", StringComparison.OrdinalIgnoreCase))
+            {
+                using var scope = ScopeFactory.CreateScope();
+                var schema = await scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.IDirectorySchemaWork>()
+                    .ReadSchemaAsync(source.Id, new[] { stepClass }, CancellationToken.None);
+                var ofClass = schema?.FirstOrDefault();
+                return ofClass is null || ofClass.Attributes.Count == 0 ? null : Conduit.Web.Services.EveryAttributeMapping.FromSchema(ofClass.Attributes, already);
+            }
+            await EnsureStepScopeLoadedAsync(stepId);
+            var readScope = stepScopes.TryGetValue(stepId, out var own) && own is not null ? own : scopeForm;
+            var records = await SampleReader.ReadAsync(source, stepClass, readScope, CancellationToken.None);
+            return records.Count == 0 ? null : Conduit.Web.Services.EveryAttributeMapping.FromNames(records.SelectMany(r => r.Keys), already);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The attributes of class {ObjectClass} could not be read from the source for Auto-Fill.", stepClass);
+            return null;
+        }
     }
 
     private WorkflowStep? StepById(Guid stepId)
