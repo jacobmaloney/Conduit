@@ -1048,6 +1048,16 @@ public sealed class AdAgentWriteExecutor
         if (guarded)
             return (false, $"ApplyObjectWrite: {op} refused: {guardReason}");
 
+        // Security review 2026-12-21: an account in a privileged group by its own token groups (the directory stamps a
+        // new member as protected only within the hour), trusted for delegation, or a trust account. The rule a
+        // service principal name is written under, not a copy of it.
+        if (account)
+        {
+            var (privileged, privilegedReason) = await sink.IsServicePrincipalNameGuardedAsync(p.ObjectGuid!, ServicePrincipalNamePrivilegedRids, ct);
+            if (privileged)
+                return (false, $"ApplyObjectWrite: {op} refused: {privilegedReason}");
+        }
+
         // The address and nothing else.
         if (p.Attributes is { Count: > 0 })
             return (false, $"ApplyObjectWrite: {op} takes the address as proxyAddress and writes no other attribute.");

@@ -850,7 +850,9 @@ public sealed class ActiveDirectorySink : IConnectorSink
     /// ADDRESS-LIST-WRITE-01: add, remove or make primary ONE e-mail address on the GUID-resolved object's address
     /// list (proxyAddresses). The list is read from the directory here and the change worked out from it
     /// (<see cref="AddressListChange.Apply"/>), so an address added in another tool a moment ago is kept. A change the
-    /// list already shows is Skipped. An add first searches the domain for the address on another object (its address
+    /// list already shows is Skipped. What is sent is the difference, never the whole list: the values that go are
+    /// deleted and the values that come are added in one request, so the directory refuses the change when the list
+    /// moved after it was read, and an address another tool adds in that moment is not dropped. An add first searches the domain for the address on another object (its address
     /// list, its mail or its sign-in name) and refuses when one holds it, or when that search cannot be made: two
     /// objects with one address misroute mail and stop the cloud directory from taking either. The search is the
     /// domain this connection binds to, not the forest. Returns the list as the directory now holds it. The caller
@@ -893,7 +895,7 @@ public sealed class ActiveDirectorySink : IConnectorSink
                 {
                     var a = EscapeFilter(address);
                     held = (SearchResponse)conn.SendRequest(new SearchRequest(searchBase,
-                        $"(|(proxyAddresses=smtp:{a})(mail={a})(userPrincipalName={a}))", SearchScope.Subtree, new[] { "distinguishedName" }));
+                        $"(|(proxyAddresses=smtp:{a})(mail={a})(userPrincipalName={a})(targetAddress=smtp:{a}))", SearchScope.Subtree, new[] { "distinguishedName" }));
                 }
                 catch (Exception ex)
                 {
@@ -905,9 +907,30 @@ public sealed class ActiveDirectorySink : IConnectorSink
                         return (SinkWriteResult.Fail("the address already belongs to another object in this domain."), null);
             }
 
-            var mod = new DirectoryAttributeModification { Name = AddressListChange.Attribute, Operation = DirectoryAttributeOperation.Replace };
-            foreach (var value in outcome.NewList!) mod.Add(value);   // no values = the attribute is cleared
-            conn.SendRequest(new ModifyRequest(target.DistinguishedName, mod));
+            // The difference, compared exactly: "SMTP:a" becoming "smtp:a" is one value deleted and one added.
+            var goes = current.Where(v => !outcome.NewList!.Contains(v.Trim(), StringComparer.Ordinal)).ToArray();
+            var comes = outcome.NewList!.Where(v => !current.Any(c => string.Equals(c.Trim(), v, StringComparison.Ordinal))).ToArray();
+            var mods = new List<DirectoryAttributeModification>();
+            if (goes.Length > 0)
+            {
+                var delete = new DirectoryAttributeModification { Name = AddressListChange.Attribute, Operation = DirectoryAttributeOperation.Delete };
+                foreach (var value in goes) delete.Add(value);
+                mods.Add(delete);
+            }
+            if (comes.Length > 0)
+            {
+                var add = new DirectoryAttributeModification { Name = AddressListChange.Attribute, Operation = DirectoryAttributeOperation.Add };
+                foreach (var value in comes) add.Add(value);
+                mods.Add(add);
+            }
+            try
+            {
+                conn.SendRequest(new ModifyRequest(target.DistinguishedName, mods.ToArray()));
+            }
+            catch (DirectoryOperationException dex) when (dex.Response is { ResultCode: ResultCode.AttributeOrValueExists or ResultCode.NoSuchAttribute })
+            {
+                return (SinkWriteResult.Fail("the address list changed in the directory while this change was being made. Try again."), null);
+            }
             return (SinkWriteResult.Ok(SinkWriteOutcome.Updated), outcome.NewList);
         }
         catch (Exception ex)

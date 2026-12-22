@@ -141,6 +141,7 @@ public class AddressListWriteTests
             At("IsPrivilegedGroup(target, out var why)"),
             At("BaseDnContainment.IsContained(target.DistinguishedName, permitted)"),
             At("sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct)"),
+            At("sink.IsServicePrincipalNameGuardedAsync(p.ObjectGuid!, ServicePrincipalNamePrivilegedRids, ct)"),
             At("p.Attributes is { Count: > 0 }"),
             At("AddressListChange.IsAddress(address)"),
             At("sink.ModifyAddressListByGuidAsync(p.ObjectGuid!, address!, kind, ct)")
@@ -156,8 +157,11 @@ public class AddressListWriteTests
         method = method[..method.IndexOf("ModifyServicePrincipalNameByGuidAsync(", StringComparison.Ordinal)];
         var read = method.IndexOf("SearchScope.Base, AddressListChange.Attribute", StringComparison.Ordinal);
         var apply = method.IndexOf("AddressListChange.Apply(current, kind, address)", StringComparison.Ordinal);
-        var search = method.IndexOf("(|(proxyAddresses=smtp:{a})(mail={a})(userPrincipalName={a}))", StringComparison.Ordinal);
-        var write = method.IndexOf("new ModifyRequest(target.DistinguishedName, mod)", StringComparison.Ordinal);
+        var search = method.IndexOf("(|(proxyAddresses=smtp:{a})(mail={a})(userPrincipalName={a})(targetAddress=smtp:{a}))", StringComparison.Ordinal);
+        var write = method.IndexOf("new ModifyRequest(target.DistinguishedName, mods.ToArray())", StringComparison.Ordinal);
+        // The difference is sent, never the whole list: a replace would drop an address another tool added after the read.
+        Assert.DoesNotContain("DirectoryAttributeOperation.Replace", method);
+        Assert.Contains("the address list changed in the directory while this change was being made. Try again.", method);
         Assert.True(read >= 0 && read < apply && apply < search && search < write);
         Assert.Contains("var a = EscapeFilter(address);", method);
         Assert.Contains("the address already belongs to another object in this domain.", method);
