@@ -60,6 +60,17 @@ public class EntraSyncFidelityTests
     }
 
     [Fact]
+    public void A_plain_refusal_of_data_that_needs_a_licence_names_the_licence_and_the_scope()
+    {
+        // Risky users kept saying "lacks scope" on a tenant where the scope was granted and Entra ID P2 was missing.
+        var both = GraphRead.RefusalReason(Refusal("Forbidden"), EntraProtectionSource.RiskScope, EntraProtectionSource.RiskLicence);
+        Assert.Equal("Graph refused it: the tenant may lack Microsoft Entra ID P2, or the app registration lacks Graph scope IdentityRiskyUser.Read.All", both);
+
+        // Graph's own licence code still wins.
+        Assert.Contains("P1 or P2 licence", GraphRead.RefusalReason(Refusal(GraphRead.PremiumLicenseMissingCode), EntraProtectionSource.RiskScope, EntraProtectionSource.RiskLicence));
+    }
+
+    [Fact]
     public async Task A_refused_class_is_written_to_the_run_log_with_its_reason()
     {
         var lines = new List<(string Level, string Message)>();

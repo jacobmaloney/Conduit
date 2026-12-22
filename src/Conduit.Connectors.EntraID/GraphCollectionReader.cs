@@ -73,9 +73,7 @@ internal sealed class GraphCollectionReader
             {
                 // A plain 403 cannot say whether the permission or a licence is missing. When the collection is known
                 // to need a licence, both are named: on the first live run every "lacks scope" here was a licence.
-                var reason = !IsPremiumLicenseMissing(ex) && licence is not null
-                    ? $"Graph refused it: the tenant may lack {licence}, or the app registration lacks Graph scope {scopeHint}"
-                    : RefusalReason(ex, scopeHint);
+                var reason = RefusalReason(ex, scopeHint, licence);
                 _logger.LogWarning("EntraID: skipping {ObjectClass} ({Path}): {Reason} (403)", objectClass, spec.Path, reason);
                 await SkipToRunLogAsync(objectClass, reason);
                 yield break;

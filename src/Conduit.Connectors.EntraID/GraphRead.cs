@@ -38,10 +38,17 @@ internal static class GraphRead
     /// Why Graph refused a read, in words an admin can act on: the missing licence when that is the cause,
     /// otherwise the permission to grant. ENTRA-SYNC-FIDELITY-01.
     /// </summary>
-    public static string RefusalReason(Microsoft.Graph.Models.ODataErrors.ODataError ex, string scope) =>
+    /// <remarks>
+    /// A plain 403 cannot say whether the permission or a licence is missing. When the data is known to need
+    /// <paramref name="licence"/>, both are named: risky users went on saying "lacks scope" on a tenant where the
+    /// scope was granted and the Entra ID P2 licence was what was missing.
+    /// </remarks>
+    public static string RefusalReason(Microsoft.Graph.Models.ODataErrors.ODataError ex, string scope, string? licence = null) =>
         IsPremiumLicenseMissing(ex)
             ? "the tenant has no Microsoft Entra ID P1 or P2 licence, which Microsoft requires for this data"
-            : $"the app registration lacks Graph scope {scope}";
+            : licence is not null
+                ? $"Graph refused it: the tenant may lack {licence}, or the app registration lacks Graph scope {scope}"
+                : $"the app registration lacks Graph scope {scope}";
 
     /// <summary>Sets <paramref name="key"/> only when the value is present: null and empty strings are left out.</summary>
     public static void Set(Dictionary<string, object?> dict, string key, object? value)
@@ -59,7 +66,7 @@ internal static class GraphRead
     /// </summary>
     public static async Task<bool> TryAsync<T>(
         ILogger logger, string objectClass, string what, string scope,
-        Func<Task<T?>> fetch, Action<T?> assign, bool required = false) where T : class
+        Func<Task<T?>> fetch, Action<T?> assign, bool required = false, string? licence = null) where T : class
     {
         try
         {
@@ -68,14 +75,14 @@ internal static class GraphRead
         }
         catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsForbidden(ex))
         {
-            var reason = RefusalReason(ex, scope);
+            var reason = RefusalReason(ex, scope, licence);
             if (required)
                 throw new InvalidOperationException(
                     $"EntraID {objectClass} read failed: {reason} (403 on {what}). " +
                     (IsPremiumLicenseMissing(ex) ? "Add the licence, then re-run." : $"Grant {scope} (application) and admin-consent it, then re-run."), ex);
             logger.LogWarning(
-                "EntraID: skipping {ObjectClass} ({What}): {Reason} (403)",
-                objectClass, what, reason);
+                "EntraID: skipping {ObjectClass} ({What}): {Reason} (403, Graph code {Code})",
+                objectClass, what, reason, ex.Error?.Code);
             await SkipToRunLogAsync(objectClass, reason);
             return false;
         }

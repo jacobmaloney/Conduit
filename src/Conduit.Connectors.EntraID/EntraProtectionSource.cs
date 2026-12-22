@@ -26,6 +26,9 @@ internal sealed class EntraProtectionSource
     public const string RiskyUser = "riskyuser";
     public const string DirectoryAudit = "directoryaudit";
     public const string RiskScope = "IdentityRiskyUser.Read.All";
+
+    /// <summary>The licence Microsoft requires for risky users, named beside the scope when Graph refuses the read.</summary>
+    public const string RiskLicence = "Microsoft Entra ID P2";
     public const string AuditScope = "AuditLog.Read.All";
 
     // 999 events a page, as the sign-in log: about a million events before the guard trips.
@@ -54,7 +57,7 @@ internal sealed class EntraProtectionSource
         RiskyUserCollectionResponse? page = null;
         if (!await TryAsync(_logger, RiskyUser, "identityProtection/riskyUsers", RiskScope,
                 () => _client.IdentityProtection.RiskyUsers.GetAsync(r => r.QueryParameters.Top = 500, ct),
-                x => page = x))
+                x => page = x, licence: RiskLicence))
             yield break;
 
         while (page?.Value != null)
