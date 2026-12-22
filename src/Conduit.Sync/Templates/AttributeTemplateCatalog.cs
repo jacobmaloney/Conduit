@@ -731,6 +731,9 @@ public static class AttributeTemplateCatalog
             E("SecurityEnabled", "SecurityEnabled", false, "Boolean", sinkOnly: true),
             E("GroupTypes", "GroupTypes", sinkOnly: true),
             E("MailEnabled", "MailEnabled", false, "Boolean", sinkOnly: true),
+            // ENTRA-GROUP-FACTS-01: read-only facts of an Entra group, the same way as the three above.
+            E("IsAssignableToRole", "IsAssignableToRole", false, "Boolean", sinkOnly: true),
+            E("OnPremisesSyncEnabled", "OnPremisesSyncEnabled", false, "Boolean", sinkOnly: true),
         };
 
         // ─────────────────────────────── EntraID ────────────────────────────────
@@ -819,6 +822,8 @@ public static class AttributeTemplateCatalog
             E("securityEnabled", "SecurityEnabled", false, "Boolean"),
             E("groupTypes", "GroupTypes"),
             E("mailEnabled", "MailEnabled", false, "Boolean"),
+            E("isAssignableToRole", "IsAssignableToRole", false, "Boolean"),
+            E("onPremisesSyncEnabled", "OnPremisesSyncEnabled", false, "Boolean"),
             E("createdDateTime", "WhenCreated"),
             // Owners (EntraOwnerMetadata): owners = JSON [{id, displayName, upn}]; ownerIds =
             // semicolon list of the owners' Entra object ids (= their IC SourceUniqueId).
