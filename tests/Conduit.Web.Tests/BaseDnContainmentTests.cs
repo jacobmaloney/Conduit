@@ -167,7 +167,7 @@ public class BaseDnContainmentTests
         var dir = System.AppContext.BaseDirectory;
         while (dir is not null && !System.IO.Directory.Exists(System.IO.Path.Combine(dir, "src", "Conduit.Web"))) dir = System.IO.Path.GetDirectoryName(dir);
         var source = System.IO.File.ReadAllText(System.IO.Path.Combine(dir!, "src", "Conduit.Web", "Services", "AdAgentWriteExecutor.cs"));
-        Assert.Equal(10, System.Text.RegularExpressions.Regex.Matches(source, "BaseDnContainment[.]WhyNotContained[(]target[.]DistinguishedName, permitted, sourceConnectionName[)]").Count);
+        Assert.Equal(11, System.Text.RegularExpressions.Regex.Matches(source, "BaseDnContainment[.]WhyNotContained[(]target[.]DistinguishedName, permitted, sourceConnectionName[)]").Count);
         Assert.DoesNotContain("the target is not within any permitted base DN", source);
     }
 }

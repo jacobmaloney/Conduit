@@ -72,7 +72,9 @@ public sealed class AdAgentWriteExecutor
     {
         OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddServicePrincipalName, OpRemoveServicePrincipalName,
         // ADDRESS-LIST-WRITE-01: one e-mail address of the address list; never on the SetAttributes list (a replace from a stale copy would drop addresses).
-        AddressListChange.OpAdd, AddressListChange.OpRemove, AddressListChange.OpMakePrimary, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
+        AddressListChange.OpAdd, AddressListChange.OpRemove, AddressListChange.OpMakePrimary, OpAddGroupMember,
+        // ATTRIBUTE-WRITE-ANY-01: one typed value of an attribute that is not on the blocked list, for an administrator.
+        DirectoryAttributeWriteRule.Operation, OpRemoveGroupMember, OpMoveObject,
         OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount, OpRenameObject,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
@@ -267,6 +269,7 @@ public sealed class AdAgentWriteExecutor
                 OpRenameObject => await DoRenameObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpAddServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: true, sourceConnectionName, ct),
                 OpRemoveServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: false, sourceConnectionName, ct),
+                DirectoryAttributeWriteRule.Operation => await DoSetDirectoryAttributeAsync(sink, target, p, resolvedTenantId.Value, sourceConnectionName, ct),
                 _ when AddressListChange.TryReadKind(operation, out var addressChange) => await DoAddressListAsync(sink, target, p, operation, addressChange, sourceConnectionName, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
@@ -1022,6 +1025,92 @@ public sealed class AdAgentWriteExecutor
         return (true, add
             ? (already ? $"{SafeDn(target)} already holds the service principal name." : $"Added the service principal name to {SafeDn(target)}.")
             : (already ? $"{SafeDn(target)} did not hold the service principal name." : $"Removed the service principal name from {SafeDn(target)}."));
+    }
+
+    /// <summary>
+    /// ATTRIBUTE-WRITE-ANY-01 (Jacob 2026-12-22: "any attribute except a blocked list"): ONE attribute of an object set
+    /// to one typed value, or cleared. IdentityCenter sends this for an administrator only; the agent cannot know who
+    /// asked, so every rule that does not depend on the person is applied here again:
+    /// the name is not on the blocked list (<see cref="DirectoryAttributeWriteRule.WhyBlocked"/>); the object is
+    /// inside the permitted base DNs, is not protected or built-in, is not a privileged group, is not a domain
+    /// controller, and (an account) is not in a privileged group by its own token groups; the directory's schema
+    /// allows the attribute on the object's class as one stored value of text, a whole number or yes/no; and the
+    /// value has that shape. What the attribute held before is reported, so the change can be put back.
+    /// </summary>
+    private async Task<(bool, string)> DoSetDirectoryAttributeAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, Guid tenantId, string sourceConnectionName, CancellationToken ct)
+    {
+        const string op = DirectoryAttributeWriteRule.Operation;
+        // (3) one attribute, by a name that is not blocked.
+        if (p.Attributes is not { Count: 1 })
+            return (false, $"ApplyObjectWrite: {op} takes exactly one attribute.");
+        var (name, rawValue) = (p.Attributes.Keys.First(), p.Attributes.Values.First());
+        if (DirectoryAttributeWriteRule.WhyBlocked(name) is { } blocked)
+            return (false, $"ApplyObjectWrite: {op} refused: '{(DirectoryAttributeWriteRule.IsAttributeName(name) ? name : "the attribute")}' is not changed this way: {blocked}");
+
+        // (5) Security review 2026-12-22: only the classes SetAttributes writes on at all. A domain, the schema, a
+        // trust, a policy, a published service, a share and a printer are refused whatever the attribute: on those
+        // an attribute is a setting of the directory. An attribute on the class's own SetAttributes list goes that
+        // way, so its own rules for the value (a display name, an expiry, a manager) always apply.
+        var listed = WritableAttributesFor(target.IsClass, out _);
+        if (listed is null)
+            return (false, $"ApplyObjectWrite: {op} refused: an attribute is changed this way on an account, a group, a contact, a computer, an organizational unit or a container only.");
+        if (listed.ContainsKey(name))
+            return (false, $"ApplyObjectWrite: {op} refused: '{name}' is changed as SetAttributes on this class.");
+
+        // The object: the rule every class but a plain user is written under, kept here for a user as well.
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var whyGroup))
+            return (false, $"ApplyObjectWrite: {op} refused: {SafeDn(target)} is a privileged group ({whyGroup}).");
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false, string.Concat($"ApplyObjectWrite: {op} refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+        var (guarded, guardReason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+        if (guarded)
+            return (false, $"ApplyObjectWrite: {op} refused: {guardReason}");
+        if (target.IsClass("computer"))
+        {
+            var flags = await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { "userAccountControl", "primaryGroupID" }, ct);
+            if (flags is null || !flags.TryGetValue("userAccountControl", out var uac) || !flags.TryGetValue("primaryGroupID", out var primaryGroup)
+                || !IsMemberComputerAccount(uac, primaryGroup))
+                return (false, $"ApplyObjectWrite: {op} refused: the computer is a domain controller, or its account flags could not be read.");
+        }
+        else if (target.IsClass("user"))
+        {
+            var (privileged, privilegedReason) = await sink.IsServicePrincipalNameGuardedAsync(p.ObjectGuid!, ServicePrincipalNamePrivilegedRids, ct);
+            if (privileged)
+                return (false, $"ApplyObjectWrite: {op} refused: {privilegedReason}");
+        }
+
+        // The schema: the attribute must be one the directory allows on this object's own class. Unreadable refuses.
+        var objectClass = target.ObjectClasses.LastOrDefault();
+        var reader = _adapters.FirstOrDefault(a => string.Equals(a.SystemType, "ActiveDirectory", StringComparison.OrdinalIgnoreCase))?.CreateSchemaReader(tenantId);
+        if (reader is null || string.IsNullOrWhiteSpace(objectClass))
+            return (false, $"ApplyObjectWrite: {op} refused: the directory's schema could not be read, so the attribute was not checked against it.");
+        IReadOnlyList<DirectorySchemaClass>? schema;
+        try { schema = await reader.ReadAsync(new[] { objectClass }, ct); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{Operation}: the schema of class {ObjectClass} could not be read; the write is refused.", op, objectClass);
+            return (false, $"ApplyObjectWrite: {op} refused: the directory's schema could not be read, so the attribute was not checked against it.");
+        }
+        var ofClass = schema?.FirstOrDefault();
+        if (ofClass is null || ofClass.Attributes.Count == 0)
+            return (false, $"ApplyObjectWrite: {op} refused: the directory's schema could not be read, so the attribute was not checked against it.");
+        var definition = ofClass.Attributes.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
+        if (DirectoryAttributeWriteRule.WhyNotTyped(definition is not null, definition?.Syntax, definition?.SingleValued ?? false, definition?.Constructed ?? false) is { } notTyped)
+            return (false, $"ApplyObjectWrite: {op} refused: '{name}' is not changed this way: {notTyped}");
+
+        if (!DirectoryAttributeWriteRule.TryShape(definition!.Syntax, JsonValueToString(rawValue), out var value, out var shapeRefusal))
+            return (false, $"ApplyObjectWrite: {op} refused: {shapeRefusal}");
+
+        // The name as the schema writes it, never as it was sent.
+        var canonical = definition.Name;
+        var prior = await sink.ReadAttributesByGuidAsync(p.ObjectGuid!, new[] { canonical }, ct);
+        var r = await sink.SetAttributeByGuidAsync(p.ObjectGuid!, canonical, value, ct);
+        if (r.Outcome == SinkWriteOutcome.Failed)
+            return (false, $"ApplyObjectWrite: {op}('{canonical}') failed: {r.ErrorMessage}");
+        if (prior is not null) LastResultJson = JsonSerializer.Serialize(new { priorValues = prior });
+        return (true, value is null ? $"Cleared {canonical} on {SafeDn(target)}." : $"Set {canonical} on {SafeDn(target)}.");
     }
 
     /// <summary>
