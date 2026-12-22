@@ -49,4 +49,22 @@ public static class MappingAutoFill
         1 => "Added 1 mapping the step did not have. Save changes to keep it.",
         _ => $"Added {added} mappings the step did not have. Save changes to keep them."
     };
+
+    /// <summary>
+    /// MAP-ALL-STEPS-ADD-01: what "Auto-map all steps" did, for the operator. <paramref name="unread"/> counts steps
+    /// whose source could not say which attributes the class has, so they got the template's rows only.
+    /// </summary>
+    public static string AllStepsNote(int steps, int rows, int noTemplate, int unread, bool addedOnly)
+    {
+        var did = steps == 0
+            ? (addedOnly ? "Every step already has these mappings; nothing was added." : "No step was mapped.")
+            : addedOnly
+                ? $"Added {rows} mapping(s) across {steps} step(s); the mappings that were there are kept. Save changes to keep the new ones."
+                : $"Mapped {steps} step(s) with {rows} mapping(s). Save changes to keep them.";
+        if (noTemplate > 0)
+            did += $" {noTemplate} step(s) have no template for their class and carry every source field through as it is.";
+        if (unread > 0)
+            did += $" For {unread} step(s) the source could not list the attributes of the class, so only the template's mappings were used.";
+        return did;
+    }
 }

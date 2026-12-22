@@ -95,7 +95,7 @@ public class MappingAutoFillTests
         while (dir is not null && !Directory.Exists(Path.Combine(dir, "src", "Conduit.Web"))) dir = Path.GetDirectoryName(dir);
         var page = File.ReadAllText(Path.Combine(dir!, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor"));
         Assert.DoesNotContain("replaceOrAddModal!.ShowAsync(", page);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(page, "replaceOrAddModal![.]ShowChoiceAsync[(]").Count);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(page, "replaceOrAddModal![.]ShowChoiceAsync[(]").Count);
         Assert.Contains("if (stepChoice is null) return;", page);
         Assert.Contains("if (choice is null) return;", page);
         Assert.True(page.IndexOf("if (stepChoice is null) return;", StringComparison.Ordinal) < page.IndexOf("var missing = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);", StringComparison.Ordinal));
@@ -120,5 +120,37 @@ public class MappingAutoFillTests
         Assert.Contains("@if (!mmInherit && TemplateGainedNote(mmStepId, mmRows) is { } mmGained)", page);
         Assert.Contains("if (rows.Count == 0 || StepById(stepId) is not { } step) return null;", page);
         Assert.Contains("if (Conduit.Web.Services.FileToPeopleMapping.Applies(src, snk, form.SinkTable)) return null;", page);
+    }
+
+    // MAP-ALL-STEPS-ADD-01
+    [Fact]
+    public void All_steps_note_says_what_was_added_kept_and_left_alone()
+    {
+        Assert.Equal("Added 40 mapping(s) across 3 step(s); the mappings that were there are kept. Save changes to keep the new ones.",
+            MappingAutoFill.AllStepsNote(3, 40, 0, 0, addedOnly: true));
+        Assert.Equal("Every step already has these mappings; nothing was added.", MappingAutoFill.AllStepsNote(0, 0, 0, 0, addedOnly: true));
+        var note = MappingAutoFill.AllStepsNote(2, 10, 4, 1, addedOnly: false);
+        Assert.StartsWith("Mapped 2 step(s) with 10 mapping(s).", note);
+        Assert.Contains("4 step(s) have no template", note);
+        Assert.Contains("For 1 step(s) the source could not list the attributes", note);
+    }
+
+    [Fact]
+    public void Auto_map_all_steps_loads_saved_rows_first_asks_replace_or_add_and_honours_every_attribute()
+    {
+        var root = AppContext.BaseDirectory;
+        while (!File.Exists(Path.Combine(root, "Conduit.sln"))) root = Path.GetDirectoryName(root)!;
+        var page = File.ReadAllText(Path.Combine(root, "src", "Conduit.Web", "Pages", "Sync", "SyncProjects.razor")).Replace("\r\n", "\n");
+        var body = page[page.IndexOf("private async Task AutoMapAllSteps()", StringComparison.Ordinal)..];
+        body = body[..body.IndexOf("private void SelectWorkflow(", StringComparison.Ordinal)];
+
+        var load = body.IndexOf("await EnsureStepMappingsLoadedAsync(step.Id);", StringComparison.Ordinal);
+        var judge = body.IndexOf("var anyEdits", StringComparison.Ordinal);
+        Assert.True(load > 0 && load < judge, "saved rows are loaded before a step is judged empty");
+        Assert.Contains("replaceOrAddModal!.ShowChoiceAsync(\"Replace every step's mappings?\"", body);
+        Assert.Contains("if (choice is null) return;", body);
+        Assert.Contains("if (autoFillEveryAttribute && source is not null)", body);
+        Assert.Contains("MappingAutoFill.MissingFrom(current, suggested)", body);
+        Assert.Contains("id=\"autoMapEveryAttribute\"", page);
     }
 }

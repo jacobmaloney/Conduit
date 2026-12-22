@@ -1522,9 +1522,14 @@
                                 <button type="button" class="ic-btn ic-btn-ghost ic-btn-sm p-0"
                                         @onclick="AutoMapAllSteps"
                                         disabled="@(SourceSystemType.Length == 0 || MappingStepCount == 0)"
-                                        title="Re-run auto-map for every Mapping step using each step's own object class">
+                                        title="Map every Mapping step for its own object class. Steps that have mappings are asked about first: replace, or add only what is missing.">
                                     <i class="fas fa-magic me-1"></i>Auto-map all steps
                                 </button>
+                                @* MAP-ALL-STEPS-ADD-01: the same tick the step's own Auto-Fill has, for every step at once. *@
+                                <div class="icb-form-check ms-3" title="Auto-map also adds every attribute the source has for each step's class, each carried through under its own name.">
+                                    <input type="checkbox" id="autoMapEveryAttribute" checked="@autoFillEveryAttribute" @onchange="@(e => autoFillEveryAttribute = e.Value is true)" />
+                                    <label class="icb-form-check-label" for="autoMapEveryAttribute">Every attribute of the class</label>
+                                </div>
                                 <button type="button" class="ic-btn ic-btn-ghost ic-btn-sm p-0 ms-3"
                                         @onclick="CollapseAll"
                                         disabled="@(!AnythingExpanded)"
@@ -4184,37 +4189,60 @@
             return;
         }
 
+        // MAP-ALL-STEPS-ADD-01: a step's saved rows are loaded before they are judged. They were read from memory only,
+        // so a step nobody had opened looked empty and was replaced without the question.
+        foreach (var step in mappingSteps) await EnsureStepMappingsLoadedAsync(step.Id);
         var anyEdits = mappingSteps.Any(s =>
             GetStepMappings(s.Id).Any(m =>
                 !string.IsNullOrWhiteSpace(m.SourceAttribute) || !string.IsNullOrWhiteSpace(m.SinkAttribute)));
-        if (anyEdits)
-        {
-            var ok = await confirmModal!.ShowAsync("Re-map every Mapping step?",
-                "Each Mapping step is mapped again from its object-class template. This replaces mappings you have edited on any step.",
-                "Cancel keeps them.", BrandConfirmationModal.ConfirmIntent.Caution, "Re-map all steps");
-            if (!ok) return;
-        }
+        // The same question a single step asks: replace, or keep every row and add what is not there yet.
+        bool? choice = anyEdits
+            ? await replaceOrAddModal!.ShowChoiceAsync("Replace every step's mappings?",
+                "Replace all maps each Mapping step again for its object class. Add new rows only keeps your mappings and adds the ones that are not there yet.")
+            : true;
+        if (choice is null) return;
 
         var sinkType = SinkSystemType;
-        var mapped = 0;
-        var skipped = 0;
+        tenantById.TryGetValue(form.SourceTenantId, out var source);
+        int mapped = 0, skipped = 0, rowsAdded = 0, unread = 0;
         foreach (var step in mappingSteps)
         {
             var stepClass = string.IsNullOrWhiteSpace(step.ObjectClass) ? "user" : step.ObjectClass!;
             var suggested = AttributeMapper.BuildMappings(SourceSystemType, sinkType, stepClass);
+            // A class with no template is carried through whole already; it has no rows to add to.
             if (suggested.Count == 0) { skipped++; continue; }
+            var fromTemplate = suggested.Select(m => m.Id).ToHashSet();
+            // MAP-EVERY-ATTRIBUTE-01: ticked, every attribute the source has for the class follows the template's rows.
+            if (autoFillEveryAttribute && source is not null)
+            {
+                var extra = await EveryAttributeRowsAsync(source, step.Id, stepClass, suggested);
+                if (extra is null) unread++;
+                else suggested.AddRange(extra);
+            }
 
-            for (int i = 0; i < suggested.Count; i++) suggested[i].SortOrder = i;
-            stepMappings[step.Id] = suggested;
+            var current = GetStepMappings(step.Id);
+            if (choice == false && current.Count > 0)
+            {
+                var toAdd = Conduit.Web.Services.MappingAutoFill.MissingFrom(current, suggested);
+                if (toAdd.Count == 0) continue;
+                current.AddRange(toAdd);
+                templateMappingIds.UnionWith(toAdd.Where(m => fromTemplate.Contains(m.Id)).Select(m => m.Id));
+                rowsAdded += toAdd.Count;
+            }
+            else
+            {
+                for (int i = 0; i < suggested.Count; i++) suggested[i].SortOrder = i;
+                stepMappings[step.Id] = suggested;
+                templateMappingIds.UnionWith(fromTemplate);
+                rowsAdded += suggested.Count;
+            }
             stepMappingsLoaded.Add(step.Id);
             stepMappingsInherit[step.Id] = false;
             mapped++;
         }
 
-        workflowsDirty = true;
-        bulkBuilderMessage = skipped == 0
-            ? $"Auto-mapped {mapped} step(s). Click Save changes to persist."
-            : $"Auto-mapped {mapped} step(s); {skipped} had no template for their class. Click Save changes to persist.";
+        workflowsDirty = mapped > 0 || workflowsDirty;
+        bulkBuilderMessage = Conduit.Web.Services.MappingAutoFill.AllStepsNote(mapped, rowsAdded, skipped, unread, choice == false);
     }
 
     private void SelectWorkflow(Guid id)
