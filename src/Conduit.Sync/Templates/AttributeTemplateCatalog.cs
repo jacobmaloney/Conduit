@@ -168,6 +168,10 @@ public static class AttributeTemplateCatalog
             E("accountExpires", "accountExpires", sourceOnly: true),
             E("lockoutTime", "lockoutTime", sourceOnly: true),
             E("objectSid", "objectSid", sourceOnly: true),
+            // PROTECTED-MARKS-01: what the directory itself says of an object it protects. IdentityCenter works its
+            // "protected" and "built-in" marks out of these two; without them no account was ever marked.
+            E("adminCount", "AdminCount", false, "Integer", sourceOnly: true),
+            E("isCriticalSystemObject", "IsCriticalSystemObject", sourceOnly: true),
             // UC042 (address list hygiene): the Exchange alias says the object is a mail recipient, the flag whether it is
             // hidden from the address lists (and so from the Microsoft 365 organization chart), the details its recipient type.
             // SOURCE-ONLY: read from the directory, never written to one by a sync; a domain without the Exchange schema
@@ -194,8 +198,6 @@ public static class AttributeTemplateCatalog
             E("mail", "Email"),
             E("groupType", "GroupType", false, "Integer"),
             E("managedBy", "ManagedBy"),
-            E("adminCount", "AdminCount", false, "Integer"),
-            E("isCriticalSystemObject", "IsCriticalSystemObject"),
             // Mapped so the AD source REQUESTS it (the read honors RequestedAttributes,
             // which is derived from the mapped attributes); the orchestrator's
             // group-membership second pass reads Attributes["member"] to push edges.
@@ -207,6 +209,10 @@ public static class AttributeTemplateCatalog
             // was read with them. SOURCE-ONLY, as on a user: read from the directory, never written to one by a sync.
             E("info", "info", sourceOnly: true),
             E("objectSid", "objectSid", sourceOnly: true),
+            // PROTECTED-MARKS-01: what the directory itself says of an object it protects. IdentityCenter works its
+            // "protected" and "built-in" marks out of these two; without them no account was ever marked.
+            E("adminCount", "AdminCount", false, "Integer", sourceOnly: true),
+            E("isCriticalSystemObject", "IsCriticalSystemObject", sourceOnly: true),
             // UC042 (address list hygiene): the Exchange alias says the object is a mail recipient, the flag whether it is
             // hidden from the address lists (and so from the Microsoft 365 organization chart), the details its recipient type.
             // SOURCE-ONLY: read from the directory, never written to one by a sync; a domain without the Exchange schema
@@ -630,6 +636,11 @@ public static class AttributeTemplateCatalog
             E("accountExpires", "accountExpires", sinkOnly: true),
             E("lockoutTime", "lockoutTime", sinkOnly: true),
             E("objectSid", "objectSid", sinkOnly: true),
+            // PROTECTED-MARKS-01: IdentityCenter reads these at ingest (adminCount of 1 or more is a protected
+            // object; a critical system object or a well-known identifier is a built-in one). SINK-ONLY, under the
+            // directory's own names: they are the directory's verdict, never something a sync hands to a directory.
+            E("AdminCount", "AdminCount", false, "Integer", sinkAttribute: "adminCount", sinkOnly: true),
+            E("IsCriticalSystemObject", "IsCriticalSystemObject", sinkAttribute: "isCriticalSystemObject", sinkOnly: true),
             // UC042: address list hygiene, under the directory's own names (IdentityCenter's AddressListQueries reads them).
             // SINK-ONLY: IdentityCenter hides a recipient through the agent's own write, never by handing these to a sync.
             E("mailNickname", "mailNickname", sinkOnly: true),
@@ -685,8 +696,8 @@ public static class AttributeTemplateCatalog
             // the live project its group membership: AD/ARS Group declares groupType,
             // managedBy and member, none of which existed here, so all three were
             // dropped before the LDAP read. Only canonicals IC actually CONSUMES are
-            // added — adminCount and isCriticalSystemObject stay out because IC has no
-            // reader for either, and a mapping IC discards is just payload weight.
+            // added. (adminCount and isCriticalSystemObject were once left out here as having no
+            // reader; IdentityCenter does read them, see PROTECTED-MARKS-01 below.)
             //
             // groupType drives IC's security-vs-distribution and scope display
             // (PersonRepository / GroupService / ObjectGroupSettingsTab all read
@@ -720,6 +731,11 @@ public static class AttributeTemplateCatalog
             // directory's own names. SINK-ONLY: IdentityCenter takes them and never hands them to a directory by a sync.
             E("info", "info", sinkOnly: true),
             E("objectSid", "objectSid", sinkOnly: true),
+            // PROTECTED-MARKS-01: IdentityCenter reads these at ingest (adminCount of 1 or more is a protected
+            // object; a critical system object or a well-known identifier is a built-in one). SINK-ONLY, under the
+            // directory's own names: they are the directory's verdict, never something a sync hands to a directory.
+            E("AdminCount", "AdminCount", false, "Integer", sinkAttribute: "adminCount", sinkOnly: true),
+            E("IsCriticalSystemObject", "IsCriticalSystemObject", sinkAttribute: "isCriticalSystemObject", sinkOnly: true),
             // UC042: a mail-enabled group is in the address lists like a user (see the User template).
             E("mailNickname", "mailNickname", sinkOnly: true),
             E("msExchHideFromAddressLists", "msExchHideFromAddressLists", sinkOnly: true),

@@ -25,8 +25,8 @@ public class AttributeMapResolverTests
     [Fact]
     public void AdUserAndIcUserTemplates_HaveTheExpectedSize()
     {
-        Assert.Equal(51, AttributeTemplateCatalog.Get(Ad, "User")!.Count);   // +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042); +1 employeeType (UC043)
-        Assert.Equal(79, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +21, their sink side (AD-USER-PAGES-02); +3 address lists (UC042); +21 Entra user fields (ENTRA-USER-FIELDS-01)
+        Assert.Equal(53, AttributeTemplateCatalog.Get(Ad, "User")!.Count);   // +2 the directory's own protected marks (PROTECTED-MARKS-01); +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042); +1 employeeType (UC043)
+        Assert.Equal(81, AttributeTemplateCatalog.Get(Ic, "User")!.Count);   // +2 their sink side (PROTECTED-MARKS-01); +21, their sink side (AD-USER-PAGES-02); +3 address lists (UC042); +21 Entra user fields (ENTRA-USER-FIELDS-01)
     }
 
     [Theory]
@@ -53,7 +53,7 @@ public class AttributeMapResolverTests
         var mappings = AttributeMapResolver.Resolve(Ad, Ic, "User", out var dropped);
 
         Assert.Empty(dropped);
-        Assert.Equal(51, mappings.Count);   // +3 address lists (UC042); +1 employeeType (UC043)
+        Assert.Equal(53, mappings.Count);   // +3 address lists (UC042); +1 employeeType (UC043); +2 protected marks (PROTECTED-MARKS-01)
     }
 
     // ATTRIBUTE-CLEAR-01 (the Granite walk, 2026-11-05): an AD user's description reaches IC's Description column, so
@@ -188,13 +188,14 @@ public class AttributeMapResolverTests
     /// standing example of a reportable drop.
     /// </summary>
     [Fact]
-    public void AdGroupToIc_ReportsItsDrops()
+    public void AdGroupToIc_drops_nothing_and_carries_the_directorys_protected_marks()
     {
         AttributeMapResolver.Resolve(Ad, Ic, "Group", out var dropped);
 
-        Assert.NotEmpty(dropped);
-        Assert.Contains(dropped, d => d.Canonical == "AdminCount");
+        // PROTECTED-MARKS-01: adminCount used to be dropped here, so IdentityCenter never marked a protected group or account.
+        Assert.DoesNotContain(dropped, d => d.Canonical is "AdminCount" or "IsCriticalSystemObject");
         Assert.All(dropped, d => Assert.False(string.IsNullOrWhiteSpace(d.SourceAttribute)));
+        Assert.Empty(dropped);
     }
 
     /// <summary>
@@ -228,12 +229,14 @@ public class AttributeMapResolverTests
         services.AddSingleton<IAttributeMapService, AttributeMapService>();
 
         using var provider = services.BuildServiceProvider();
-        provider.GetRequiredService<IAttributeMapService>().BuildMappings(Ad, Ic, "Group");
+        // A directory user going to another directory: the last-logon stamps have no counterpart there. (A group going
+        // to IdentityCenter was the example until PROTECTED-MARKS-01 gave adminCount a place in IdentityCenter.)
+        provider.GetRequiredService<IAttributeMapService>().BuildMappings(Ad, AttributeTemplateCatalog.Systems.ActiveRoles, "User");
 
         var warning = Assert.Single(sink.Entries, e => e.Level == LogLevel.Warning);
-        Assert.Contains("Group", warning.Message);
-        Assert.Contains("AdminCount", warning.Message);
-        Assert.Contains(Ic, warning.Message);
+        Assert.Contains("User", warning.Message);
+        Assert.Contains("LastLogon", warning.Message);
+        Assert.Contains(AttributeTemplateCatalog.Systems.ActiveRoles, warning.Message);
     }
 
     [Fact]

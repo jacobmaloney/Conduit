@@ -24,7 +24,7 @@ public class InheritedMappingsHonestTests
             AttributeTemplateCatalog.Systems.ActiveDirectory, AttributeTemplateCatalog.Systems.IdentityCenter, "user");
 
         Assert.Equal(EffectiveMappingOrigin.Template, effective.Origin);
-        Assert.Equal(51, effective.Mappings.Count);   // +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042); +1 employeeType (UC043)
+        Assert.Equal(53, effective.Mappings.Count);   // +2 protected marks (PROTECTED-MARKS-01); +21, the directory dialog's attributes (AD-USER-PAGES-02); +3 address lists (UC042); +1 employeeType (UC043)
     }
 
     [Fact]
