@@ -82,6 +82,22 @@ public class DirectoryAttributeWriteTests
     }
 
     [Fact]
+    public void One_value_is_added_or_removed_only_on_a_stored_list_of_text()
+    {
+        Assert.Null(DirectoryAttributeWriteRule.WhyNotListed(true, "String", false, false));
+        Assert.Contains("holds one value", DirectoryAttributeWriteRule.WhyNotListed(true, "String", true, false));
+        Assert.Contains("works it out", DirectoryAttributeWriteRule.WhyNotListed(true, "String", false, true));
+        Assert.Contains("does not allow it on this class", DirectoryAttributeWriteRule.WhyNotListed(false, null, true, false));
+        foreach (var syntax in new[] { "DN", "Binary", "Sid", "Integer", "DateTime", "Other", null })   // a list of other objects is a membership or a link
+            Assert.Contains("not text", DirectoryAttributeWriteRule.WhyNotListed(true, syntax, false, false));
+        // The blocked list is the same one: a membership, an address list and a service name are never changed this way.
+        foreach (var name in new[] { "member", "memberOf", "proxyAddresses", "servicePrincipalName", "altSecurityIdentities", "userCertificate", "userWorkstations" })
+            Assert.NotNull(DirectoryAttributeWriteRule.WhyBlocked(name));
+        foreach (var name in new[] { "otherTelephone", "otherMobile", "otherHomePhone", "url", "roomNumber", "departmentNumber", "businessCategory", "postalAddress" })
+            Assert.Null(DirectoryAttributeWriteRule.WhyBlocked(name));
+    }
+
+    [Fact]
     public void A_value_takes_the_shape_the_directory_stores_and_an_empty_one_clears()
     {
         Assert.True(DirectoryAttributeWriteRule.TryShape("String", "  Building 4  ", out var text, out _));
@@ -109,8 +125,9 @@ public class DirectoryAttributeWriteTests
         allowed = allowed[..allowed.IndexOf("};", StringComparison.Ordinal)];
         Assert.Contains("DirectoryAttributeWriteRule.Operation,", allowed);
 
-        var method = Executor[Executor.IndexOf("private async Task<(bool, string)> DoSetDirectoryAttributeAsync(", StringComparison.Ordinal)..];
-        method = method[..method.IndexOf("private async Task<(bool, string)> DoAddressListAsync(", StringComparison.Ordinal)];
+        // The shared checks first (one method for a typed value and for one value of several), then the typed value's own.
+        var method = Executor[Executor.IndexOf("GuardDirectoryAttributeAsync(\n", StringComparison.Ordinal)..];
+        method = method[..method.IndexOf("private async Task<(bool, string)> DoDirectoryAttributeValueAsync(", StringComparison.Ordinal)];
         int At(string text)
         {
             var i = method.IndexOf(text, StringComparison.Ordinal);
@@ -134,6 +151,15 @@ public class DirectoryAttributeWriteTests
             At("sink.SetAttributeByGuidAsync(p.ObjectGuid!, canonical, value, ct)")
         };
         Assert.Equal(order.OrderBy(i => i), order);
+
+        // ATTRIBUTE-VALUES-01: one value of several goes through the same checks, then asks the schema for a list of text.
+        var listed = Executor[Executor.IndexOf("private async Task<(bool, string)> DoDirectoryAttributeValueAsync(", StringComparison.Ordinal)..];
+        listed = listed[..listed.IndexOf("private async Task<(bool, string)> DoAddressListAsync(", StringComparison.Ordinal)];
+        var guard = listed.IndexOf("await GuardDirectoryAttributeAsync(op, sink, target, p, tenantId, sourceConnectionName, ct)", StringComparison.Ordinal);
+        var asList = listed.IndexOf("DirectoryAttributeWriteRule.WhyNotListed(", StringComparison.Ordinal);
+        var write = listed.IndexOf("sink.ModifyAttributeValueByGuidAsync(p.ObjectGuid!, canonical, value, add, DirectoryAttributeWriteRule.MaxValues, ct)", StringComparison.Ordinal);
+        Assert.True(guard >= 0 && guard < asList && asList < write);
+        Assert.Contains("DirectoryAttributeWriteRule.OperationAddValue, DirectoryAttributeWriteRule.OperationRemoveValue,", allowed);
         Assert.Contains("var canonical = definition.Name;", method);
         // A schema that cannot be read refuses; it is never taken as "anything goes".
         Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(method, "the directory's schema could not be read, so the attribute was not checked against it").Count);

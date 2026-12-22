@@ -17,6 +17,14 @@ public static class DirectoryAttributeWriteRule
 {
     public const string Operation = "SetDirectoryAttribute";
 
+    /// <summary>ATTRIBUTE-VALUES-01: one value added to an attribute that holds several.</summary>
+    public const string OperationAddValue = "AddDirectoryAttributeValue";
+    /// <summary>ATTRIBUTE-VALUES-01: one value removed from an attribute that holds several.</summary>
+    public const string OperationRemoveValue = "RemoveDirectoryAttributeValue";
+
+    /// <summary>The most values an attribute is grown to from here.</summary>
+    public const int MaxValues = 200;
+
     /// <summary>The longest value taken.</summary>
     public const int MaxValueLength = 1024;
 
@@ -121,6 +129,20 @@ public static class DirectoryAttributeWriteRule
         if (constructed) return "the directory works it out and does not store it.";
         if (!singleValued) return "it holds several values.";
         if (!TypedSyntaxes.Contains(syntax ?? string.Empty)) return "its value is not text, a whole number or yes/no.";
+        return null;
+    }
+
+    /// <summary>
+    /// ATTRIBUTE-VALUES-01: why an attribute of a class does not take one value added or removed, from what the
+    /// directory's schema says of it, or null when it does: on the class, holding several values, stored, and text.
+    /// (A list of other objects is a membership or a link and has its own change; numbers and yes/no are single.)
+    /// </summary>
+    public static string? WhyNotListed(bool onTheClass, string? syntax, bool singleValued, bool constructed)
+    {
+        if (!onTheClass) return "the directory's schema does not allow it on this class.";
+        if (constructed) return "the directory works it out and does not store it.";
+        if (singleValued) return "it holds one value.";
+        if (!string.Equals(syntax, "String", StringComparison.OrdinalIgnoreCase)) return "its values are not text.";
         return null;
     }
 

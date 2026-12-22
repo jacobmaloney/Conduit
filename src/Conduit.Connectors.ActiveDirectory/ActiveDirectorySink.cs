@@ -846,6 +846,57 @@ public sealed class ActiveDirectorySink : IConnectorSink
     public async Task<SinkWriteResult> RemoveGroupMemberAsync(string groupObjectGuid, string memberObjectGuid, CancellationToken cancellationToken)
         => await ModifyMembershipByGuidAsync(groupObjectGuid, memberObjectGuid, DirectoryAttributeOperation.Delete, cancellationToken);
 
+    /// <summary>
+    /// ATTRIBUTE-VALUES-01: add or remove ONE value of a multi-valued attribute on the GUID-resolved object, as a
+    /// delta (never a replace, which would drop the values the caller did not list). An add of a value the object
+    /// holds and a removal of one it does not are Skipped. An add is refused once the attribute holds
+    /// <paramref name="maxValues"/> values. The caller has checked the attribute and its right to write it.
+    /// </summary>
+    public async Task<SinkWriteResult> ModifyAttributeValueByGuidAsync(string objectGuid, string attribute, string value, bool add, int maxValues, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId)
+                ?? throw new InvalidOperationException("Tenant not found.");
+            var creds = await ReadCredsAsync()
+                ?? throw new InvalidOperationException("No 'ldap' credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+
+            var target = ResolveByGuid(conn, objectGuid);
+            if (target is null) return SinkWriteResult.Fail($"objectGUID '{objectGuid}' resolved to no AD object.");
+
+            if (add)
+            {
+                var read = (SearchResponse)conn.SendRequest(new SearchRequest(target.DistinguishedName, "(objectClass=*)", SearchScope.Base, attribute));
+                if (read.Entries.Count == 0) return SinkWriteResult.Fail("the attribute could not be read, so nothing was added.");
+                var key = read.Entries[0].Attributes.AttributeNames.Cast<string>().FirstOrDefault(k => k.StartsWith(attribute, StringComparison.OrdinalIgnoreCase));
+                if (key is not null && read.Entries[0].Attributes[key].Count >= maxValues)
+                    return SinkWriteResult.Fail($"the attribute already holds {maxValues} values.");
+            }
+
+            var mod = new DirectoryAttributeModification { Name = attribute, Operation = add ? DirectoryAttributeOperation.Add : DirectoryAttributeOperation.Delete };
+            mod.Add(value);
+            try
+            {
+                conn.SendRequest(new ModifyRequest(target.DistinguishedName, mod));
+                return SinkWriteResult.Ok(SinkWriteOutcome.Updated);
+            }
+            catch (DirectoryOperationException dex) when (add && dex.Response is { ResultCode: ResultCode.AttributeOrValueExists })
+            {
+                return SinkWriteResult.Ok(SinkWriteOutcome.Skipped);
+            }
+            catch (DirectoryOperationException dex) when (!add && dex.Response is { ResultCode: ResultCode.NoSuchAttribute })
+            {
+                return SinkWriteResult.Ok(SinkWriteOutcome.Skipped);
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "AD attribute value {Op} failed (tenant={TenantId})", add ? "add" : "remove", _tenantId);
+            return SinkWriteResult.Fail(ex.Message);
+        }
+    }
+
     /// <summary>The forest's global catalog listens beside the directory: 3269 over TLS, 3268 otherwise.</summary>
     public static int GlobalCatalogPort(int directoryPort) => directoryPort == 636 ? 3269 : 3268;
 
