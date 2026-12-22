@@ -70,7 +70,9 @@ public sealed class AdAgentWriteExecutor
 
     private static readonly HashSet<string> AllowedOperations = new(StringComparer.Ordinal)
     {
-        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddServicePrincipalName, OpRemoveServicePrincipalName, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
+        OpSetAttributes, OpEnable, OpDisable, OpSetManager, OpSetGroupOwner, OpSetManagedBy, OpAddServicePrincipalName, OpRemoveServicePrincipalName,
+        // ADDRESS-LIST-WRITE-01: one e-mail address of the address list; never on the SetAttributes list (a replace from a stale copy would drop addresses).
+        AddressListChange.OpAdd, AddressListChange.OpRemove, AddressListChange.OpMakePrimary, OpAddGroupMember, OpRemoveGroupMember, OpMoveObject,
         OpResetPasswordScramble, OpResetPasswordSealed, OpDeleteObject, OpClearPasswordNeverExpires, OpUnlockAccount, OpRenameObject,
         // EXCHANGE-RECIPIENTS-01: Microsoft's recipient cmdlets, never hand-set msExch* values.
         ExchangeRecipientOperations.EnableRemoteMailbox, ExchangeRecipientOperations.ConvertRemoteMailboxToShared,
@@ -265,6 +267,7 @@ public sealed class AdAgentWriteExecutor
                 OpRenameObject => await DoRenameObjectAsync(sink, target, p, sourceConnectionName, ct),
                 OpAddServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: true, sourceConnectionName, ct),
                 OpRemoveServicePrincipalName => await DoServicePrincipalNameAsync(sink, target, p, add: false, sourceConnectionName, ct),
+                _ when AddressListChange.TryReadKind(operation, out var addressChange) => await DoAddressListAsync(sink, target, p, operation, addressChange, sourceConnectionName, ct),
                 _ when ExchangeRecipientOperations.All.Contains(operation) => await DoExchangeRecipientAsync(operation, target, p, ct),
                 _ => (false, $"ApplyObjectWrite: operation '{operation}' is not allowed.")
             };
@@ -1022,6 +1025,52 @@ public sealed class AdAgentWriteExecutor
     }
 
     /// <summary>
+    /// ADDRESS-LIST-WRITE-01 (Jacob 2026-12-21: the address list is a list "I can add and remove from ... even make one
+    /// primary"): one e-mail address added to, removed from or made the primary of a user's, a group's or a contact's
+    /// address list. An address decides whose mail an object receives and, once the cloud directory reads it, who can
+    /// be signed in or written to under it, so the object is held to the rule every class but a plain user is written
+    /// under: inside the permitted base DNs, never a protected or built-in object, never a privileged group, never a
+    /// computer. The address's shape is checked here; that no other object holds it, by the sink.
+    /// </summary>
+    private async Task<(bool, string)> DoAddressListAsync(
+        ActiveDirectorySink sink, AdResolvedObject target, ApplyObjectWritePayload p, string op, AddressListChangeKind kind, string sourceConnectionName, CancellationToken ct)
+    {
+        var account = target.IsClass("user") && !target.IsClass("computer");
+        if (!account && !target.IsClass("group") && !target.IsClass("contact"))
+            return (false, $"ApplyObjectWrite: {op} target is not a user, a group or a contact.");
+        if (target.IsClass("group") && IsPrivilegedGroup(target, out var why))
+            return (false, $"ApplyObjectWrite: {op} refused: the addresses of a privileged group ({why}) are not changed from a console.");
+
+        var permitted = await _baseDnPolicy.GetScopeAsync(sourceConnectionName);
+        if (!BaseDnContainment.IsContained(target.DistinguishedName, permitted))
+            return (false, string.Concat($"ApplyObjectWrite: {op} refused: ", BaseDnContainment.WhyNotContained(target.DistinguishedName, permitted, sourceConnectionName)));
+        var (guarded, guardReason) = await sink.IsPasswordResetGuardedAsync(p.ObjectGuid!, ct);
+        if (guarded)
+            return (false, $"ApplyObjectWrite: {op} refused: {guardReason}");
+
+        // The address and nothing else.
+        if (p.Attributes is { Count: > 0 })
+            return (false, $"ApplyObjectWrite: {op} takes the address as proxyAddress and writes no other attribute.");
+        var address = p.ProxyAddress?.Trim();
+        if (!AddressListChange.IsAddress(address))
+            return (false, $"ApplyObjectWrite: {op} refused: that is not an e-mail address (name@domain, up to {AddressListChange.MaxAddressLength} characters, no type such as smtp:).");
+
+        var (r, newList) = await sink.ModifyAddressListByGuidAsync(p.ObjectGuid!, address!, kind, ct);
+        if (r.Outcome == SinkWriteOutcome.Failed)
+            return (false, $"ApplyObjectWrite: {op} failed: {r.ErrorMessage}");
+        // The list as the directory now holds it, so the caller records what was written and not what it expected.
+        if (newList is not null) LastResultJson = JsonSerializer.Serialize(new { proxyAddresses = newList });
+        if (r.Outcome == SinkWriteOutcome.Skipped)
+            return (true, $"The address list of {SafeDn(target)} already was as asked.");
+        return (true, kind switch
+        {
+            AddressListChangeKind.Add => $"Added the address to {SafeDn(target)}.",
+            AddressListChangeKind.Remove => $"Removed the address from {SafeDn(target)}.",
+            _ => $"Made the address the primary address of {SafeDn(target)}."
+        });
+    }
+
+    /// <summary>
     /// A service principal name as the directory writes them: a service class, a host, and optionally a port or a
     /// service name (class/host, class/host:port, class/host/name). No whitespace or control characters, no empty
     /// part, at most two slashes, within the length taken.
@@ -1240,6 +1289,8 @@ public sealed class AdAgentWriteExecutor
         [JsonPropertyName("clearOwner")] public bool? ClearOwner { get; set; }
         // SPN-WRITE-01: the one service principal name to add or remove.
         [JsonPropertyName("servicePrincipalName")] public string? ServicePrincipalName { get; set; }
+        // ADDRESS-LIST-WRITE-01: the one e-mail address to add, remove or make primary.
+        [JsonPropertyName("proxyAddress")] public string? ProxyAddress { get; set; }
         // EXCHANGE-RECIPIENTS-01: the recipient inputs, validated by ExchangeRecipientPlan before any cmdlet runs.
         [JsonPropertyName("alias")] public string? Alias { get; set; }
         [JsonPropertyName("primarySmtpAddress")] public string? PrimarySmtpAddress { get; set; }

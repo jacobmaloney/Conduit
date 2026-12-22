@@ -8,6 +8,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Conduit.DataAccess.Repositories;
+using Conduit.Readers.ActiveDirectory;
 using Conduit.Sync.Connectors;
 using Conduit.Sync.Security;
 using Microsoft.Extensions.Logging;
@@ -844,6 +845,77 @@ public sealed class ActiveDirectorySink : IConnectorSink
     /// </summary>
     public async Task<SinkWriteResult> RemoveGroupMemberAsync(string groupObjectGuid, string memberObjectGuid, CancellationToken cancellationToken)
         => await ModifyMembershipByGuidAsync(groupObjectGuid, memberObjectGuid, DirectoryAttributeOperation.Delete, cancellationToken);
+
+    /// <summary>
+    /// ADDRESS-LIST-WRITE-01: add, remove or make primary ONE e-mail address on the GUID-resolved object's address
+    /// list (proxyAddresses). The list is read from the directory here and the change worked out from it
+    /// (<see cref="AddressListChange.Apply"/>), so an address added in another tool a moment ago is kept. A change the
+    /// list already shows is Skipped. An add first searches the domain for the address on another object (its address
+    /// list, its mail or its sign-in name) and refuses when one holds it, or when that search cannot be made: two
+    /// objects with one address misroute mail and stop the cloud directory from taking either. The search is the
+    /// domain this connection binds to, not the forest. Returns the list as the directory now holds it. The caller
+    /// has checked the address's shape and its right to write it.
+    /// </summary>
+    public async Task<(SinkWriteResult Result, IReadOnlyList<string>? NewList)> ModifyAddressListByGuidAsync(
+        string objectGuid, string address, AddressListChangeKind kind, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId)
+                ?? throw new InvalidOperationException("Tenant not found.");
+            var creds = await ReadCredsAsync()
+                ?? throw new InvalidOperationException("No 'ldap' credential.");
+            using var conn = Bind(tenant.Domain, creds, out _);
+
+            var target = ResolveByGuid(conn, objectGuid);
+            if (target is null) return (SinkWriteResult.Fail($"objectGUID '{objectGuid}' resolved to no AD object."), null);
+
+            var read = (SearchResponse)conn.SendRequest(new SearchRequest(target.DistinguishedName, "(objectClass=*)", SearchScope.Base, AddressListChange.Attribute));
+            if (read.Entries.Count == 0) return (SinkWriteResult.Fail("the object's address list could not be read, so it was not changed."), null);
+            var entry = read.Entries[0];
+            var key = entry.Attributes.AttributeNames.Cast<string>()
+                .FirstOrDefault(k => string.Equals(k, AddressListChange.Attribute, StringComparison.OrdinalIgnoreCase));
+            var current = key is null
+                ? Array.Empty<string>()
+                : entry.Attributes[key].GetValues(typeof(string)).OfType<string>().ToArray();
+
+            var outcome = AddressListChange.Apply(current, kind, address);
+            if (outcome.Refusal is not null) return (SinkWriteResult.Fail(outcome.Refusal), null);
+            if (!outcome.Changed) return (SinkWriteResult.Ok(SinkWriteOutcome.Skipped), current);
+
+            if (kind == AddressListChangeKind.Add)
+            {
+                var searchBase = QueryRootDseDefaultNamingContext(conn);
+                if (string.IsNullOrWhiteSpace(searchBase))
+                    return (SinkWriteResult.Fail("the directory could not be searched for the address, so it was not added."), null);
+                SearchResponse held;
+                try
+                {
+                    var a = EscapeFilter(address);
+                    held = (SearchResponse)conn.SendRequest(new SearchRequest(searchBase,
+                        $"(|(proxyAddresses=smtp:{a})(mail={a})(userPrincipalName={a}))", SearchScope.Subtree, new[] { "distinguishedName" }));
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogWarning(ex, "AD address search failed (tenant={TenantId}); the add is refused.", _tenantId);
+                    return (SinkWriteResult.Fail("the directory could not be searched for the address, so it was not added."), null);
+                }
+                foreach (SearchResultEntry other in held.Entries)
+                    if (!string.Equals(other.DistinguishedName, target.DistinguishedName, StringComparison.OrdinalIgnoreCase))
+                        return (SinkWriteResult.Fail("the address already belongs to another object in this domain."), null);
+            }
+
+            var mod = new DirectoryAttributeModification { Name = AddressListChange.Attribute, Operation = DirectoryAttributeOperation.Replace };
+            foreach (var value in outcome.NewList!) mod.Add(value);   // no values = the attribute is cleared
+            conn.SendRequest(new ModifyRequest(target.DistinguishedName, mod));
+            return (SinkWriteResult.Ok(SinkWriteOutcome.Updated), outcome.NewList);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "AD address list {Kind} failed (tenant={TenantId})", kind, _tenantId);
+            return (SinkWriteResult.Fail(ex.Message), null);
+        }
+    }
 
     /// <summary>
     /// SPN-WRITE-01: add or remove ONE service principal name on the GUID-resolved object, as a delta on the
