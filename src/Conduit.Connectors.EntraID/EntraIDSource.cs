@@ -1274,6 +1274,9 @@ public sealed class EntraIDSource : IConnectorSource
     {
         "id", "displayName", "appId", "servicePrincipalType", "appDisplayName",
         "servicePrincipalNames", "accountEnabled",
+        // NHI-FIRST-PARTY-01: the organisation that owns the application. Microsoft's own applications are owned by
+        // Microsoft's tenant; IdentityCenter uses it to keep them out of the list of the organisation's own identities.
+        "appOwnerOrganizationId",
         "passwordCredentials", "keyCredentials"
         // NOTE: createdDateTime (template WhenCreated) is not a property on the
         // Graph 5.61 ServicePrincipal model — omitted; template field stays unset.
@@ -1535,6 +1538,7 @@ public sealed class EntraIDSource : IConnectorSource
         Set(attrs, "appId", sp.AppId);
         Set(attrs, "servicePrincipalType", sp.ServicePrincipalType);
         Set(attrs, "appDisplayName", sp.AppDisplayName);
+        Set(attrs, "appOwnerOrganizationId", sp.AppOwnerOrganizationId?.ToString());
         if (sp.ServicePrincipalNames is { Count: > 0 })
             attrs["servicePrincipalNames"] = string.Join(";", sp.ServicePrincipalNames);
         if (sp.AccountEnabled.HasValue)

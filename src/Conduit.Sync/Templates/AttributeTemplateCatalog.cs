@@ -856,6 +856,7 @@ public static class AttributeTemplateCatalog
             E("appId", "AppId"),
             E("servicePrincipalType", "ServicePrincipalType"),
             E("appDisplayName", "AppDisplayName"),
+            E("appOwnerOrganizationId", "AppOwnerOrganizationId"),
             E("servicePrincipalNames", "ServicePrincipalNames"),
             E("accountEnabled", "IsActive", false, "Boolean"),
             E("createdDateTime", "WhenCreated"),

@@ -62,12 +62,25 @@ public class LicenceRenewalMappingMigrationTests
     {
         // ENTRA-GROUP-FACTS-01: whether a group can hold admin roles, and whether it is copied from Active Directory.
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m44 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 43 }));
+        var m44 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 43 }).Single(m => m.Version == 44);
         Assert.Equal(44, m44.Version);
         Assert.Contains("('isAssignableToRole', 'IsAssignableToRole', 1)", m44.SqlScript);
         Assert.Contains("('onPremisesSyncEnabled', 'OnPremisesSyncEnabled', 2)", m44.SqlScript);
         Assert.Contains("ws.ObjectClass = 'group'", m44.SqlScript);
         Assert.Contains("t.SystemType = 'EntraID'", m44.SqlScript);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source)", m44.SqlScript);
+    }
+
+    [Fact]
+    public void Migration_45_adds_the_owning_organisation_once_to_entra_service_principal_steps_that_have_mappings()
+    {
+        // NHI-FIRST-PARTY-01: Microsoft's own applications are told from the organisation's by who owns them.
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m45 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 44 }));
+        Assert.Equal(45, m45.Version);
+        Assert.Contains("'appOwnerOrganizationId', 'AppOwnerOrganizationId'", m45.SqlScript);
+        Assert.Contains("ws.ObjectClass = 'servicePrincipal'", m45.SqlScript);
+        Assert.Contains("t.SystemType = 'EntraID'", m45.SqlScript);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'appOwnerOrganizationId')", m45.SqlScript);
     }
 }
