@@ -52,6 +52,11 @@ public sealed class ActiveDirectorySource : IConnectorSource
         // edges at all and the catalog's memberships froze (34,453 rows under OU=Groups, 147 refreshed in two days).
         // AdReader completes a ranged "member;range=…" into the full list, so a group past 1,500 members reads whole.
         "member",
+        // PROTECTED-MARKS-01: what the directory itself says about protection. IdentityCenter's refusals rest on these,
+        // so they are read whether or not the step's saved rules name them (see ProtectionFacts).
+        "adminCount",
+        "isCriticalSystemObject",
+        "objectSid",
         "objectGUID",      // primary SourceId
         "objectClass",
         "objectCategory",

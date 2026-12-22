@@ -1432,6 +1432,8 @@ public sealed class SyncProjectOrchestrator
         // (Authenticated Users, Interactive, ...) left out of the push; see IsWellKnownForeignPrincipal.
         var wellKnownPrincipalEdges = 0;
         var sourceIsActiveDirectory = string.Equals(sourceAdapter.SystemType, "ActiveDirectory", StringComparison.OrdinalIgnoreCase);
+        var protectionFactsTravel = sourceIsActiveDirectory
+            && string.Equals(sinkAdapter.SystemType, "IdentityCenter", StringComparison.OrdinalIgnoreCase);
         // Capture membership only on a group-like step into a sink that absorbs it.
         // Conduit native class names are lowercase; compare case-insensitively.
         // "team" and "site" carry member edges in Attributes["members"] exactly like
@@ -1474,6 +1476,10 @@ public sealed class SyncProjectOrchestrator
 
             if (!sinkObj.Attributes.ContainsKey("_source"))
                 sinkObj.Attributes["_source"] = sourceAdapter.SystemType;
+
+            // PROTECTED-MARKS-01: before skip-unchanged, so an object whose only news is its protection is rewritten.
+            if (protectionFactsTravel)
+                MemberScopeRule.CarryProtectionFacts(sourceObj.Attributes, sinkObj.Attributes);
 
             // Capture group membership BEFORE skip-unchanged: members can change
             // without the group's mapped attributes changing, so unchanged groups must

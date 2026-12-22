@@ -653,6 +653,28 @@ public static class MemberScopeRule
     public static bool MemberListGoesToSink(int memberCount, bool sourceAlwaysReadsMembers) =>
         memberCount > 0 || sourceAlwaysReadsMembers;
 
+    /// <summary>
+    /// PROTECTED-MARKS-01: the directory's own protection facts. IdentityCenter marks an object protected or built-in
+    /// from them and refuses changes on that mark, so they travel to it from a directory source whether or not the
+    /// step's saved rules name them. A step whose rules were saved before the templates carried them sent none, and
+    /// a re-read of 319 groups marked no group protected. A value the rules already produced is left alone.
+    /// </summary>
+    public static readonly string[] ProtectionFacts = { "adminCount", "isCriticalSystemObject", "objectSid" };
+
+    /// <summary>Copies each protection fact the source read and the mapped record lacks. Returns how many it copied.</summary>
+    public static int CarryProtectionFacts(IDictionary<string, object?> source, IDictionary<string, object?> mapped)
+    {
+        var carried = 0;
+        foreach (var fact in ProtectionFacts)
+        {
+            if (mapped.ContainsKey(fact)) continue;
+            if (!source.TryGetValue(fact, out var value) || value is null) continue;
+            mapped[fact] = value;
+            carried++;
+        }
+        return carried;
+    }
+
     /// <summary>The fewest groups a run must have read before "every one of them is empty" is treated as suspect.</summary>
     public const int AllEmptySuspectFloor = 5;
 
