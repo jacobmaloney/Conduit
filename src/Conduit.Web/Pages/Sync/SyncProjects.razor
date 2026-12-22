@@ -1930,7 +1930,9 @@
         ? EffectiveMappingResolver.Resolve(Array.Empty<AttributeMapping>(), mappingForm,
             TenantType(form.SourceTenantId), TenantType(form.SinkTenantId), mmClassLabel)
         : null;
-    <BrandModal StackLevel="1" Size="BrandModalSize.ExtraLarge" Class="sync-form-modal" OnClose="CloseMappingModal">
+    @* ScrollBody: a step can hold hundreds of rules (every attribute of a class), so the rules scroll inside the dialog,
+       with its heading and its buttons in view and the scrollbar beside the rules, not at the edge of the window. *@
+    <BrandModal StackLevel="1" Size="BrandModalSize.ExtraLarge" ScrollBody="true" Class="sync-form-modal" OnClose="CloseMappingModal">
         <TitleContent>
             <i class="fas fa-exchange-alt me-2"></i>Attribute Mappings: @mmStep.Name
             @if (!string.IsNullOrWhiteSpace(mmStep.ObjectClass))
