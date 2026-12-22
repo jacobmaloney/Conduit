@@ -1759,6 +1759,30 @@ CROSS JOIN (VALUES ('isAssignableToRole', 'IsAssignableToRole', 1), ('onPremises
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
             });
 
+            // NHI-FIRST-PARTY-01: who owns an enterprise application, added to existing Entra service principal steps the same way.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 45,
+                Name = "Entra service principal steps map the owning organisation",
+                Description = "Adds the appOwnerOrganizationId mapping to every existing Entra servicePrincipal step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.ObjectClass = 'servicePrincipal' AND ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, 'appOwnerOrganizationId', 'AppOwnerOrganizationId', NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + 1,
+       s.StepId
+FROM   steps s
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'appOwnerOrganizationId');"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }
