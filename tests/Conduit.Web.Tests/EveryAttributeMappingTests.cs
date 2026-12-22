@@ -73,6 +73,35 @@ public class EveryAttributeMappingTests
     }
 
     [Fact]
+    public void The_lists_offer_every_attribute_the_source_has_and_Refresh_reads_it_again_without_changing_a_row()
+    {
+        // MAP-EDITOR-LISTS-01 (Jacob 2026-12-22: "I can't refresh attributes, the drop down does not show all attributes").
+        var schema = new[]
+        {
+            new DirectorySchemaAttribute("pager", "String", true, false),
+            new DirectorySchemaAttribute("unicodePwd", "String", true, false),
+            new DirectorySchemaAttribute("thumbnailPhoto", "Binary", true, false),
+            new DirectorySchemaAttribute("canonicalName", "String", false, true),
+            new DirectorySchemaAttribute("department", "String", true, false),
+        };
+        Assert.Equal(new[] { "department", "pager" }, EveryAttributeMapping.Carried(schema));
+        Assert.Equal(new[] { "displayName", "usageLocation" }, EveryAttributeMapping.Carried(new[] { "usageLocation", "displayName", "USAGELOCATION", "_source", null }));
+        Assert.Contains("No row was changed.", EveryAttributeMapping.RefreshNote(872, sourceAnswered: true));
+        Assert.Contains("could not be read", EveryAttributeMapping.RefreshNote(0, sourceAnswered: false));
+
+        var page = Read("src/Conduit.Web/Pages/Sync/SyncProjects.razor");
+        var refresh = page[page.IndexOf("private async Task RefreshMappingModal(Guid stepId)", StringComparison.Ordinal)..];
+        refresh = refresh[..refresh.IndexOf("private readonly Dictionary<Guid, IReadOnlyList<string>> sourceAttributeNames", StringComparison.Ordinal)];
+        Assert.Contains("await LoadSourceAttributeNamesAsync(stepId, refresh: true)", refresh);
+        Assert.DoesNotContain("AutoMapStepForClass", refresh);   // it used to run Auto-Fill a second time
+        Assert.DoesNotContain("stepMappings[", refresh);
+        // Both lists and the builder offer the source's names.
+        Assert.Contains("Select(m => m.SinkAttribute).Concat(SourceAttributeNamesOf(stepId))", page);
+        Assert.Contains("Select(m => m.SourceAttribute).Concat(SourceAttributeNamesOf(stepId)))", page);
+        Assert.Contains("Fields(GetStepMappings(stepId).Select(m => m.SourceAttribute).Concat(SourceAttributeNamesOf(stepId)), samples)", page);
+    }
+
+    [Fact]
     public void The_box_is_part_of_Auto_Fill_and_adds_no_button()
     {
         var page = Read("src/Conduit.Web/Pages/Sync/SyncProjects.razor");

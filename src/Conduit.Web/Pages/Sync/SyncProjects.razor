@@ -1954,7 +1954,7 @@
                 <button type="button" class="ic-btn ic-btn-sm icb-btn-accent"
                         @onclick="() => RefreshMappingModal(mmStepId)"
                         disabled="@(form.SourceTenantId == Guid.Empty)"
-                        title="Re-resolve the attribute catalog for this step's object class">
+                        title="Read the source again, so the lists offer every attribute it has for this class. No row is changed.">
                     <i class="fas fa-sync-alt me-1"></i><span>Refresh Attributes</span>
                 </button>
                 <button type="button" class="ic-btn ic-btn-sm ic-btn-danger"
@@ -3615,6 +3615,7 @@
         await EnsureStepMappingsLoadedAsync(stepId);
         await LoadPeopleProposalAsync();   // a file of people: suggestions come from the file and the target
         await LoadMappingSamplesAsync(stepId);   // any other source: a handful of real records for the builder and the preview
+        await LoadSourceAttributeNamesAsync(stepId);   // MAP-EDITOR-LISTS-01: everything the source has for the class, for the two lists
     }
 
     private void CloseMappingModal() => mappingModalStepId = null;
@@ -3622,8 +3623,54 @@
     /// <summary>Auto-Fill: resolve the live attribute catalog for the step's class (delegates to the existing catalog-backed handler).</summary>
     private Task AutoFillMappingModal(Guid stepId) => AutoMapStepForClass(stepId);
 
-    /// <summary>Refresh: re-resolve the catalog for the step's class. Same live source as Auto-Fill.</summary>
-    private Task RefreshMappingModal(Guid stepId) => AutoMapStepForClass(stepId);
+    /// <summary>
+    /// MAP-EDITOR-LISTS-01 (Jacob 2026-12-22: "I can't refresh attributes, the drop down does not show all attributes"):
+    /// Refresh reads the source again, its sample records and every attribute it has for the step's class, so the
+    /// lists and the preview are current. It changes no row. (It used to run Auto-Fill a second time.)
+    /// </summary>
+    private async Task RefreshMappingModal(Guid stepId)
+    {
+        mappingSamplesFor = null;
+        await LoadMappingSamplesAsync(stepId);
+        var names = await LoadSourceAttributeNamesAsync(stepId, refresh: true);
+        stepAutoFillNote = (stepId, Conduit.Web.Services.EveryAttributeMapping.RefreshNote(names?.Count ?? 0, names is not null));
+    }
+
+    // Everything the source has for the class of the step whose mappings are open, by name.
+    private readonly Dictionary<Guid, IReadOnlyList<string>> sourceAttributeNames = new();
+
+    /// <summary>
+    /// The attributes the source has for the step's class: Active Directory from its schema, any other source from
+    /// the fields of the records just read. Null when the source could not say; the lists then offer the template's names.
+    /// </summary>
+    private async Task<IReadOnlyList<string>?> LoadSourceAttributeNamesAsync(Guid stepId, bool refresh = false)
+    {
+        if (!refresh && sourceAttributeNames.TryGetValue(stepId, out var known)) return known;
+        var step = StepById(stepId);
+        if (step is null || !tenantById.TryGetValue(form.SourceTenantId, out var source)) return null;
+        IReadOnlyList<string>? names = null;
+        try
+        {
+            if (string.Equals(source.SystemType, "ActiveDirectory", StringComparison.OrdinalIgnoreCase))
+            {
+                using var scope = ScopeFactory.CreateScope();
+                var schema = await scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.IDirectorySchemaWork>()
+                    .ReadSchemaAsync(source.Id, new[] { string.IsNullOrWhiteSpace(step.ObjectClass) ? "user" : step.ObjectClass! }, CancellationToken.None);
+                if (schema?.FirstOrDefault() is { Attributes.Count: > 0 } ofClass) names = Conduit.Web.Services.EveryAttributeMapping.Carried(ofClass.Attributes);
+            }
+            else if (CurrentSamples() is { Count: > 0 } samples)
+                names = Conduit.Web.Services.EveryAttributeMapping.Carried(samples.SelectMany(r => r.Keys));
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The source's attributes could not be read for the mapping lists of step {StepId}.", stepId);
+        }
+        if (names is null) sourceAttributeNames.Remove(stepId); else sourceAttributeNames[stepId] = names;
+        return names;
+    }
+
+    private IEnumerable<string> SourceAttributeNamesOf(Guid stepId) =>
+        sourceAttributeNames.TryGetValue(stepId, out var names) ? names : Array.Empty<string>();
 
     /// <summary>Clear All: drop this step's own mappings and revert it to inherit-from-project.</summary>
     private void ClearMappingModal(Guid stepId)
@@ -4330,7 +4377,9 @@
     /// </summary>
     private IReadOnlyList<string> MappingTargetSuggestions(Guid stepId) =>
         CurrentPeopleProposal() is { } people ? people.Targets :
-        StepTemplateMappings(stepId).Select(m => m.SinkAttribute).Where(n => !string.IsNullOrWhiteSpace(n))
+        // MAP-EDITOR-LISTS-01: the template's targets, the ones this step already writes, and every attribute the
+        // source has (a value with no field of its own in the target is kept under its own name).
+        StepTemplateMappings(stepId).Concat(GetStepMappings(stepId)).Select(m => m.SinkAttribute).Concat(SourceAttributeNamesOf(stepId)).Where(n => !string.IsNullOrWhiteSpace(n))
             .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
 
     /// <summary>
@@ -4340,7 +4389,7 @@
     private IReadOnlyList<string> MappingSourceSuggestions(Guid stepId) =>
         (CurrentPeopleProposal() is { } people
             ? people.Columns.Concat(GetStepMappings(stepId).Select(m => m.SourceAttribute))
-            : StepTemplateMappings(stepId).Concat(GetStepMappings(stepId)).Select(m => m.SourceAttribute))
+            : StepTemplateMappings(stepId).Concat(GetStepMappings(stepId)).Select(m => m.SourceAttribute).Concat(SourceAttributeNamesOf(stepId)))
             .Where(n => !string.IsNullOrWhiteSpace(n)).Distinct(StringComparer.OrdinalIgnoreCase)
             .OrderBy(n => n, StringComparer.OrdinalIgnoreCase).Select(n => "{" + n + "}").ToList();
 
@@ -4411,7 +4460,7 @@
         var samples = CurrentSamples();
         if (samples.Count == 0 || mappingModalStepId is not Guid stepId) return null;
         // The fields the step already maps come first, then everything else the records carry.
-        return Conduit.Web.Services.SourceSampleReader.Fields(GetStepMappings(stepId).Select(m => m.SourceAttribute), samples);
+        return Conduit.Web.Services.SourceSampleReader.Fields(GetStepMappings(stepId).Select(m => m.SourceAttribute).Concat(SourceAttributeNamesOf(stepId)), samples);
     }
 
     /// <summary>The values IdentityCenter keeps a list of for a person field, offered when a column is translated into it.</summary>

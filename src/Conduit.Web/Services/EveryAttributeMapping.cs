@@ -24,6 +24,18 @@ public static class EveryAttributeMapping
     public static List<AttributeMapping> FromSchema(IEnumerable<DirectorySchemaAttribute> schema, IReadOnlyCollection<AttributeMapping> already) =>
         FromNames(schema.Where(a => !a.Constructed && TextSyntaxes.Contains(a.Syntax ?? string.Empty)).Select(a => a.Name), already);
 
+    /// <summary>The attributes of a directory class that may be carried, by name, in name order: what a mapping row may read from.</summary>
+    public static IReadOnlyList<string> Carried(IEnumerable<DirectorySchemaAttribute> schema) =>
+        Carried(schema.Where(a => !a.Constructed && TextSyntaxes.Contains(a.Syntax ?? string.Empty)).Select(a => a.Name));
+
+    /// <summary>The names of a source's fields that may be carried, in name order, each once.</summary>
+    public static IReadOnlyList<string> Carried(IEnumerable<string?> names) =>
+        names.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!.Trim()).Where(MayBeCarried)
+            .Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+
+    private static bool MayBeCarried(string name) =>
+        !name.StartsWith('_') && !ObjectAttributesReading.IsWithheld(name) && !AdAttributeValues.IsBinaryAttribute(name);
+
     /// <summary>The rows for the attribute names a source returned (the keys of the records it read).</summary>
     public static List<AttributeMapping> FromNames(IEnumerable<string?> names, IReadOnlyCollection<AttributeMapping> already)
     {
@@ -35,14 +47,18 @@ public static class EveryAttributeMapping
         }
         var order = already.Count == 0 ? 0 : already.Max(m => m.SortOrder) + 1;
         var rows = new List<AttributeMapping>();
-        foreach (var name in names.Where(n => !string.IsNullOrWhiteSpace(n)).Select(n => n!.Trim()).OrderBy(n => n, StringComparer.OrdinalIgnoreCase))
+        foreach (var name in Carried(names))
         {
-            if (name.StartsWith('_') || ObjectAttributesReading.IsWithheld(name) || AdAttributeValues.IsBinaryAttribute(name)) continue;
             if (!mapped.Add(name)) continue;
             rows.Add(new AttributeMapping { Id = Guid.NewGuid(), SourceAttribute = name, SinkAttribute = name, SortOrder = order++ });
         }
         return rows;
     }
+
+    /// <summary>What Refresh Attributes read, in words for the operator.</summary>
+    public static string RefreshNote(int attributes, bool sourceAnswered) =>
+        !sourceAnswered ? "The source's attributes could not be read. Test the connection, then try again. The lists offer the template's names."
+        : string.Concat("The source was read again: ", attributes.ToString("N0"), attributes == 1 ? " attribute" : " attributes", " can be picked. No row was changed.");
 
     /// <summary>What ticking the box added, or why it added nothing, in words for the operator.</summary>
     public static string Note(int added, bool sourceAnswered) =>
