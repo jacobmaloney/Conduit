@@ -594,6 +594,13 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message, resultJson) = await ReadGroupPolicySettingsAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, Conduit.Readers.ActiveDirectory.ObjectAttributesReading.Operation, StringComparison.OrdinalIgnoreCase))
+        {
+            // ATTRIBUTE-EDITOR-01: READ-ONLY, one object's attributes. The payload is never logged here.
+            using var attributeScope = _scopeFactory.CreateScope();
+            (success, message, resultJson) = await attributeScope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentObjectAttributesExecutor>()
+                .ExecuteAsync(command.Id, command.PayloadJson, ct);
+        }
         else if (string.Equals(command.CommandType, CommandCaptureGroupPolicy, StringComparison.OrdinalIgnoreCase))
         {
             (success, message, resultJson) = await CaptureGroupPolicyAsync(client, baseUrl, command.Id, command.PayloadJson, ct);

@@ -846,6 +846,96 @@ public sealed class ActiveDirectorySink : IConnectorSink
     public async Task<SinkWriteResult> RemoveGroupMemberAsync(string groupObjectGuid, string memberObjectGuid, CancellationToken cancellationToken)
         => await ModifyMembershipByGuidAsync(groupObjectGuid, memberObjectGuid, DirectoryAttributeOperation.Delete, cancellationToken);
 
+    /// <summary>The forest's global catalog listens beside the directory: 3269 over TLS, 3268 otherwise.</summary>
+    public static int GlobalCatalogPort(int directoryPort) => directoryPort == 636 ? 3269 : 3268;
+
+    /// <summary>
+    /// ADDRESS-LIST-WRITE-01: why an address is not free in the rest of the forest, or null when it is. One domain in
+    /// the forest: nothing more to ask. More: the global catalog on the connection's own server is searched from the
+    /// forest's root for the address on any other object (address list, mail, sign-in name). Unreadable refuses.
+    /// </summary>
+    private string? AddressHeldElsewhereInTheForest(LdapConnection conn, string? domain, AdCredentials creds, string escapedAddress, string targetDn)
+    {
+        const string unreadable = "the forest could not be searched for the address, so it was not added.";
+        int domains;
+        try
+        {
+            var root = (SearchResponse)conn.SendRequest(new SearchRequest(null, "(objectClass=*)", SearchScope.Base, "configurationNamingContext"));
+            var configuration = root.Entries.Count > 0 && root.Entries[0].Attributes.Contains("configurationNamingContext")
+                ? root.Entries[0].Attributes["configurationNamingContext"][0]?.ToString() : null;
+            if (string.IsNullOrWhiteSpace(configuration)) return unreadable;
+            // A crossRef with the domain flag (2) is one domain of the forest.
+            var partitions = (SearchResponse)conn.SendRequest(new SearchRequest(string.Concat("CN=Partitions,", configuration),
+                "(&(objectClass=crossRef)(systemFlags:1.2.840.113556.1.4.803:=2))", SearchScope.OneLevel, new[] { "nCName" }));
+            domains = partitions.Entries.Count;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD forest domain count failed (tenant={TenantId}); the add is refused.", _tenantId);
+            return unreadable;
+        }
+        if (domains == 1) return null;
+        if (domains < 1) return unreadable;
+
+        try
+        {
+            var (host, port) = ParseHostPort(domain);
+            using var catalog = AdLdapBinder.Bind(
+                new AdBindOptions(host, GlobalCatalogPort(port), creds.Username, creds.Password, creds.AllowUntrustedCertificate, creds.ExpectedServerCertificateThumbprint),
+                _logger, _tenantId.ToString(), out _);
+            var held = (SearchResponse)catalog.SendRequest(new SearchRequest(string.Empty,
+                $"(|(proxyAddresses=smtp:{escapedAddress})(mail={escapedAddress})(userPrincipalName={escapedAddress}))", SearchScope.Subtree, new[] { "distinguishedName" }));
+            foreach (SearchResultEntry other in held.Entries)
+                if (!string.Equals(other.DistinguishedName, targetDn, StringComparison.OrdinalIgnoreCase))
+                    return "the address already belongs to an object in another domain of this forest.";
+            return null;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD global catalog search failed (tenant={TenantId}); the add is refused.", _tenantId);
+            return unreadable;
+        }
+    }
+
+    /// <summary>
+    /// ATTRIBUTE-EDITOR-01: every attribute the GUID-resolved object carries, read at this moment ("*": what is set
+    /// and not worked out by the directory). Text as text, bytes as bytes (<see cref="AdAttributeValues"/>); a ranged
+    /// answer (a group's first 1,500 members) is filed under the attribute's own name. Null when the object or the
+    /// read fails. Read only. Never throws.
+    /// </summary>
+    public async Task<(string DistinguishedName, IReadOnlyDictionary<string, object?> Attributes)?> ReadAllAttributesByGuidAsync(string objectGuid, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId);
+            if (tenant is null) return null;
+            var creds = await ReadCredsAsync();
+            if (creds is null) return null;
+            using var conn = Bind(tenant.Domain, creds, out _);
+            var target = ResolveByGuid(conn, objectGuid);
+            if (target is null) return null;
+
+            var resp = (SearchResponse)conn.SendRequest(new SearchRequest(target.DistinguishedName, "(objectClass=*)", SearchScope.Base, "*"));
+            if (resp.Entries.Count == 0) return null;
+            var entry = resp.Entries[0];
+            var values = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
+            foreach (string key in entry.Attributes.AttributeNames)
+            {
+                var semicolon = key.IndexOf(';');
+                var name = semicolon > 0 ? key[..semicolon] : key;
+                if (values.ContainsKey(name)) continue;
+                try { values[name] = AdAttributeValues.FromDirectoryAttribute(entry.Attributes[key]); }
+                catch (Exception) { values[name] = entry.Attributes[key].GetValues(typeof(byte[])).Cast<object?>().ToArray(); }   // not text after all
+            }
+            return (target.DistinguishedName, values);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD read of an object's attributes failed (tenant={TenantId}).", _tenantId);
+            return null;
+        }
+    }
+
     /// <summary>
     /// ADDRESS-LIST-WRITE-01: add, remove or make primary ONE e-mail address on the GUID-resolved object's address
     /// list (proxyAddresses). The list is read from the directory here and the change worked out from it
@@ -905,6 +995,12 @@ public sealed class ActiveDirectorySink : IConnectorSink
                 foreach (SearchResultEntry other in held.Entries)
                     if (!string.Equals(other.DistinguishedName, target.DistinguishedName, StringComparison.OrdinalIgnoreCase))
                         return (SinkWriteResult.Fail("the address already belongs to another object in this domain."), null);
+
+                // The rest of the forest (Jacob 2026-12-22: "do a duplicate check, for sure"). A forest of one
+                // domain was searched whole above. With more domains the forest's global catalog is asked; when
+                // the number of domains or the catalog cannot be read the add is refused, never assumed free.
+                var forest = AddressHeldElsewhereInTheForest(conn, tenant.Domain, creds, EscapeFilter(address), target.DistinguishedName);
+                if (forest is not null) return (SinkWriteResult.Fail(forest), null);
             }
 
             // The difference, compared exactly: "SMTP:a" becoming "smtp:a" is one value deleted and one added.

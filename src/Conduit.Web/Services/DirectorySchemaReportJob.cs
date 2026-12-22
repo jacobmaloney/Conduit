@@ -18,7 +18,12 @@ public sealed class DirectorySchemaReportJob : IScheduledJob
 {
     public const string OpCensus = "DirectorySchemaCensus";
     /// <summary>The classes a schema is read for: the ones the object pages, the rules and the definitions work with.</summary>
-    public static readonly IReadOnlyList<string> Classes = new[] { "user", "group", "contact", "computer", "organizationalUnit" };
+    public static readonly IReadOnlyList<string> Classes = new[]
+    {
+        "user", "group", "contact", "computer", "organizationalUnit",
+        // ATTRIBUTE-EDITOR-01: the other classes the catalog holds objects of, so their attribute page lists every attribute too.
+        "container", "groupPolicyContainer", "serviceConnectionPoint", "msDS-PasswordSettings", "domainDNS", "inetOrgPerson", "printQueue", "volume",
+    };
     public static readonly TimeSpan RereadEvery = TimeSpan.FromHours(6);
 
     private readonly IDirectorySchemaWork _work;

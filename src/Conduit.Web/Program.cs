@@ -578,6 +578,8 @@ builder.Services.AddScoped<Conduit.Web.Services.AdAgentBrowseExecutor>();
 // UC041: the read-only ReadGroupPolicySettings verb; the policy files are read behind IGroupPolicyFileAccess.
 builder.Services.AddSingleton<Conduit.Web.Services.IGroupPolicyFileAccess, Conduit.Web.Services.WindowsGroupPolicyFileAccess>();
 builder.Services.AddScoped<Conduit.Web.Services.AdAgentGroupPolicyExecutor>();
+// ATTRIBUTE-EDITOR-01: the read-only ReadObjectAttributes verb (one object, every attribute it carries, secrets withheld).
+builder.Services.AddScoped<Conduit.Web.Services.AdAgentObjectAttributesExecutor>();
 // DYNAMIC-GROUPS-01 (UC034): the read-only EvaluateDynamicGroup verb.
 builder.Services.AddScoped<Conduit.Web.Services.AdAgentDynamicGroupExecutor>();
 // DYNAMIC-GROUPS-05: the agent's clock over the dynamic groups (the scheduled rebuild and the change watch) runs
