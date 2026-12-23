@@ -55,6 +55,65 @@ public class GraphCollectionReaderTests
         return list;
     }
 
+    // ASSIGNED-ROLE-NAMES-01: on the live tenant two role assignments named roles that the list of 150 role
+    // definitions did not hold; each answered by id. Their holder's role showed as a bare id.
+    private const string ListedRole = "62e90394-69f5-4237-9190-012177145e10";
+    private const string UnlistedRole = "d65e02d2-0214-4674-8e5d-766fb330e2c0";
+    private const string GoneRole = "11111111-2222-3333-4444-555555555555";
+
+    private static (HttpStatusCode, string) RoleGraph(Uri uri, HttpStatusCode assignments = HttpStatusCode.OK)
+    {
+        var path = uri.AbsolutePath;
+        if (path.EndsWith("/roleDefinitions")) return (HttpStatusCode.OK, $$"""{"value":[{"id":"{{ListedRole}}","displayName":"Global Administrator"}]}""");
+        if (path.EndsWith("/roleAssignments"))
+            return assignments != HttpStatusCode.OK
+                ? (assignments, """{"error":{"code":"Authorization_RequestDenied","message":"no"}}""")
+                : (HttpStatusCode.OK, $$"""{"value":[{"id":"a1","roleDefinitionId":"{{ListedRole}}"},{"id":"a2","roleDefinitionId":"{{UnlistedRole}}"},{"id":"a3","roleDefinitionId":"{{UnlistedRole}}"},{"id":"a4","roleDefinitionId":"{{GoneRole}}"},{"id":"a5","roleDefinitionId":"../users"}]}""");
+        if (path.EndsWith("/roleDefinitions/" + UnlistedRole)) return (HttpStatusCode.OK, $$"""{"id":"{{UnlistedRole}}","displayName":"Email Verified User Creator","isBuiltIn":true}""");
+        return (HttpStatusCode.NotFound, """{"error":{"code":"Request_ResourceNotFound","message":"gone"}}""");
+    }
+
+    [Fact]
+    public async Task An_assigned_role_the_list_leaves_out_is_read_by_id_once()
+    {
+        var (reader, graph) = NewReader(uri => RoleGraph(uri));
+
+        var rows = await ReadAll(reader, "graph.roledefinitions", "/roleManagement/directory/roleDefinitions");
+
+        Assert.Equal(new[] { "graph.roledefinitions/" + ListedRole, "graph.roledefinitions/" + UnlistedRole }, rows.Select(r => r.SourceId));
+        Assert.Equal("Email Verified User Creator", rows[1].Attributes["displayName"]);
+        Assert.True(reader.Complete);   // a role that no longer exists (404) leaves nothing missing
+        // Asked for once though two assignments name it; the listed role is not asked for again; a value that is not an id is never put in a path.
+        Assert.Single(graph.Asked, u => u.AbsolutePath.EndsWith("/roleDefinitions/" + UnlistedRole));
+        Assert.DoesNotContain(graph.Asked, u => u.AbsolutePath.EndsWith("/roleDefinitions/" + ListedRole));
+        Assert.DoesNotContain(graph.Asked, u => u.AbsolutePath.Contains("users"));
+        Assert.All(graph.Asked, u => Assert.Equal("graph.microsoft.com", u.Host));
+    }
+
+    [Fact]
+    public async Task When_the_assignments_cannot_be_read_the_list_is_kept_and_the_read_is_not_complete()
+    {
+        var (reader, _) = NewReader(uri => RoleGraph(uri, HttpStatusCode.Forbidden));
+
+        var rows = await ReadAll(reader, "graph.roledefinitions", "/roleManagement/directory/roleDefinitions");
+
+        Assert.Equal(new[] { "graph.roledefinitions/" + ListedRole }, rows.Select(r => r.SourceId));
+        Assert.False(reader.Complete);   // so a role read by id on an earlier run is not removed
+    }
+
+    [Fact]
+    public async Task Only_the_whole_role_definition_list_asks_about_assignments()
+    {
+        var (reader, graph) = NewReader(uri => RoleGraph(uri));
+        var filtered = new GraphCollectionSpec("/roleManagement/directory/roleDefinitions", "v1.0", "isBuiltIn eq false", null);
+        await foreach (var _ in reader.ReadAsync("graph.roledefinitions", filtered, "RoleManagement.Read.Directory", CancellationToken.None)) { }
+        Assert.DoesNotContain(graph.Asked, u => u.AbsolutePath.EndsWith("/roleAssignments"));
+
+        var (other, otherGraph) = NewReader(uri => (HttpStatusCode.OK, """{"value":[{"id":"1"}]}"""));
+        await ReadAll(other, "graph.securityalerts", "/security/alerts_v2");
+        Assert.Single(otherGraph.Asked);
+    }
+
     [Fact]
     public async Task Every_page_is_read_and_the_read_is_complete_after_the_last()
     {

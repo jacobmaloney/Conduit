@@ -55,6 +55,8 @@ internal sealed class GraphCollectionReader
     {
         string? url = GraphCollections.UrlFor(spec);
         var pages = 0;
+        // ASSIGNED-ROLE-NAMES-01: the ids the role definition list gave, to find an assigned role it left out.
+        var listedRoles = IsWholeRoleDefinitionRead(objectClass, spec) ? new HashSet<string>(StringComparer.OrdinalIgnoreCase) : null;
         while (url is not null)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -106,7 +108,9 @@ internal sealed class GraphCollectionReader
                     foreach (var row in value.EnumerateArray())
                     {
                         var obj = ConvertRow(row, objectClass, fallbackId: null);
-                        if (obj is not null) yield return obj;
+                        if (obj is null) continue;
+                        if (listedRoles is not null && obj.Attributes.TryGetValue("id", out var listedId) && listedId is string listed) listedRoles.Add(listed);
+                        yield return obj;
                     }
                     url = NextLink(root);
                     if (url is not null && !url.StartsWith(GraphCollections.GraphHost, StringComparison.OrdinalIgnoreCase))
@@ -131,7 +135,90 @@ internal sealed class GraphCollectionReader
             }
             pages++;
         }
+        if (listedRoles is not null)
+        {
+            var (unlisted, whole) = await AssignedRolesNotListedAsync(objectClass, listedRoles, cancellationToken);
+            foreach (var role in unlisted) yield return role;
+            if (unlisted.Count > 0)
+                await SourceRunLogContext.LogAsync("Info",
+                    $"EntraID: {unlisted.Count} assigned role(s) that Microsoft leaves out of its list of role definitions were read by id.");
+            // Not complete when the assignments could not be read: a role read by id on an earlier run must not be
+            // removed because this run could not ask which roles are assigned.
+            if (!whole) yield break;
+        }
         Complete = true;
+    }
+
+    /// <summary>The most roles read one by one because the list left them out; more than this and the read is not complete.</summary>
+    internal const int MaxUnlistedRoles = 200;
+
+    internal static bool IsWholeRoleDefinitionRead(string objectClass, GraphCollectionSpec spec) =>
+        string.Equals(objectClass, GraphCollections.ClassFor("roledefinitions"), StringComparison.OrdinalIgnoreCase)
+        && GraphCollections.IsWholeCatalogRead(objectClass, spec);
+
+    /// <summary>
+    /// ASSIGNED-ROLE-NAMES-01: Microsoft Graph's list of role definitions leaves some roles out (roles it keeps for its
+    /// own applications), yet a role assignment can name one, and the same role answers when asked for by id. Without
+    /// it IdentityCenter shows such a holder's role as a bare id. Reads every role assignment's role id, and each one
+    /// the list did not give is read by id as a role definition like the rest. GET only, on graph.microsoft.com.
+    /// Whole is false when the assignments could not all be read, or there were more unlisted roles than the cap.
+    /// </summary>
+    private async Task<(List<ConnectorObject> Rows, bool Whole)> AssignedRolesNotListedAsync(
+        string objectClass, HashSet<string> listed, CancellationToken cancellationToken)
+    {
+        var rows = new List<ConnectorObject>();
+        var missing = new List<string>();
+        var seen = new HashSet<string>(listed, StringComparer.OrdinalIgnoreCase);
+        string? url = GraphCollections.GraphHost + "v1.0/roleManagement/directory/roleAssignments?$select=roleDefinitionId";
+        try
+        {
+            for (var pages = 0; url is not null; pages++)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                if (pages >= MaxPages || !url.StartsWith(GraphCollections.GraphHost, StringComparison.OrdinalIgnoreCase)) return (rows, false);
+                using var doc = await GetAsync(url, cancellationToken);
+                if (doc is null || !doc.RootElement.TryGetProperty("value", out var value) || value.ValueKind != JsonValueKind.Array) return (rows, false);
+                foreach (var assignment in value.EnumerateArray())
+                {
+                    if (assignment.ValueKind != JsonValueKind.Object || !assignment.TryGetProperty("roleDefinitionId", out var idElement)
+                        || idElement.ValueKind != JsonValueKind.String) continue;
+                    var id = idElement.GetString();
+                    // Only a plain GUID goes into a path: the id comes from Graph, but nothing else is ever asked for.
+                    if (!Guid.TryParse(id, out var guid) || !seen.Add(id!)) continue;
+                    missing.Add(guid.ToString("D"));
+                }
+                url = NextLink(doc.RootElement);
+            }
+        }
+        catch (ODataError ex)
+        {
+            _logger.LogWarning("EntraID: {ObjectClass}: the role assignments could not be read to find roles the list leaves out: {Code}",
+                objectClass, ex.Error?.Code ?? ex.ResponseStatusCode.ToString());
+            await SourceRunLogContext.LogAsync("Warning",
+                $"EntraID: {objectClass}: the role assignments could not be read, so a role the list leaves out may be missing its name.");
+            return (rows, false);
+        }
+
+        var whole = missing.Count <= MaxUnlistedRoles;
+        foreach (var id in missing.Take(MaxUnlistedRoles))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            try
+            {
+                using var doc = await GetAsync(GraphCollections.GraphHost + "v1.0/roleManagement/directory/roleDefinitions/" + id, cancellationToken);
+                if (doc is not null && ConvertRow(doc.RootElement, objectClass, fallbackId: null) is { } role) rows.Add(role);
+            }
+            catch (ODataError ex) when (ex.ResponseStatusCode == 404)
+            {
+                // The assignment names a role that no longer exists: nothing to read, and nothing is missing.
+            }
+            catch (ODataError ex)
+            {
+                _logger.LogWarning("EntraID: {ObjectClass}: role {RoleId} could not be read by id: {Code}", objectClass, id, ex.Error?.Code ?? ex.ResponseStatusCode.ToString());
+                whole = false;
+            }
+        }
+        return (rows, whole);
     }
 
     private Task<JsonDocument?> GetAsync(string url, CancellationToken cancellationToken) =>
