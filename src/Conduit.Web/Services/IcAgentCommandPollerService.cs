@@ -601,6 +601,13 @@ public sealed class IcAgentCommandPollerService : BackgroundService
             (success, message, resultJson) = await attributeScope.ServiceProvider.GetRequiredService<Conduit.Web.Services.AdAgentObjectAttributesExecutor>()
                 .ExecuteAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, Conduit.Readers.ActiveDirectory.CloudObjectAttributesReading.Operation, StringComparison.OrdinalIgnoreCase))
+        {
+            // ENTRA-ATTRIBUTES-01: READ-ONLY, one Microsoft Entra object's properties. The payload is never logged here.
+            using var cloudAttributeScope = _scopeFactory.CreateScope();
+            (success, message, resultJson) = await cloudAttributeScope.ServiceProvider.GetRequiredService<Conduit.Web.Services.EntraAgentObjectAttributesExecutor>()
+                .ExecuteAsync(command.Id, command.PayloadJson, ct);
+        }
         else if (string.Equals(command.CommandType, CommandCaptureGroupPolicy, StringComparison.OrdinalIgnoreCase))
         {
             (success, message, resultJson) = await CaptureGroupPolicyAsync(client, baseUrl, command.Id, command.PayloadJson, ct);
