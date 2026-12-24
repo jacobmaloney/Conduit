@@ -174,7 +174,8 @@
                             <p class="mt-3 mb-2">
                                 App owners, client secrets and consents are a second, separate choice, because whoever changes them can take
                                 control of an app. With it on, this job server adds or removes an app's owners, removes a client secret, and
-                                narrows or revokes a consent. It never touches the app it signs in with itself, never an app that holds an admin
+                                narrows or revokes a consent, and sets or clears who an account reports to (a manager can approve access
+                                requests and reviews, and can be sent a new starter's first sign-in pass). It never touches the app it signs in with itself, never an app that holds an admin
                                 role or a permission over the whole directory, never widens a consent, and never makes a new secret.
                             </p>
                             <div class="icb-form-check mb-2">
@@ -207,8 +208,9 @@
 
                             <p class="mt-3 mb-2">
                                 Deleting an account is a third, separate choice. With it on, this job server deletes an account that is
-                                already switched off. It never deletes an account that holds an admin role, one that can be given admin roles
-                                through a group, or one that is synced from on-premises Active Directory. Entra keeps a deleted account for
+                                already switched off. It never deletes an account that holds an admin role or can switch one on for itself,
+                                one that can be given admin roles through a group, one that owns an app or a group, or one that is synced
+                                from on-premises Active Directory, and it deletes at most @EntraWriteGate.MaxDeletesPerHour accounts in an hour. Entra keeps a deleted account for
                                 30 days, and an administrator can restore it there.
                             </p>
                             <div class="icb-form-check mb-2">
@@ -807,6 +809,14 @@
             }
             if (enable && !entraWritesState.Enabled)
             {
+                entraWritesError = "Switch Entra changes on first.";
+                return;
+            }
+
+            // Asked of the store, not of this page: a page left open may show a first switch that has since gone off.
+            if (enable && !(await EntraWrites.ReadAsync()).Enabled)
+            {
+                await LoadEntraWritesAsync();
                 entraWritesError = "Switch Entra changes on first.";
                 return;
             }

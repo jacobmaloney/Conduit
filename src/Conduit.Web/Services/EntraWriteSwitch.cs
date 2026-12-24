@@ -14,7 +14,8 @@ public sealed class EntraWriteSwitch
 
     /// <summary>
     /// The second switch: the changes that can hand someone control of an app or of what it may do (app owners,
-    /// client secrets, consents). Off on its own until an administrator here switches it on, and it does nothing
+    /// client secrets, consents), and who an account reports to (a manager can be an approver, and can be sent a new
+    /// starter's first sign-in pass). Off on its own until an administrator here switches it on, and it does nothing
     /// while the first switch is off. Kept apart because the everyday changes are a helpdesk's and these are not.
     /// </summary>
     public const string PrivilegedKey = "EntraWrites.Privileged.Enabled";
@@ -132,16 +133,17 @@ public sealed class EntraWriteSwitch
 
     public async Task SetAsync(bool enabled, string changedBy)
     {
+        // Either way the two dependent switches end up off, and they are written first: switching the first off
+        // takes them with it, and switching it on never brings them back without somebody choosing them again. Done
+        // before the first is written so a failure part-way leaves nothing stored on that was not chosen.
+        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))
+            await SetAccountsAsync(false, changedBy);
+        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))
+            await SetPrivilegedAsync(false, changedBy);
         await _configuration.SetAsync(Key, enabled ? "true" : "false", "Boolean",
             "Make the Microsoft Entra changes IdentityCenter asks for, with this job server's Entra credential, when true.");
         await _configuration.SetAsync(LastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
             "Who last switched Entra changes on or off on this job server, and when.");
         _logger.LogWarning("Entra changes from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
-        // Switching the first off switches the second off with it, so switching the first back on never brings the
-        // privileged changes back without somebody choosing them again.
-        if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))
-            await SetPrivilegedAsync(false, changedBy);
-        if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))
-            await SetAccountsAsync(false, changedBy);
     }
 }

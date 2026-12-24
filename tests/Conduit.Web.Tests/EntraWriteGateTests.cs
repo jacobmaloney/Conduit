@@ -615,7 +615,8 @@ public class EntraWriteGateTests
         Assert.Contains("return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))\n                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey));", sw);
         // Neither switch counts while portal sign-in is off, and switching the first off switches the second off with it.
         Assert.Equal(3, sw.Split("if (_openAccess.IsEnabled) return false;").Length - 1);   // the third switch (account removal) too
-        Assert.Contains("if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))\n            await SetPrivilegedAsync(false, changedBy);", sw);
+        Assert.Contains("if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))\n            await SetPrivilegedAsync(false, changedBy);", sw);
+        Assert.True(sw.IndexOf("await SetPrivilegedAsync(false, changedBy);", StringComparison.Ordinal) < sw.IndexOf("await _configuration.SetAsync(Key,", StringComparison.Ordinal), "the second switch is written off before the first is written");
     }
 
     [Fact]

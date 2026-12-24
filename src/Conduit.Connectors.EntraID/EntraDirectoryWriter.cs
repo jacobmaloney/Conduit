@@ -376,7 +376,36 @@ public sealed class EntraDirectoryWriter
             if (string.IsNullOrEmpty(page.OdataNextLink)) break;
             page = await _client.Users[userId].TransitiveMemberOf.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
         }
+
+        // Every role assignment, whatever its scope: a role over one administrative unit or one app, and a custom
+        // role, do not appear as a membership above. The same question the app check asks.
+        var assignments = await _client.RoleManagement.Directory.RoleAssignments.GetAsync(r =>
+        {
+            r.QueryParameters.Filter = $"principalId eq '{userId}'";
+            r.QueryParameters.Top = 1;
+        }, ct);
+        if (assignments?.Value is { Count: > 0 }) role = true;
         return new AccountFacts(name, role, roleGroup, synced, enabled);
+    }
+
+    /// <summary>What only a delete needs to know: a role the account could switch on for itself, and what it owns.</summary>
+    public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething);
+
+    /// <summary>
+    /// ENTRA-USER-DELETE-01: the two things the account check cannot see. An account that is eligible for a role holds
+    /// none until it activates one, and an account that owns an app or a group would leave it with no owner. A read
+    /// that fails throws, and the caller refuses: an account is never deleted on a question that was not answered.
+    /// </summary>
+    public async Task<RemovalFacts> GetRemovalFactsAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        var eligible = await _client.RoleManagement.Directory.RoleEligibilityScheduleInstances.GetAsync(r =>
+        {
+            r.QueryParameters.Filter = $"principalId eq '{userId}'";
+            r.QueryParameters.Top = 1;
+        }, ct);
+        var owned = await _client.Users[userId].OwnedObjects.GetAsync(r => r.QueryParameters.Top = 1, ct);
+        return new RemovalFacts(eligible?.Value is { Count: > 0 }, owned?.Value is { Count: > 0 });
     }
 
     public Task SetAccountEnabledAsync(string userId, bool enabled, CancellationToken ct)

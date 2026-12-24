@@ -35,6 +35,54 @@ public class EntraUserLifecycleGateTests
         var (clear, _) = EntraWriteGate.Parse(Payload("SetManager"));
         Assert.NotNull(clear);
         Assert.Null(clear!.ManagerObjectGuid);
+        // Blank is clear too, and it is made null so no blank text reaches a log line.
+        var (blank, _) = EntraWriteGate.Parse(Payload("SetManager", extra: "\"managerObjectGuid\":\"  \\n \""));
+        Assert.NotNull(blank);
+        Assert.Null(blank!.ManagerObjectGuid);
+    }
+
+    [Fact]
+    public void Set_manager_is_one_of_the_privileged_changes()
+    {
+        Assert.True(EntraWriteGate.IsPrivileged("SetManager"));
+        Assert.Contains("an account's manager", EntraWriteGate.PrivilegedSwitchedOff);
+    }
+
+    [Fact]
+    public void Delete_refuses_what_the_account_check_cannot_see()
+    {
+        Assert.Contains("could not be read", EntraWriteGate.CheckAccountRemoval(null));
+        Assert.Contains("can switch an admin role on for itself", EntraWriteGate.CheckAccountRemoval(new EntraDirectoryWriter.RemovalFacts(true, false)));
+        Assert.Contains("owns an app or a group", EntraWriteGate.CheckAccountRemoval(new EntraDirectoryWriter.RemovalFacts(false, true)));
+        Assert.Null(EntraWriteGate.CheckAccountRemoval(new EntraDirectoryWriter.RemovalFacts(false, false)));
+    }
+
+    [Fact]
+    public void The_ceiling_lets_the_set_number_through_in_a_window_and_no_more()
+    {
+        var ceiling = new SlidingCeiling(3, TimeSpan.FromHours(1));
+        var start = new DateTime(2026, 1, 1, 0, 0, 0, DateTimeKind.Utc);
+        Assert.True(ceiling.TryTake(start));
+        Assert.True(ceiling.TryTake(start.AddMinutes(1)));
+        Assert.True(ceiling.TryTake(start.AddMinutes(2)));
+        Assert.False(ceiling.TryTake(start.AddMinutes(59)));
+        // The first one leaves the window an hour after it was taken.
+        Assert.True(ceiling.TryTake(start.AddMinutes(60)));
+        Assert.False(ceiling.TryTake(start.AddMinutes(60)));
+    }
+
+    [Fact]
+    public void A_delete_reads_both_checks_and_the_ceiling_before_it_sends()
+    {
+        var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var first = source.IndexOf("EntraWriteGate.CheckAccountDelete(live)", StringComparison.Ordinal);
+        var second = source.IndexOf("EntraWriteGate.CheckAccountRemoval(await writer.GetRemovalFactsAsync(target, ct))", StringComparison.Ordinal);
+        var ceiling = source.IndexOf("DeleteCeiling.TryTake(DateTime.UtcNow)", StringComparison.Ordinal);
+        var send = source.IndexOf("await writer.DeleteUserAsync(target, ct);", StringComparison.Ordinal);
+        Assert.True(first > 0 && second > first && ceiling > second && send > ceiling);
+        // The account check now sees a role held at any scope, for every account change.
+        var writer = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.Equal(2, writer.Split("_client.RoleManagement.Directory.RoleAssignments.GetAsync").Length - 1);
     }
 
     [Fact]
@@ -53,11 +101,12 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void A_manager_must_be_a_member_account_that_exists()
     {
-        Assert.Contains("no such user was found", EntraWriteGate.CheckManager(null));
-        Assert.Contains("a guest is not made a manager", EntraWriteGate.CheckManager(new EntraDirectoryWriter.OwnerFacts("Guest", true, false)));
+        // One sentence for every refusal: the answer does not say which kind of account an id is.
+        const string refusal = "a manager must be a switched-on member account of this organisation";
+        Assert.Contains(refusal, EntraWriteGate.CheckManager(null));
+        Assert.Contains(refusal, EntraWriteGate.CheckManager(new EntraDirectoryWriter.OwnerFacts("Guest", true, false)));
+        Assert.Contains(refusal, EntraWriteGate.CheckManager(new EntraDirectoryWriter.OwnerFacts("Pat", false, true)));
         Assert.Null(EntraWriteGate.CheckManager(new EntraDirectoryWriter.OwnerFacts("Pat", true, true)));
-        // A switched-off account can still be named: a reporting line is a record, not an access.
-        Assert.Null(EntraWriteGate.CheckManager(new EntraDirectoryWriter.OwnerFacts("Pat", false, true)));
     }
 
     [Fact]
@@ -65,7 +114,7 @@ public class EntraUserLifecycleGateTests
     {
         Assert.True(EntraWriteGate.IsAccountRemoval("DeleteUser"));
         Assert.False(EntraWriteGate.IsPrivileged("DeleteUser"));
-        foreach (var other in new[] { "Enable", "Disable", "SetAttributes", "SetManager", "AddGroupMember", "AddOwner", "RevokeOAuthGrant" })
+        foreach (var other in new[] { "Enable", "Disable", "SetAttributes", "SetManager", "AddGroupMember", "AddOwner", "RevokeOAuthGrant" })   // none of these removes an account
             Assert.False(EntraWriteGate.IsAccountRemoval(other));
     }
 
@@ -101,7 +150,10 @@ public class EntraUserLifecycleGateTests
     public void Switching_Entra_changes_off_switches_account_removal_off_with_it()
     {
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "EntraWriteSwitch.cs"));
-        Assert.Contains("if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))", source);
+        // Both dependent switches are written off before the first is written at all, on and off alike.
+        var accounts = source.IndexOf("if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))\n            await SetAccountsAsync(false, changedBy);".Replace("\n", Environment.NewLine), StringComparison.Ordinal);
+        if (accounts < 0) accounts = source.Replace("\r\n", "\n").IndexOf("if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))\n            await SetAccountsAsync(false, changedBy);", StringComparison.Ordinal);
+        Assert.True(accounts > 0, "account removal is switched off whenever the first switch is written");
         Assert.Contains("&& ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey));", source);
     }
 
