@@ -784,6 +784,7 @@ function Set-CostCenter($Request) {
         {
             "ExchangeRecipients.cs: run = await PowerShellProcess.RunAsync(Script, input, Timeout, ct);",
             "PowerShellExchangeOnlineShell.cs: var run = await PowerShellProcess.RunAsync(ExchangeOnlineShellScript.Text, standardInput, timeout, cancellationToken);",
+            "PowerShellExchangeOnlineShell.cs: var run = await PowerShellProcess.RunAsync(ExchangeOnlineWriteScript.Text, standardInput, timeout, cancellationToken);",
             "PowerShellProcess.cs: Arguments = ArgumentsFor(fixedScript),",
             "PowerShellProcess.cs: public static string ArgumentsFor(string fixedScript) =>",
             "ScriptRun.cs: PowerShellProcess.RunAsync(ScriptRunBootstrap.Text, standardInput, timeout, ct);",

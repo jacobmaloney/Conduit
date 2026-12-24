@@ -16,6 +16,7 @@
 @inject ScriptRunSwitch Scripts
 @inject EntraWriteSwitch EntraWrites
 @inject IntuneActionSwitch IntuneActions
+@inject ExchangeOnlineWriteSwitch ExchangeWrites
 @inject IScriptRunKey ScriptKey
 @inject AuditLogService Audit
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
@@ -331,6 +332,92 @@
                             @if (!string.IsNullOrEmpty(intuneActionsError))
                             {
                                 <div class="icb-notice icb-notice-danger mt-2 mb-0" role="alert"><div class="icb-notice-body">@intuneActionsError</div></div>
+                            }
+                        </div>
+                    </div>
+
+                    <!-- Exchange Online mailbox changes from IdentityCenter: off until an administrator switches them on, on this job server -->
+                    <div class="ic-card mb-3 @(exchangeWritesState.Enabled ? "icb-card-warning" : "")">
+                        <div class="ic-card-hdr">
+                            <i class="oi oi-envelope-closed" aria-hidden="true"></i>
+                            <span class="ic-card-hdr-title">Exchange Online mailbox changes from IdentityCenter</span>
+                        </div>
+                        <div class="ic-card-body">
+                            <p class="mb-3">
+                                IdentityCenter can ask this job server to change a mailbox, with the credential stored here for an
+                                Exchange Online connection. With this on, the job server adds, removes and sets the primary e-mail
+                                address of a mailbox, hides it from or shows it in address lists, and clears forwarding on it.
+                                It never changes the mailbox of an account that holds an admin role: it reads the account in Microsoft Entra
+                                first, through an Entra connection on this job server, and refuses when it cannot.
+                                This stays off here until an administrator switches it on, and the setting is never changed from IdentityCenter.
+                            </p>
+
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="exchangeWritesToggle"
+                                       @bind:get="exchangeWritesState.Enabled"
+                                       @bind:set="OnToggleExchangeWrites"
+                                       disabled="@(exchangeWritesToggling || !exchangeWritesRead)" />
+                                <label class="icb-form-check-label" for="exchangeWritesToggle">
+                                    <strong>Make Exchange Online mailbox changes from IdentityCenter on this job server</strong>
+                                </label>
+                            </div>
+
+                            @if (exchangeWritesState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Exchange Online mailbox changes are ON.</strong>
+                                        Whoever may change mailboxes in IdentityCenter can change addresses and address list visibility, and clear a forward, in every Exchange Online organisation this job server holds a credential for.
+                                    </div>
+                                </div>
+                            }
+                            else if (exchangeWritesRead)
+                            {
+                                <div class="mb-2">Exchange Online mailbox changes are off. A change IdentityCenter sends here is refused and says so.</div>
+                            }
+
+                            <p class="mt-3 mb-2">
+                                Who may use a mailbox, and where its mail is forwarded, is a second, separate choice, because either hands a
+                                person somebody else's mail. With this on, the job server also grants and removes full access, send as and
+                                send on behalf, and sets a forward. Access is given only to an enabled user of the organisation, never a guest
+                                or a group. Mail is forwarded only to an address in one of the organisation's own domains.
+                            </p>
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="exchangeAccessToggle"
+                                       @bind:get="exchangeAccessState.Enabled"
+                                       @bind:set="OnToggleExchangeAccess"
+                                       disabled="@(exchangeWritesToggling || !exchangeWritesRead || !exchangeWritesState.Enabled)" />
+                                <label class="icb-form-check-label" for="exchangeAccessToggle">
+                                    <strong>Also change who may use a mailbox, and set forwarding</strong>
+                                </label>
+                            </div>
+                            @if (exchangeAccessState.Enabled && exchangeWritesState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Mailbox access and forwarding changes are ON.</strong>
+                                        Whoever may change mailbox access in IdentityCenter can give a user full access to another mailbox, let them send as or on behalf of it, or forward its mail to another address inside the organisation, in every Exchange Online organisation this job server holds a credential for.
+                                    </div>
+                                </div>
+                            }
+                            else if (exchangeAccessState.Enabled)
+                            {
+                                <div class="mb-2">This is set on, but does nothing while Exchange Online mailbox changes above are off.</div>
+                            }
+                            @if (exchangeAccessState.ChangedBy is not null)
+                            {
+                                <div class="mb-2">Last changed by @exchangeAccessState.ChangedBy@(exchangeAccessState.ChangedAtUtc is { } xAt ? string.Concat(" on ", xAt.ToString("u")) : "").</div>
+                            }
+
+                            @if (exchangeWritesState.ChangedAtUtc is { } exchangeChangedAt)
+                            {
+                                <div class="mb-0">Last changed by @(exchangeWritesState.ChangedBy ?? "unknown") on @exchangeChangedAt.ToString("u").</div>
+                            }
+                            @if (!string.IsNullOrEmpty(exchangeWritesError))
+                            {
+                                <div class="icb-notice icb-notice-danger mt-2 mb-0" role="alert"><div class="icb-notice-body">@exchangeWritesError</div></div>
                             }
                         </div>
                     </div>
@@ -764,6 +851,7 @@
         await LoadScriptsAsync();
         await LoadEntraWritesAsync();
         await LoadIntuneActionsAsync();
+        await LoadExchangeWritesAsync();
     }
 
     // Entra changes from IdentityCenter: the switch's stored position, and who moved it last
@@ -1069,6 +1157,97 @@
         }
     }
 
+    // EXCHANGE-ONLINE-WRITE-01: Exchange Online mailbox changes from IdentityCenter: both switches' stored positions.
+    private ScriptRunSwitchState exchangeWritesState = new(false, null, null);
+    private ScriptRunSwitchState exchangeAccessState = new(false, null, null);
+    private bool exchangeWritesRead;
+    private bool exchangeWritesToggling;
+    private string exchangeWritesError = "";
+
+    private async Task LoadExchangeWritesAsync()
+    {
+        try
+        {
+            exchangeWritesState = await ExchangeWrites.ReadAsync();
+            exchangeAccessState = await ExchangeWrites.ReadAccessAsync();
+            exchangeWritesRead = true;
+        }
+        catch (Exception ex)
+        {
+            // Unread means off to the executor; the page says it could not read it and offers no switch.
+            Logger.LogWarning(ex, "The Exchange Online changes setting could not be read for the Configuration page.");
+            exchangeWritesState = new(false, null, null);
+            exchangeAccessState = new(false, null, null);
+            exchangeWritesRead = false;
+            exchangeWritesError = "The Exchange Online changes setting could not be read from the database. Mailbox changes are treated as switched off.";
+        }
+    }
+
+    private Task OnToggleExchangeWrites(bool enable) => ToggleExchangeAsync(access: false, enable);
+    private Task OnToggleExchangeAccess(bool enable) => ToggleExchangeAsync(access: true, enable);
+
+    private async Task ToggleExchangeAsync(bool access, bool enable)
+    {
+        if (exchangeWritesToggling) return;
+        exchangeWritesToggling = true;
+        exchangeWritesError = "";
+        StateHasChanged();
+        try
+        {
+            // With portal sign-in off, whoever reaches this page is an administrator: neither can be switched on then.
+            if (enable && OpenAccess.IsEnabled)
+            {
+                exchangeWritesError = "Portal sign-in is off (open access). Switch open access off before switching Exchange Online mailbox changes on.";
+                return;
+            }
+            if (access && enable && !exchangeWritesState.Enabled)
+            {
+                exchangeWritesError = "Switch Exchange Online mailbox changes on first.";
+                return;
+            }
+
+            var userName = await CurrentUserNameAsync();
+            var was = access ? exchangeAccessState.Enabled : exchangeWritesState.Enabled;
+            if (access) await ExchangeWrites.SetAccessAsync(enable, userName);
+            else await ExchangeWrites.SetAsync(enable, userName);
+            exchangeWritesState = await ExchangeWrites.ReadAsync();
+            exchangeAccessState = await ExchangeWrites.ReadAccessAsync();
+            if (was != enable)
+            {
+                try
+                {
+                    await Audit.LogAsync(
+                        action: access ? (enable ? "ExchangeMailboxAccessChangesSwitchedOn" : "ExchangeMailboxAccessChangesSwitchedOff")
+                                       : (enable ? "ExchangeMailboxChangesSwitchedOn" : "ExchangeMailboxChangesSwitchedOff"),
+                        resourceType: "JobServerExchangeChanges",
+                        resourceId: access ? ExchangeOnlineWriteSwitch.AccessKey : ExchangeOnlineWriteSwitch.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: string.Concat(access ? "Changing who may use an Exchange Online mailbox from IdentityCenter" : "Exchange Online mailbox changes from IdentityCenter",
+                            enable ? " switched on for this job server." : " switched off for this job server."),
+                        oldValue: enable ? "false" : "true",
+                        newValue: enable ? "true" : "false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to write the audit entry for the Exchange Online changes setting.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The Exchange Online changes setting could not be saved.");
+            exchangeWritesError = "The setting could not be saved. Check the database connection.";
+            await LoadExchangeWritesAsync();
+        }
+        finally
+        {
+            exchangeWritesToggling = false;
+        }
+    }
+
     // Scripts from IdentityCenter: the switch's stored position, and who moved it last
     private ScriptRunSwitchState scriptsState = new(false, null, null);
     private bool scriptsRead;
@@ -1239,6 +1418,26 @@
                     await LoadIntuneActionsAsync();
                     toggleNotice = string.Concat(toggleNotice, toggleNotice.Length > 0 ? " " : "",
                         "Intune device actions from IdentityCenter were switched off too. They are not carried out while open access is on.");
+                }
+                // And for Exchange Online mailbox changes: off, and mailbox access changes go off with them.
+                if ((await ExchangeWrites.ReadAsync()).Enabled)
+                {
+                    var userName = await CurrentUserNameAsync();
+                    await ExchangeWrites.SetAsync(false, userName);
+                    await Audit.LogAsync(
+                        action: "ExchangeMailboxChangesSwitchedOff",
+                        resourceType: "JobServerExchangeChanges",
+                        resourceId: ExchangeOnlineWriteSwitch.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: "Exchange Online mailbox changes from IdentityCenter switched off for this job server, because open access was switched on.",
+                        oldValue: "true",
+                        newValue: "false");
+                    await LoadExchangeWritesAsync();
+                    toggleNotice = string.Concat(toggleNotice, toggleNotice.Length > 0 ? " " : "",
+                        "Exchange Online mailbox changes from IdentityCenter were switched off too. They are not made while open access is on.");
                 }
             }
             await OpenAccess.SetAsync(enable);

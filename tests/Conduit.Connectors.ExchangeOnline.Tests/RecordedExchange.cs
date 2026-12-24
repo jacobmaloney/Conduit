@@ -56,6 +56,15 @@ internal sealed class RecordedExchange : HttpMessageHandler
             Runs.Add((standardInput, timeout));
             return Task.FromResult(_answer(standardInput));
         }
+
+        /// <summary>What was sent to the WRITE script, kept apart so a test can prove a read never reaches it.</summary>
+        public List<(string Input, TimeSpan Timeout)> Writes { get; } = new();
+
+        public Task<ExchangeShellRun> RunWriteAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Writes.Add((standardInput, timeout));
+            return Task.FromResult(_answer(standardInput));
+        }
     }
 
     /// <summary>The accepted domains with the organisation's own sign-in domain among them, as a real organisation has.</summary>

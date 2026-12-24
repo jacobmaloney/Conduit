@@ -1,0 +1,338 @@
+using System.Runtime.CompilerServices;
+using System.Text.Json;
+using Conduit.Connectors.EntraID;
+using Conduit.Connectors.ExchangeOnline;
+using Conduit.DataAccess;
+using Conduit.DataAccess.Repositories;
+using Microsoft.Extensions.Logging.Abstractions;
+using Conduit.Readers.ActiveDirectory;
+using Conduit.Web.Services;
+using Xunit;
+
+namespace Conduit.Web.Tests;
+
+/// <summary>
+/// EXCHANGE-ONLINE-WRITE-01: every refusal of an Exchange Online mailbox change that needs neither a database nor
+/// Exchange, each with its reason, and the cases that pass; and the order of the door, pinned in the source.
+/// The people are made up, under example.com.
+/// </summary>
+public class ExchangeWriteGateTests
+{
+    private const string Mailbox = "aaaaaaaa-0000-0000-0000-000000000003";
+    private const string Holder = "aaaaaaaa-0000-0000-0000-000000000002";
+
+    private static string Payload(string operation, string? mailbox = Mailbox, string? connection = "Exchange Online", int schema = 1,
+        string? address = null, bool? hidden = null, string? forwardTo = null, bool? keepCopy = null, string? accessKind = null, string? trustee = null)
+    {
+        var d = new Dictionary<string, object?> { ["schemaVersion"] = schema, ["operation"] = operation };
+        if (connection != null) d["sourceConnectionName"] = connection;
+        if (mailbox != null) d["mailboxObjectGuid"] = mailbox;
+        if (address != null) d["address"] = address;
+        if (hidden != null) d["hidden"] = hidden;
+        if (forwardTo != null) d["forwardTo"] = forwardTo;
+        if (keepCopy != null) d["keepCopy"] = keepCopy;
+        if (accessKind != null) d["accessKind"] = accessKind;
+        if (trustee != null) d["trusteeObjectGuid"] = trustee;
+        return JsonSerializer.Serialize(d);
+    }
+
+    [Fact]
+    public void Eight_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
+    {
+        Assert.Equal(new[]
+        {
+            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess"
+        }, ExchangeWriteGate.Operations);
+        Assert.Equal(new[] { "GrantAccess", "RemoveAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsAccess));
+        // Setting a forward hands a mailbox's mail to somebody, as a grant does. Clearing one does not.
+        Assert.Equal(new[] { "SetForwarding", "GrantAccess", "RemoveAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.NeedsSecondSwitch));
+        Assert.Equal(new[] { "SetForwarding", "GrantAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsHandover));
+        Assert.Equal(30, ExchangeWriteGate.MaxHandoversPerHour);
+        Assert.Equal(new[] { "AddAddress", "RemoveAddress", "SetPrimaryAddress" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsAddressChange));
+        Assert.Equal("ApplyExchangeWrite", ExchangeWriteGate.CommandType);
+    }
+
+    [Fact]
+    public void A_well_formed_change_of_each_kind_passes_with_its_ids_in_one_form()
+    {
+        var (add, addRefusal) = ExchangeWriteGate.Parse(Payload("AddAddress", mailbox: Mailbox.ToUpperInvariant(), address: " m.jones@example.com "));
+        Assert.Null(addRefusal);
+        Assert.Equal(Mailbox, add!.MailboxObjectGuid);
+        Assert.Equal("m.jones@example.com", add.Address);
+
+        Assert.NotNull(ExchangeWriteGate.Parse(Payload("RemoveAddress", address: "m.jones@example.com")).Payload);
+        Assert.NotNull(ExchangeWriteGate.Parse(Payload("SetPrimaryAddress", address: "m.jones@example.com")).Payload);
+        Assert.Equal(true, ExchangeWriteGate.Parse(Payload("SetHiddenFromAddressLists", hidden: true)).Payload!.Hidden);
+        Assert.Equal("mary.elsewhere@example.net", ExchangeWriteGate.Parse(Payload("SetForwarding", forwardTo: " mary.elsewhere@example.net", keepCopy: false)).Payload!.ForwardTo);
+        Assert.NotNull(ExchangeWriteGate.Parse(Payload("ClearForwarding")).Payload);
+
+        var (grant, _) = ExchangeWriteGate.Parse(Payload("GrantAccess", accessKind: "FullAccess", trustee: Holder));
+        Assert.Equal(Holder, grant!.TrusteeObjectGuid);
+        Assert.NotNull(ExchangeWriteGate.Parse(Payload("RemoveAccess", accessKind: "SendOnBehalf", trustee: Holder)).Payload);
+    }
+
+    public static TheoryData<string?, string> Refused => new()
+    {
+        { null, "carried nothing" },
+        { "", "carried nothing" },
+        { "{ not json", "could not be read" },
+        { "null", "could not be read" },
+        { Payload("AddAddress", schema: 2, address: "a@example.com"), "version this job server does not know" },
+        { Payload("AddAddress", connection: null, address: "a@example.com"), "names no connection" },
+        { Payload("AddAddress", connection: new string('c', 257), address: "a@example.com"), "names no connection" },
+        { Payload("AddAddress", connection: "Exchange\nOnline", address: "a@example.com"), "names no connection" },
+        { Payload("AddAddress", connection: new string('c', 9000), address: "a@example.com"), "larger than any change" },
+        { Payload("DeleteMailbox"), "not a change this job server makes" },
+        { Payload("Set-Mailbox"), "not a change this job server makes" },
+        { Payload("AddAddress", mailbox: "mary.jones@example.com", address: "a@example.com"), "mailbox is not named by its Microsoft Entra object id" },
+        { Payload("AddAddress", mailbox: null, address: "a@example.com"), "mailbox is not named by its Microsoft Entra object id" },
+        { Payload("AddAddress", address: "not an address"), "not an e-mail address" },
+        { Payload("AddAddress", address: "smtp:a@example.com"), "not an e-mail address" },
+        { Payload("AddAddress", address: "a@example.com;b@example.com"), "not an e-mail address" },
+        { Payload("RemoveAddress"), "not an e-mail address" },
+        { Payload("SetHiddenFromAddressLists"), "hidden or shown was not said" },
+        { Payload("SetForwarding", forwardTo: "nobody"), "forwarding address is not an e-mail address" },
+        { Payload("SetForwarding"), "forwarding address is not an e-mail address" },
+        { Payload("GrantAccess", accessKind: "Owner", trustee: Holder), "kind of access is not one of" },
+        { Payload("GrantAccess", trustee: Holder), "kind of access is not one of" },
+        { Payload("GrantAccess", accessKind: "FullAccess", trustee: "mary.jones@example.com"), "other account is not named" },
+        { Payload("GrantAccess", accessKind: "FullAccess"), "other account is not named" },
+        { Payload("GrantAccess", accessKind: "FullAccess", trustee: Mailbox), "not given access to itself" },
+    };
+
+    [Theory]
+    [MemberData(nameof(Refused))]
+    public void A_change_that_is_not_shaped_as_it_must_be_is_refused_with_its_reason(string? payloadJson, string reason)
+    {
+        var (payload, refusal) = ExchangeWriteGate.Parse(payloadJson);
+
+        Assert.Null(payload);
+        Assert.StartsWith("ApplyExchangeWrite: refused: ", refusal);
+        Assert.Contains(reason, refusal);
+    }
+
+    [Theory]
+    [InlineData("GrantAccess", "FullAccess", ExchangeMailboxWrite.GrantFullAccess)]
+    [InlineData("RemoveAccess", "FullAccess", ExchangeMailboxWrite.RemoveFullAccess)]
+    [InlineData("GrantAccess", "SendAs", ExchangeMailboxWrite.GrantSendAs)]
+    [InlineData("RemoveAccess", "SendAs", ExchangeMailboxWrite.RemoveSendAs)]
+    [InlineData("GrantAccess", "SendOnBehalf", ExchangeMailboxWrite.GrantSendOnBehalf)]
+    [InlineData("RemoveAccess", "SendOnBehalf", ExchangeMailboxWrite.RemoveSendOnBehalf)]
+    public void Each_access_change_is_one_operation_of_the_write_script(string operation, string kind, string scriptOperation) =>
+        Assert.Equal(scriptOperation, ExchangeWriteGate.ScriptOperationFor(operation, kind));
+
+    [Fact]
+    public void An_address_change_uses_the_one_address_list_rule()
+    {
+        Assert.Equal(AddressListChangeKind.Add, ExchangeWriteGate.KindOf("AddAddress"));
+        Assert.Equal(AddressListChangeKind.Remove, ExchangeWriteGate.KindOf("RemoveAddress"));
+        Assert.Equal(AddressListChangeKind.MakePrimary, ExchangeWriteGate.KindOf("SetPrimaryAddress"));
+
+        var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs");
+        Assert.Contains("AddressListChange.Apply(now.Addresses, ExchangeWriteGate.KindOf(op), payload.Address)", executor);
+        // The new list is written only against the list it was worked out from, and never from a list with no primary.
+        Assert.Contains("ExchangeMailboxWrite.AddressesOf(mailbox, outcome.NewList, now.Addresses)", executor);
+        Assert.Contains("if (now.Addresses.Count(a => a.StartsWith(\"SMTP:\", StringComparison.Ordinal)) != 1)", executor);
+        // The whole new list is written, worked out from the list read a moment before; a no-op writes nothing.
+        Assert.Contains("writer.RunAsync(ExchangeMailboxWrite.ReadOf(mailbox), ct)", executor);
+        Assert.Contains("? now   // the list already shows the change: nothing is written", executor);
+    }
+
+    [Fact]
+    public void The_answer_carries_the_mailbox_as_Exchange_reported_it_afterwards()
+    {
+        var json = ExchangeWriteGate.ResultJson(new ExchangeMailboxWriteResult(
+            true, null, new[] { "SMTP:mary.jones@example.com", "smtp:m.jones@example.com" }, "mary.jones@example.com", false, "mary.elsewhere@example.com", null, true));
+        using var doc = JsonDocument.Parse(json);
+
+        Assert.Equal(2, doc.RootElement.GetProperty("proxyAddresses").GetArrayLength());
+        Assert.Equal("mary.jones@example.com", doc.RootElement.GetProperty("primarySmtpAddress").GetString());
+        Assert.False(doc.RootElement.GetProperty("hiddenFromAddressListsEnabled").GetBoolean());
+        Assert.Equal("mary.elsewhere@example.com", doc.RootElement.GetProperty("forwardingSmtpAddress").GetString());
+        Assert.Equal(JsonValueKind.Null, doc.RootElement.GetProperty("forwardingAddress").ValueKind);
+        Assert.True(doc.RootElement.GetProperty("deliverToMailboxAndForward").GetBoolean());
+    }
+
+    // ─── the switches, decided before anything is looked up ──────────────
+
+    [Fact]
+    public void With_the_first_switch_off_nothing_is_admitted_and_the_payload_is_not_even_read()
+    {
+        foreach (var payload in new[] { Payload("AddAddress", address: "m.jones@example.com"), "{ not json", null, Payload("GrantAccess", accessKind: "FullAccess", trustee: Holder) })
+        {
+            var (admitted, refusal) = ExchangeWriteGate.Admit(changesOn: false, accessOn: true, payload);
+            Assert.Null(admitted);
+            Assert.Equal(ExchangeWriteGate.SwitchedOff, refusal);
+        }
+    }
+
+    [Theory]
+    [InlineData("GrantAccess")]
+    [InlineData("RemoveAccess")]
+    [InlineData("SetForwarding")]
+    public void With_the_second_switch_off_access_and_a_forward_are_refused(string operation)
+    {
+        var payload = Payload(operation, accessKind: "FullAccess", trustee: Holder, forwardTo: "mary.elsewhere@example.com");
+
+        var (admitted, refusal) = ExchangeWriteGate.Admit(changesOn: true, accessOn: false, payload);
+        Assert.Null(admitted);
+        Assert.Equal(ExchangeWriteGate.AccessSwitchedOff, refusal);
+
+        Assert.NotNull(ExchangeWriteGate.Admit(changesOn: true, accessOn: true, payload).Payload);
+    }
+
+    [Fact]
+    public void With_the_second_switch_off_the_plain_changes_are_still_admitted()
+    {
+        Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("AddAddress", address: "m.jones@example.com")).Payload);
+        Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("SetHiddenFromAddressLists", hidden: true)).Payload);
+        Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ClearForwarding")).Payload);
+    }
+
+    private sealed class NoGuard : IExchangeAccountGuard
+    {
+        public int Asked;
+        public Task<ExchangeAccountLook> LookAsync(string mailboxId, string? holderId, CancellationToken ct)
+        {
+            Asked++;
+            return Task.FromResult(new ExchangeAccountLook(false, null, null));
+        }
+    }
+
+    private sealed class CountingShell : IExchangeOnlineShell
+    {
+        public int Calls;
+        public Task<ExchangeShellRun> RunReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken) { Calls++; return Task.FromResult(new ExchangeShellRun(false, null, false, "", "")); }
+        public Task<ExchangeShellRun> RunWriteAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken) { Calls++; return Task.FromResult(new ExchangeShellRun(false, null, false, "", "")); }
+    }
+
+    [Fact]
+    public async Task The_executor_run_with_a_switch_that_cannot_be_read_refuses_and_touches_nothing()
+    {
+        // Not a connection string at all: every read of the setting throws at once, which the switch reads as off.
+        var settings = new SystemConfigurationService(new SystemConfigurationRepository(new DatabaseConfig { ConnectionString = "this is not a connection string" }));
+        var writeSwitch = new ExchangeOnlineWriteSwitch(settings, new OpenAccessState(null!, NullLogger<OpenAccessState>.Instance), NullLogger<ExchangeOnlineWriteSwitch>.Instance);
+        var shell = new CountingShell();
+        var guard = new NoGuard();
+        // No credential store and no repositories: reaching for any of them would throw, and the message would differ.
+        var executor = new ExchangeAgentWriteExecutor(null!, null!, null!, writeSwitch, shell, guard, NullLoggerFactory.Instance);
+
+        var (ok, message) = await executor.ExecuteAsync(Guid.NewGuid(), Payload("GrantAccess", accessKind: "FullAccess", trustee: Holder), CancellationToken.None);
+
+        Assert.False(ok);
+        Assert.Equal(ExchangeWriteGate.SwitchedOff, message);
+        Assert.Equal(0, shell.Calls);
+        Assert.Equal(0, guard.Asked);
+        Assert.Null(executor.LastResultJson);
+    }
+
+    // ─── whose mailbox it is ──────────────────────────────────────────────
+
+    [Fact]
+    public void An_administrators_mailbox_is_never_changed_and_an_account_Entra_does_not_know_is_refused()
+    {
+        Assert.Equal(ExchangeWriteGate.NoDirectory, ExchangeWriteGate.CheckMailboxAccount(null));
+        Assert.Contains("holds an admin role", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", HoldsAdminRole: true, InAdminRoleGroup: false)));
+        Assert.Contains("group that can be given admin roles", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, InAdminRoleGroup: true)));
+        Assert.Contains("synced from on-premises", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, false, SyncedFromOnPremises: true)));
+        Assert.Null(ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, false)));
+        // A shared mailbox's own account is switched off: that is no reason to refuse it.
+        Assert.Null(ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Sales", false, false, false, Enabled: false)));
+    }
+
+    [Fact]
+    public void A_mailbox_is_given_only_to_an_enabled_member_user()
+    {
+        Assert.Contains("no such user was found", ExchangeWriteGate.CheckHolder(null));
+        Assert.Contains("guest", ExchangeWriteGate.CheckHolder(new EntraDirectoryWriter.OwnerFacts("Guest", Enabled: true, IsMember: false)));
+        Assert.Contains("switched-off", ExchangeWriteGate.CheckHolder(new EntraDirectoryWriter.OwnerFacts("Mary Jones", Enabled: false, IsMember: true)));
+        Assert.Null(ExchangeWriteGate.CheckHolder(new EntraDirectoryWriter.OwnerFacts("Mary Jones", true, true)));
+    }
+
+    [Fact]
+    public void The_account_is_checked_after_the_switches_and_before_the_ceiling_and_before_Exchange_is_reached()
+    {
+        var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs").Replace("\r\n", "\n");
+        var body = executor[executor.IndexOf("public async Task<(bool Success, string Message)> ExecuteAsync", StringComparison.Ordinal)..];
+
+        var admit = body.IndexOf("ExchangeWriteGate.Admit(changes, access, payloadJson)", StringComparison.Ordinal);
+        var credential = body.IndexOf("_credentialMap.GetTenantIdByNameAsync(connection)", StringComparison.Ordinal);
+        var systemType = body.IndexOf("string.Equals(mapped.SystemType, ExchangeOnlineAdapter.Type, StringComparison.OrdinalIgnoreCase)", StringComparison.Ordinal);
+        var look = body.IndexOf("await _guard.LookAsync(mailbox, op == ExchangeWriteGate.GrantAccess ? payload.TrusteeObjectGuid : null, ct)", StringComparison.Ordinal);
+        var unread = body.IndexOf("return Refuse(commandId, op, mailbox, connection, asked, ExchangeWriteGate.DirectoryUnread);", StringComparison.Ordinal);
+        var ceiling = body.IndexOf("if (ExchangeWriteGate.IsHandover(op) && !HandoverCeiling.TryTake(DateTime.UtcNow))", StringComparison.Ordinal);
+        var writer = body.IndexOf("ExchangeOnlineMailboxWriter.Create(", StringComparison.Ordinal);
+
+        Assert.True(admit > 0 && admit < credential && credential < systemType && systemType < look && look < unread && unread < ceiling && ceiling < writer);
+        // Only one place builds a writer, and only one reads the switch.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, @"ExchangeOnlineMailboxWriter\.Create\("));
+        // What Exchange itself said goes to the log, never into the answer: the answer is the writer's fixed sentence.
+        Assert.Contains("return (false, \"ApplyExchangeWrite: \" + said);", body);
+        Assert.DoesNotContain("+ result.Detail", body);
+        Assert.DoesNotContain("payloadJson", body[(admit + 60)..]);
+    }
+
+    [Fact]
+    public void The_audit_line_says_what_was_asked_for()
+    {
+        T P<T>(Func<ApplyExchangeWritePayload, T> read, string json) => read(ExchangeWriteGate.Parse(json).Payload!);
+        Assert.Equal("address m.jones@example.com", P(ExchangeWriteGate.AuditDetail, Payload("AddAddress", address: "m.jones@example.com")));
+        Assert.Equal("hidden", P(ExchangeWriteGate.AuditDetail, Payload("SetHiddenFromAddressLists", hidden: true)));
+        Assert.Equal("to mary.elsewhere@example.com, no copy kept", P(ExchangeWriteGate.AuditDetail, Payload("SetForwarding", forwardTo: "mary.elsewhere@example.com", keepCopy: false)));
+        Assert.Equal("SendAs for " + Holder, P(ExchangeWriteGate.AuditDetail, Payload("GrantAccess", accessKind: "SendAs", trustee: Holder)));
+    }
+
+    [Fact]
+    public void Both_switches_are_off_until_set_and_off_while_portal_sign_in_is_off()
+    {
+        var source = Source("src/Conduit.Web/Services/ExchangeOnlineWriteSwitch.cs");
+
+        Assert.Contains("if (_openAccess.IsEnabled) return (false, false);", source);
+        Assert.Contains("return (changes, changes && ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccessKey)));", source);
+        // A setting that cannot be read is off, not on.
+        Assert.Contains("return (false, false);\n        }\n    }", source.Replace("\r\n", "\n"));
+        // Moving the first either way leaves the second off: it never comes back without being chosen again.
+        Assert.Contains("        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccessKey)))\n            await SetAccessAsync(false, changedBy);", source.Replace("\r\n", "\n"));
+        Assert.DoesNotContain("if (!enabled && ScriptRunSwitch.IsOn", source);
+        Assert.Equal("ExchangeOnlineWrites.Enabled", ExchangeOnlineWriteSwitch.Key);
+        Assert.Equal("ExchangeOnlineWrites.Access.Enabled", ExchangeOnlineWriteSwitch.AccessKey);
+    }
+
+    [Fact]
+    public void The_refusals_for_a_switch_that_is_off_say_where_it_is_switched_on()
+    {
+        Assert.Contains("under Configuration, General", ExchangeWriteGate.SwitchedOff);
+        Assert.Contains("under Configuration, General", ExchangeWriteGate.AccessSwitchedOff);
+        Assert.StartsWith("ApplyExchangeWrite: refused: ", ExchangeWriteGate.SwitchedOff);
+    }
+
+    [Fact]
+    public void The_job_server_dispatches_the_command_to_the_executor_and_sends_back_the_mailbox_afterwards()
+    {
+        var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs");
+        Assert.Contains("private const string CommandApplyExchangeWrite = ExchangeWriteGate.CommandType;", poller);
+        Assert.Contains("(success, message, resultJson) = await ApplyExchangeWriteAsync(command.Id, command.PayloadJson, ct);", poller);
+        Assert.Contains("return (ok, message, executor.LastResultJson);", poller);
+
+        var program = Source("src/Conduit.Web/Program.cs");
+        Assert.Contains("builder.Services.AddScoped<Conduit.Web.Services.ExchangeOnlineWriteSwitch>();", program);
+        Assert.Contains("builder.Services.AddScoped<Conduit.Web.Services.ExchangeAgentWriteExecutor>();", program);
+        Assert.Contains("builder.Services.AddScoped<Conduit.Web.Services.IExchangeAccountGuard, Conduit.Web.Services.EntraExchangeAccountGuard>();", program);
+    }
+
+    [Fact]
+    public void The_configuration_page_offers_both_switches_and_turning_open_access_on_switches_them_off()
+    {
+        var page = Source("src/Conduit.Web/Pages/Configuration.razor");
+        Assert.Contains("@bind:set=\"OnToggleExchangeWrites\"", page);
+        Assert.Contains("@bind:set=\"OnToggleExchangeAccess\"", page);
+        // The second cannot be switched on while the first is off.
+        Assert.Contains("disabled=\"@(exchangeWritesToggling || !exchangeWritesRead || !exchangeWritesState.Enabled)\"", page);
+        Assert.Contains("Switch open access off before switching Exchange Online mailbox changes on.", page);
+        Assert.Contains("Exchange Online mailbox changes from IdentityCenter switched off for this job server, because open access was switched on.", page);
+        Assert.Contains("resourceType: \"JobServerExchangeChanges\"", page);
+    }
+
+    private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
+        File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative));
+}

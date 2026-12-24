@@ -288,6 +288,35 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         return organization;
     }
 
+    /// <summary>
+    /// For the write path (<see cref="ExchangeOnlineMailboxWriter"/>): this connection's sign-in values and the
+    /// organisation name Exchange PowerShell needs, or the reason there are none. No warning is logged to a run
+    /// log here; the caller words the refusal.
+    /// </summary>
+    internal async Task<ExchangeShellContext> ResolveShellContextAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var session = await OpenAsync(cancellationToken);
+            var domains = new List<string>();
+            await foreach (var domain in AcceptedDomainRowsAsync(session, new ReadTracker(), cancellationToken))
+                if (ExchangeOnlineMapping.DomainNameOf(domain) is { } name) domains.Add(name);
+            var organization = ExchangeOnlineShellReads.OrganizationOf(domains);
+            return new ExchangeShellContext(session.Credentials, organization, domains,
+                organization is null ? "The organisation's own sign-in domain was not among its accepted domains." : null);
+        }
+        catch (ExchangeReadException ex)
+        {
+            // This connector's own sentence (sign-in refused, read refused): safe to show.
+            return new ExchangeShellContext(null, null, Array.Empty<string>(), ex.Message);
+        }
+        catch (InvalidOperationException ex)
+        {
+            _logger.LogWarning(ex, "The Exchange Online connection could not be opened for a change.");
+            return new ExchangeShellContext(null, null, Array.Empty<string>(), "This connection has no complete sign-in.");
+        }
+    }
+
     private async Task<IReadOnlyList<AccessGrant>?> ReadAccessGrantsAsync(
         Session session, List<JsonElement> mailboxes, ReadTracker tracker, CancellationToken cancellationToken)
     {

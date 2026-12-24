@@ -48,6 +48,8 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     private const string CommandApplyIntuneAction = "ApplyIntuneAction";
     private const string CommandApplyScimWrite = "ApplyScimWrite";
     private const string CommandApplyEntraWrite = "ApplyEntraWrite";
+    // EXCHANGE-ONLINE-WRITE-01: a change to an Exchange Online mailbox, behind this job server's own switch.
+    private const string CommandApplyExchangeWrite = ExchangeWriteGate.CommandType;
     private const string CommandCreateAdAccount = "CreateAdAccount";
     private const string CommandBrowseContainers = "BrowseContainers";
     private const string CommandEvaluateDynamicGroup = "EvaluateDynamicGroup";
@@ -558,6 +560,10 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         {
             (success, message) = await ApplyEntraWriteAsync(command.Id, command.PayloadJson, ct);
         }
+        else if (string.Equals(command.CommandType, CommandApplyExchangeWrite, StringComparison.OrdinalIgnoreCase))
+        {
+            (success, message, resultJson) = await ApplyExchangeWriteAsync(command.Id, command.PayloadJson, ct);
+        }
         else if (string.Equals(command.CommandType, CommandApplyScimWrite, StringComparison.OrdinalIgnoreCase))
         {
             (success, message) = await ApplyScimWriteAsync(command.Id, command.PayloadJson, ct);
@@ -755,6 +761,20 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.EntraAgentWriteExecutor>();
         return await executor.ExecuteAsync(commandId, payloadJson, ct);
+    }
+
+    /// <summary>
+    /// ApplyExchangeWrite: a thin shim. The switch, the allow-list, every refusal and the write are
+    /// ExchangeAgentWriteExecutor's, resolved from a per-command scope. The mailbox as Exchange reported it after
+    /// the change rides back on the completion body, so IdentityCenter records what was written and not what it
+    /// asked for. The payload is never logged here.
+    /// </summary>
+    private async Task<(bool Success, string Message, string? ResultJson)> ApplyExchangeWriteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
+    {
+        using var scope = _scopeFactory.CreateScope();
+        var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.ExchangeAgentWriteExecutor>();
+        var (ok, message) = await executor.ExecuteAsync(commandId, payloadJson, ct);
+        return (ok, message, executor.LastResultJson);
     }
 
     /// <summary>

@@ -9,14 +9,19 @@ using System.Threading.Tasks;
 namespace Conduit.Connectors.ExchangeOnline;
 
 /// <summary>
-/// Runs the connector's ONE fixed script (<see cref="ExchangeOnlineShellScript.Text"/>) in Windows PowerShell and
-/// hands back what it printed. The host supplies it (Conduit's one shared PowerShell runner); a test supplies
-/// recorded output. There is deliberately no script parameter: an implementation passes the constant itself, so
-/// nothing that travels through this interface can ever become script.
+/// Runs one of the connector's TWO fixed scripts in Windows PowerShell and hands back what it printed: the read
+/// script (<see cref="ExchangeOnlineShellScript.Text"/>) or the write script
+/// (<see cref="ExchangeOnlineWriteScript.Text"/>). The host supplies it (Conduit's one shared PowerShell runner); a
+/// test supplies recorded output. There is deliberately no script parameter: an implementation passes each
+/// constant itself, so nothing that travels through this interface can ever become script, and a read can never
+/// reach the script that changes things.
 /// </summary>
 public interface IExchangeOnlineShell
 {
     Task<ExchangeShellRun> RunReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken);
+
+    /// <summary>Runs the write script. Only <see cref="ExchangeOnlineMailboxWriter"/> calls this.</summary>
+    Task<ExchangeShellRun> RunWriteAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken);
 }
 
 public sealed record ExchangeShellRun(bool Started, string? StartError, bool TimedOut, string StdOut, string StdErr);

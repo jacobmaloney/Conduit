@@ -653,6 +653,10 @@ builder.Services.AddScoped<Conduit.Web.Services.IntuneAgentActionExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraWriteSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneActionSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraAgentWriteExecutor>();
+// EXCHANGE-ONLINE-WRITE-01: mailbox changes from IdentityCenter, off until switched on here.
+builder.Services.AddScoped<Conduit.Web.Services.ExchangeOnlineWriteSwitch>();
+builder.Services.AddScoped<Conduit.Web.Services.IExchangeAccountGuard, Conduit.Web.Services.EntraExchangeAccountGuard>();
+builder.Services.AddScoped<Conduit.Web.Services.ExchangeAgentWriteExecutor>();
 // ApplyScimWrite executor — validates + allow-lists an IC-routed lifecycle change to one
 // SCIM user (enable/disable, replace attributes through a closed name map, set manager)
 // and drives ScimSink's PatchOp writes; ALL SCIM HTTP stays in the connector. Scoped: it
