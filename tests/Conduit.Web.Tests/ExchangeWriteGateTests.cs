@@ -340,10 +340,37 @@ public class ExchangeWriteGateTests
 
         // The guard asks about eligibility in the account's own directory, and one unreadable connection does not stop another.
         var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs");
-        Assert.Contains("var removal = await directory.GetRemovalFactsAsync(mailboxId, ct);", executor);
-        Assert.Contains("return new ExchangeAccountLook(true, account, holder, removal.EligibleForRole);", executor);
+        Assert.Contains("eligible = (await directory.GetRemovalFactsAsync(mailboxId, ct)).EligibleForRole;", executor);
+        Assert.Contains("return new ExchangeAccountLook(true, account, holder, eligible);", executor);
         Assert.Contains("ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)", executor);
         Assert.Contains("if (unread is not null) throw new InvalidOperationException(", executor);
+    }
+
+    [Theory]
+    [InlineData("AadPremiumLicenseRequired", true)]
+    [InlineData("aadpremiumlicenserequired", false)]
+    [InlineData("Authorization_RequestDenied", false)]
+    [InlineData("Forbidden", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Only_the_missing_licence_for_role_eligibility_counts_as_nobody_is_eligible(string? code, bool expected)
+    {
+        Assert.Equal(expected, EntraExchangeAccountGuard.NoRoleEligibilityHere(code));
+    }
+
+    [Fact]
+    public void Every_other_failure_of_the_eligibility_read_still_refuses_and_the_other_reads_are_not_excused()
+    {
+        var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs").Replace("\r\n", "\n");
+        var guard = executor[executor.IndexOf("public sealed class EntraExchangeAccountGuard", StringComparison.Ordinal)..executor.IndexOf("public sealed class ExchangeAgentWriteExecutor", StringComparison.Ordinal)];
+
+        // One excuse, on one read, for one code.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(guard, @"NoRoleEligibilityHere\(ex\.Error\?\.Code\)"));
+        Assert.Contains("catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (NoRoleEligibilityHere(ex.Error?.Code))", guard);
+        var excuse = guard.IndexOf("catch (Microsoft.Graph.Models.ODataErrors.ODataError ex)", StringComparison.Ordinal);
+        var eligibility = guard.IndexOf("directory.GetRemovalFactsAsync(mailboxId, ct)", StringComparison.Ordinal);
+        var holder = guard.IndexOf("directory.GetOwnerFactsAsync(holderId, ct)", StringComparison.Ordinal);
+        Assert.True(eligibility > 0 && eligibility < excuse && excuse < holder);
     }
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>

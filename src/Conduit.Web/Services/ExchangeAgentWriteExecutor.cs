@@ -242,6 +242,13 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
         _tenants = tenants;
     }
 
+    /// <summary>
+    /// True only for Graph's own code for "this organisation has no licence for role eligibility". With no such
+    /// licence there are no eligible role assignments to hold, so the read's refusal answers the question.
+    /// </summary>
+    public static bool NoRoleEligibilityHere(string? graphErrorCode) =>
+        string.Equals(graphErrorCode, "AadPremiumLicenseRequired", StringComparison.Ordinal);
+
     public async Task<ExchangeAccountLook> LookAsync(string mailboxId, string? holderId, CancellationToken ct)
     {
         Exception? unread = null;
@@ -265,9 +272,20 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
             }
             if (account is null) continue;
             // From here on this IS the account's directory: any read that fails throws, and the caller refuses.
-            var removal = await directory.GetRemovalFactsAsync(mailboxId, ct);
+            bool eligible;
+            try
+            {
+                eligible = (await directory.GetRemovalFactsAsync(mailboxId, ct)).EligibleForRole;
+            }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (NoRoleEligibilityHere(ex.Error?.Code))
+            {
+                // First live run: an organisation without the licence for role eligibility is refused the whole
+                // read. That IS the answer: nobody there can be made eligible for a role. Any other failure of this
+                // read still throws, and the caller refuses.
+                eligible = false;
+            }
             var holder = holderId is null ? null : await directory.GetOwnerFactsAsync(holderId, ct);
-            return new ExchangeAccountLook(true, account, holder, removal.EligibleForRole);
+            return new ExchangeAccountLook(true, account, holder, eligible);
         }
         if (unread is not null) throw new InvalidOperationException("No Microsoft Entra connection of this job server could be read for the account.", unread);
         return new ExchangeAccountLook(false, null, null);
