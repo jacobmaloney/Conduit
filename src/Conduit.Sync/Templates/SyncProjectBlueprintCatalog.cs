@@ -406,14 +406,16 @@ public static class SyncProjectBlueprintCatalog
                     + "and configuration.",
                 "Each record names its Microsoft Entra user or group by object id; run an Entra ID project "
                     + "too so the mailbox and the person appear together.",
-                "Not read yet: full access, send-as, litigation hold, archive detail and distribution list "
-                    + "owners. Microsoft offers those only through Exchange PowerShell.",
+                "Full access and send-as are read when the connection has that box ticked: Microsoft offers "
+                    + "them only through Exchange PowerShell, so the job server needs the ExchangeOnlineManagement "
+                    + "module and the app registration the Exchange.ManageAsApp permission.",
+                "Not read yet: litigation hold, archive detail and distribution list owners.",
                 "Mailbox size and quota come from the Microsoft 365 usage project, not from this one."
             },
             ClassAdvisories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
             {
                 ["mailbox"] = "Forwarding rules need MailboxSettings.Read; without it mailboxes still arrive, marked as rules not read.",
-                ["mailboxpermission"] = "Send on behalf only, for now.",
+                ["mailboxpermission"] = "Send on behalf always; full access and send-as when the connection asks for them.",
                 ["distributionlist"] = "Members need GroupMember.Read.All; without it lists still arrive, marked as members not read."
             }
         },

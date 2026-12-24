@@ -59,12 +59,14 @@ public sealed class ExchangeOnlineSource : IConnectorSource
     private readonly IExchangeTokenSource? _fixedTokens;
     private readonly HttpMessageHandler? _handlerOverride;
     private readonly Func<TimeSpan, CancellationToken, Task>? _delay;
+    private readonly IExchangeOnlineShell? _shell;
 
-    public ExchangeOnlineSource(Guid tenantId, CredentialProtector protector, ILogger<ExchangeOnlineSource> logger)
+    public ExchangeOnlineSource(Guid tenantId, CredentialProtector protector, ILogger<ExchangeOnlineSource> logger, IExchangeOnlineShell? shell = null)
     {
         _tenantId = tenantId;
         _protector = protector;
         _logger = logger;
+        _shell = shell;
     }
 
     /// <summary>
@@ -76,13 +78,15 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         IExchangeTokenSource tokens,
         HttpMessageHandler handler,
         ILogger logger,
-        Func<TimeSpan, CancellationToken, Task>? delay = null)
+        Func<TimeSpan, CancellationToken, Task>? delay = null,
+        IExchangeOnlineShell? shell = null)
     {
         _fixedCredentials = credentials;
         _fixedTokens = tokens;
         _handlerOverride = handler;
         _logger = logger;
         _delay = delay;
+        _shell = shell;
     }
 
     public static bool IsSupportedClass(string? objectClass) =>
@@ -213,6 +217,74 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         foreach (var mailbox in mailboxes)
             foreach (var permission in ExchangeOnlineMapping.SendOnBehalfPermissions(mailbox, index))
                 yield return permission;
+
+        if (!session.Credentials.ReadMailboxAccess) yield break;
+
+        // Full access and send-as: only Exchange PowerShell answers these. Whatever stops that read, the
+        // send-on-behalf rows above have already gone out, and the class is marked cut short so the rows of an
+        // earlier complete read are never removed on the strength of a read that did not happen.
+        var grants = await ReadAccessGrantsAsync(session, mailboxes, tracker, cancellationToken);
+        if (grants is null) yield break;
+
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var grant in grants)
+        {
+            if (!index.TryGetValue(grant.MailboxId, out var mailbox)) continue;
+            index.TryGetValue(grant.Trustee, out var trustee);
+            var row = ExchangeOnlineMapping.Permission(grant.Kind, mailbox, grant.Trustee, trustee);
+            if (seen.Add(row.SourceId)) yield return row;
+        }
+    }
+
+    private async Task<IReadOnlyList<AccessGrant>?> ReadAccessGrantsAsync(
+        Session session, List<JsonElement> mailboxes, ReadTracker tracker, CancellationToken cancellationToken)
+    {
+        const string without = " Full access and send-as were not read; send on behalf was.";
+        if (_shell is null)
+        {
+            tracker.CutShort = true;
+            await WarnAsync("Exchange Online: this host cannot run Exchange PowerShell." + without);
+            return null;
+        }
+
+        string? organization;
+        try
+        {
+            var domains = new List<string>();
+            await foreach (var domain in AcceptedDomainRowsAsync(session, new ReadTracker(), cancellationToken))
+                if (ExchangeOnlineMapping.DomainNameOf(domain) is { } name) domains.Add(name);
+            organization = ExchangeOnlineAccessShell.OrganizationOf(domains);
+        }
+        catch (ExchangeReadException ex)
+        {
+            tracker.CutShort = true;
+            await WarnAsync(ex.Message + without);
+            return null;
+        }
+        if (organization is null)
+        {
+            tracker.CutShort = true;
+            await WarnAsync("Exchange Online: the organisation's own sign-in domain was not among its accepted domains." + without);
+            return null;
+        }
+
+        var ids = mailboxes.Where(m => !ExchangeOnlineMapping.IsSystemMailbox(m))
+            .Select(m => ExchangeOnlineMapping.MailboxRefOf(m)?.EntraObjectId).Where(id => id is not null).Select(id => id!).ToList();
+        if (ids.Count == 0) return Array.Empty<AccessGrant>();
+
+        var read = await ExchangeOnlineAccessShell.ReadAsync(_shell, session.Credentials, organization, ids, cancellationToken);
+        if (read.Grants is null)
+        {
+            tracker.CutShort = true;
+            await WarnAsync("Exchange Online: " + read.Failure + without);
+            return null;
+        }
+        if (read.MailboxesFailed > 0)
+        {
+            tracker.CutShort = true;
+            await WarnAsync($"Exchange Online: full access and send-as could not be read for {read.MailboxesFailed} of {ids.Count} mailbox(es); nothing is removed on this run.");
+        }
+        return read.Grants;
     }
 
     private async IAsyncEnumerable<ConnectorObject> ReadDistributionListsAsync(

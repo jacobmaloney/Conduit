@@ -35,10 +35,37 @@ internal sealed class RecordedExchange : HttpMessageHandler
     /// <summary>A test's own answer for a request; return null to fall through to the recording.</summary>
     public Func<Sent, HttpResponseMessage?>? Override { get; set; }
 
-    public static ExchangeOnlineSource Source(RecordedExchange exchange, List<TimeSpan>? waits = null) =>
-        new(new ExchangeOnlineCredentials(Tenant, "22222222-2222-2222-2222-222222222222", new string('A', 40)),
+    public const string ClientId = "22222222-2222-2222-2222-222222222222";
+
+    public static ExchangeOnlineSource Source(RecordedExchange exchange, List<TimeSpan>? waits = null, RecordedShell? shell = null, bool readAccess = false) =>
+        new(new ExchangeOnlineCredentials(Tenant, ClientId, new string('A', 40), readAccess),
             new FixedToken(), exchange, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance,
-            (wait, _) => { waits?.Add(wait); return Task.CompletedTask; });
+            (wait, _) => { waits?.Add(wait); return Task.CompletedTask; }, shell);
+
+    /// <summary>Exchange PowerShell as a recording: it keeps what it was asked to run and prints what a test gave it.</summary>
+    public sealed class RecordedShell : IExchangeOnlineShell
+    {
+        private readonly Func<string, ExchangeShellRun> _answer;
+        public RecordedShell(string stdout) : this(_ => new ExchangeShellRun(true, null, false, stdout, "")) { }
+        public RecordedShell(Func<string, ExchangeShellRun> answer) => _answer = answer;
+
+        public List<(string Input, TimeSpan Timeout)> Runs { get; } = new();
+
+        public Task<ExchangeShellRun> RunAccessReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
+        {
+            Runs.Add((standardInput, timeout));
+            return Task.FromResult(_answer(standardInput));
+        }
+    }
+
+    /// <summary>The accepted domains with the organisation's own sign-in domain among them, as a real organisation has.</summary>
+    public const string AcceptedDomainsWithSignInDomain = """
+        [
+          { "DomainName": "example.com", "DomainType": "Authoritative", "Default": true },
+          { "DomainName": "example.mail.onmicrosoft.com", "DomainType": "Authoritative", "Default": false },
+          { "DomainName": "example.onmicrosoft.com", "DomainType": "Authoritative", "Default": false }
+        ]
+        """;
 
     private sealed class FixedToken : IExchangeTokenSource
     {

@@ -17,11 +17,16 @@ namespace Conduit.Connectors.ExchangeOnline;
 /// lives in the job server's own certificate store. No secret is stored at all: the private key never leaves the
 /// store, and a thumbprint is public.
 /// </summary>
-internal sealed record ExchangeOnlineCredentials(string TenantId, string ClientId, string CertificateThumbprint);
+/// <param name="ReadMailboxAccess">
+/// The connection's own choice to also read full access and send-as, which leaves plain HTTPS for Exchange
+/// PowerShell on the job server. Off unless ticked.
+/// </param>
+internal sealed record ExchangeOnlineCredentials(string TenantId, string ClientId, string CertificateThumbprint, bool ReadMailboxAccess = false);
 
 internal static class ExchangeOnlineCredentialReader
 {
     public const string CredentialName = "exchangeonline";
+    public const string ReadMailboxAccessKey = "ReadMailboxAccess";
 
     public static async Task<ExchangeOnlineCredentials?> ReadAsync(CredentialProtector protector, Guid tenantId)
     {
@@ -51,7 +56,10 @@ internal static class ExchangeOnlineCredentialReader
             if (string.IsNullOrEmpty(tenant) || string.IsNullOrEmpty(client) || thumbprint is null) return null;
             // The organisation id goes into an address path, so only a plain GUID is ever accepted.
             if (!Guid.TryParse(tenant, out var tenantGuid)) return null;
-            return new ExchangeOnlineCredentials(tenantGuid.ToString("D"), client, thumbprint);
+            var readAccess = doc.RootElement.TryGetProperty(ReadMailboxAccessKey, out var flag)
+                && (flag.ValueKind == JsonValueKind.True
+                    || (flag.ValueKind == JsonValueKind.String && string.Equals(flag.GetString(), "true", StringComparison.OrdinalIgnoreCase)));
+            return new ExchangeOnlineCredentials(tenantGuid.ToString("D"), client, thumbprint, readAccess);
         }
         catch (JsonException)
         {

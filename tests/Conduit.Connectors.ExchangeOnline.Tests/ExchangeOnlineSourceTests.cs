@@ -264,6 +264,213 @@ public class ExchangeOnlineSourceTests
         Assert.Equal(MaryId, row.Attributes["trusteeEntraObjectId"]);
     }
 
+    // ─── full access and send-as (Exchange PowerShell) ────────────────────
+
+    private static readonly string AccessOutput =
+        "WARNING: something the module printed first\n"
+        + "{\"ok\":true,\"failed\":0,\"rows\":["
+        + $"{{\"k\":\"FullAccess\",\"m\":\"{SalesId}\",\"t\":\"NT AUTHORITY\\\\SELF\"}},"
+        + $"{{\"k\":\"FullAccess\",\"m\":\"{SalesId}\",\"t\":\"mary.jones@example.com\"}},"
+        + $"{{\"k\":\"FullAccess\",\"m\":\"{SalesId}\",\"t\":\"mary.jones@example.com\"}},"
+        + $"{{\"k\":\"FullAccess\",\"m\":\"{RoomId}\",\"t\":\"S-1-5-21-1-2-3-1105\"}},"
+        + $"{{\"k\":\"SendAs\",\"m\":\"{SalesId}\",\"t\":\"john.smith@example.com\"}},"
+        + $"{{\"k\":\"SendAs\",\"m\":\"{SalesId}\",\"t\":\"NT AUTHORITY\\\\SELF\"}},"
+        + "{\"k\":\"SendAs\",\"m\":\"99999999-9999-9999-9999-999999999999\",\"t\":\"john.smith@example.com\"},"
+        + $"{{\"k\":\"ChangeOwner\",\"m\":\"{SalesId}\",\"t\":\"john.smith@example.com\"}}"
+        + "]}\n";
+
+    private static RecordedExchange WithSignInDomain() => new()
+    {
+        Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") ? Json(AcceptedDomainsWithSignInDomain) : null
+    };
+
+    private static async Task<(List<ConnectorObject> Objects, bool Complete)> RunPermissionsAsync(
+        RecordedExchange exchange, RecordedShell? shell, bool readAccess)
+    {
+        var source = Source(exchange, shell: shell, readAccess: readAccess);
+        var result = await source.EnumerateAsync("mailboxpermission", new SyncProjectScope(), null, CancellationToken.None);
+        var objects = new List<ConnectorObject>();
+        await foreach (var obj in result.Objects) objects.Add(obj);
+        return (objects, result.WasCompleteRead());
+    }
+
+    [Fact]
+    public async Task Full_access_and_send_as_arrive_linked_beside_send_on_behalf_when_the_connection_asks_for_them()
+    {
+        var shell = new RecordedShell(AccessOutput);
+        var (objects, complete) = await RunPermissionsAsync(WithSignInDomain(), shell, readAccess: true);
+
+        Assert.True(complete);
+        Assert.Equal(3, objects.Count(o => (string)o.Attributes["permissionKind"]! == "SendOnBehalf"));
+        // A mailbox's grant to itself, a second copy of the same grant, a kind that is neither, and a mailbox the
+        // read never saw are all left out.
+        Assert.Equal(2, objects.Count(o => (string)o.Attributes["permissionKind"]! == "FullAccess"));
+        Assert.Equal(1, objects.Count(o => (string)o.Attributes["permissionKind"]! == "SendAs"));
+        Assert.Equal(6, objects.Count);
+
+        var full = One(objects, $"mailboxpermission/{SalesId}/fullaccess/{MaryId}");
+        Assert.Equal(SalesId, full.Attributes["mailboxEntraObjectId"]);
+        Assert.Equal(MaryId, full.Attributes["trusteeEntraObjectId"]);
+        Assert.Equal("Mary Jones: full access to Sales", full.Attributes["displayName"]);
+
+        var sendAs = One(objects, $"mailboxpermission/{SalesId}/sendas/{JohnId}");
+        Assert.Equal(JohnId, sendAs.Attributes["trusteeEntraObjectId"]);
+        Assert.Equal("John Smith: may send as Sales", sendAs.Attributes["displayName"]);
+
+        // A holder Exchange can only name by a security identifier (an account that is gone) is kept and says so.
+        var orphan = One(objects, $"mailboxpermission/{RoomId}/fullaccess/s-1-5-21-1-2-3-1105");
+        Assert.Equal(false, orphan.Attributes["trusteeResolved"]);
+        Assert.Equal("S-1-5-21-1-2-3-1105", orphan.Attributes["trustee"]);
+    }
+
+    [Fact]
+    public async Task The_script_is_given_its_values_as_data_and_only_real_mailboxes_to_ask_about()
+    {
+        var shell = new RecordedShell(AccessOutput);
+        await RunPermissionsAsync(WithSignInDomain(), shell, readAccess: true);
+
+        var run = Assert.Single(shell.Runs);
+        Assert.Equal(TimeSpan.FromMinutes(15), run.Timeout);
+
+        using var input = JsonDocument.Parse(run.Input);
+        Assert.Equal(ClientId, input.RootElement.GetProperty("appId").GetString());
+        Assert.Equal("example.onmicrosoft.com", input.RootElement.GetProperty("organization").GetString());
+        Assert.Equal(new string('A', 40), input.RootElement.GetProperty("thumbprint").GetString());
+        var asked = input.RootElement.GetProperty("mailboxes").EnumerateArray().Select(m => m.GetString()).ToArray();
+        Assert.Equal(new[] { JohnId, MaryId, SalesId, RoomId, VanId }, asked);   // not the service's own mailbox
+
+        // Nothing that varies is in the script itself, and the script is a compile-time constant.
+        Assert.DoesNotContain(ClientId, ExchangeOnlineAccessScript.Text);
+        Assert.DoesNotContain("example", ExchangeOnlineAccessScript.Text);
+        Assert.NotNull(typeof(ExchangeOnlineAccessScript).GetField(nameof(ExchangeOnlineAccessScript.Text))!.GetRawConstantValue());
+        // The runner interface has no way to be handed a script.
+        Assert.DoesNotContain(typeof(IExchangeOnlineShell).GetMethods().SelectMany(m => m.GetParameters()), p => p.Name!.Contains("script", StringComparison.OrdinalIgnoreCase));
+    }
+
+    [Fact]
+    public void The_script_can_only_read()
+    {
+        var script = ExchangeOnlineAccessShell.Script;
+
+        // The session loads two cmdlets and both are readers.
+        Assert.Contains("-CommandName Get-MailboxPermission,Get-RecipientPermission", script);
+
+        var cmdlets = System.Text.RegularExpressions.Regex.Matches(script, @"\b([A-Z][A-Za-z]+)-([A-Z][A-Za-z]+)\b")
+            .Select(m => m.Value).Distinct().OrderBy(c => c).ToArray();
+        Assert.Equal(new[]
+        {
+            "Connect-ExchangeOnline", "ConvertFrom-Json", "ConvertTo-Json", "Disconnect-ExchangeOnline",
+            "Get-Item", "Get-MailboxPermission", "Get-RecipientPermission", "Import-Module", "New-Object"
+        }, cmdlets);
+
+        // Its inputs come from standard input and nowhere else; nothing is ever evaluated as script.
+        Assert.Contains("[Console]::In.ReadToEnd() | ConvertFrom-Json", script);
+        Assert.DoesNotContain("Invoke-Expression", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("iex ", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("$args", script, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("$env:", script, StringComparison.OrdinalIgnoreCase);
+    }
+
+    [Fact]
+    public async Task A_connection_that_did_not_ask_never_starts_Exchange_PowerShell()
+    {
+        var shell = new RecordedShell(AccessOutput);
+        var (objects, complete) = await RunPermissionsAsync(WithSignInDomain(), shell, readAccess: false);
+
+        Assert.Empty(shell.Runs);
+        Assert.Equal(3, objects.Count);
+        Assert.True(complete);
+    }
+
+    [Theory]
+    [InlineData("{\"ok\":false,\"error\":\"The specified module 'ExchangeOnlineManagement' was not loaded because no valid module file was found in any module directory.\"}")]
+    [InlineData("{\"ok\":false,\"error\":\"UnAuthorized\"}")]
+    [InlineData("{\"ok\":false,\"error\":\"certificate-not-found\"}")]
+    [InlineData("the module wrote only this")]
+    [InlineData("")]
+    public async Task When_Exchange_PowerShell_cannot_answer_send_on_behalf_still_arrives_and_nothing_may_be_removed(string stdout)
+    {
+        var (objects, complete) = await RunPermissionsAsync(WithSignInDomain(), new RecordedShell(stdout), readAccess: true);
+
+        Assert.Equal(3, objects.Count);
+        Assert.All(objects, o => Assert.Equal("SendOnBehalf", o.Attributes["permissionKind"]));
+        Assert.False(complete);
+    }
+
+    [Fact]
+    public async Task A_run_that_times_out_or_cannot_start_or_has_no_runner_is_not_a_complete_read()
+    {
+        var timedOut = new RecordedShell(_ => new ExchangeShellRun(true, null, true, "", ""));
+        var notStarted = new RecordedShell(_ => new ExchangeShellRun(false, "no such file", false, "", ""));
+
+        Assert.False((await RunPermissionsAsync(WithSignInDomain(), timedOut, readAccess: true)).Complete);
+        Assert.False((await RunPermissionsAsync(WithSignInDomain(), notStarted, readAccess: true)).Complete);
+        var (objects, complete) = await RunPermissionsAsync(WithSignInDomain(), shell: null, readAccess: true);
+        Assert.Equal(3, objects.Count);
+        Assert.False(complete);
+    }
+
+    [Fact]
+    public async Task Mailboxes_Exchange_PowerShell_could_not_ask_about_make_the_read_incomplete_but_keep_what_was_read()
+    {
+        var shell = new RecordedShell($"{{\"ok\":true,\"failed\":2,\"rows\":{{\"k\":\"SendAs\",\"m\":\"{SalesId}\",\"t\":\"john.smith@example.com\"}}}}");
+        var (objects, complete) = await RunPermissionsAsync(WithSignInDomain(), shell, readAccess: true);
+
+        Assert.Equal(4, objects.Count);   // a list of one arrives as the one object, and is read
+        Assert.Single(objects, o => (string)o.Attributes["permissionKind"]! == "SendAs");
+        Assert.False(complete);
+    }
+
+    [Fact]
+    public async Task Without_the_organisations_sign_in_domain_Exchange_PowerShell_is_not_started()
+    {
+        // The plain recording's accepted domains hold no sign-in domain.
+        var shell = new RecordedShell(AccessOutput);
+        var (objects, complete) = await RunPermissionsAsync(new RecordedExchange(), shell, readAccess: true);
+
+        Assert.Empty(shell.Runs);
+        Assert.Equal(3, objects.Count);
+        Assert.False(complete);
+    }
+
+    [Theory]
+    [InlineData(new[] { "example.com", "example.mail.onmicrosoft.com", "example.onmicrosoft.com" }, "example.onmicrosoft.com")]
+    [InlineData(new[] { "example.com", "example.mail.onmicrosoft.com" }, null)]
+    [InlineData(new[] { "example.com" }, null)]
+    [InlineData(new[] { "bad name.onmicrosoft.com", "example.onmicrosoft.com" }, "example.onmicrosoft.com")]
+    public void The_sign_in_domain_is_the_one_Microsoft_gave_the_organisation(string[] domains, string? expected) =>
+        Assert.Equal(expected, ExchangeOnlineAccessShell.OrganizationOf(domains));
+
+    [Fact]
+    public void A_value_that_is_not_what_it_should_be_never_reaches_the_script()
+    {
+        var creds = new ExchangeOnlineCredentials(Tenant, ClientId, new string('A', 40), true);
+        Assert.Throws<ArgumentException>(() => ExchangeOnlineAccessShell.BuildInput(creds, "example.onmicrosoft.com; Remove-Mailbox x", new[] { JohnId }));
+
+        using var input = JsonDocument.Parse(ExchangeOnlineAccessShell.BuildInput(creds, "example.onmicrosoft.com", new[] { JohnId, "x' ; Remove-Mailbox y", JohnId }));
+        Assert.Equal(new[] { JohnId }, input.RootElement.GetProperty("mailboxes").EnumerateArray().Select(m => m.GetString()));
+    }
+
+    [Theory]
+    [InlineData("UnAuthorized", "Exchange.ManageAsApp")]
+    [InlineData("Module could not be correctly formed. Please run Connect-ExchangeOnline again.", "was given no commands for this app")]
+    [InlineData("AADSTS700027: The certificate is not registered", "(AADSTS700027)")]
+    [InlineData("The specified module 'ExchangeOnlineManagement' was not loaded", "module is not installed")]
+    [InlineData("Invalid provider type specified. CNG", "older key provider")]
+    [InlineData("certificate-not-found", "No certificate with that thumbprint")]
+    [InlineData("something else entirely", "Exchange PowerShell failed: something else entirely")]
+    [InlineData("", "without saying why")]
+    public void A_failure_of_Exchange_PowerShell_is_worded_for_an_administrator(string error, string expected) =>
+        Assert.Contains(expected, ExchangeOnlineAccessShell.Explain(error));
+
+    [Theory]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"ReadMailboxAccess\":true}", true)]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"ReadMailboxAccess\":\"true\"}", true)]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"ReadMailboxAccess\":false}", false)]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\"}", false)]
+    public void Reading_full_access_and_send_as_is_off_unless_the_connection_says_so(string stored, bool expected) =>
+        Assert.Equal(expected, ExchangeOnlineCredentialReader.Parse(stored)!.ReadMailboxAccess);
+
     // ─── distribution list ────────────────────────────────────────────────
 
     [Fact]
@@ -630,8 +837,10 @@ public class ExchangeOnlineSourceTests
         var adapter = new ExchangeOnlineAdapter(null!, null!);
         var fields = Assert.Single(adapter.CredentialTypes).Fields;
 
-        Assert.Equal(new[] { "TenantId", "ClientId", "CertificateThumbprint" }, fields.Select(f => f.Key));
+        Assert.Equal(new[] { "TenantId", "ClientId", "CertificateThumbprint", "ReadMailboxAccess" }, fields.Select(f => f.Key));
         Assert.DoesNotContain(fields, f => f.IsSecret);
+        Assert.True(fields.Single(f => f.Key == "ReadMailboxAccess").IsBoolean);
+        Assert.False(fields.Single(f => f.Key == "ReadMailboxAccess").IsRequired);
         Assert.True(adapter.SupportsSource);
         Assert.False(adapter.SupportsSink);
         Assert.Null(adapter.CreateSink(Guid.NewGuid()));

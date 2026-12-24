@@ -721,13 +721,19 @@
             "label": "Certificate thumbprint",
             "required": true,
             "secret": false
+          },
+          {
+            "key": "ReadMailboxAccess",
+            "label": "Also read full access and send-as",
+            "required": false,
+            "secret": false
           }
         ]
       }
     ],
     "tenantFieldRequirements": [],
     "knownLimitations": [
-      "Read-only. Full access, send-as, litigation hold, archive detail and distribution list owners are not read yet."
+      "Read-only. Full access and send-as need Exchange PowerShell on the job server. Litigation hold, archive detail and distribution list owners are not read yet."
     ],
     "testStatus": "Tested",
     "docsPath": "/docs/connectors/ExchangeOnline"

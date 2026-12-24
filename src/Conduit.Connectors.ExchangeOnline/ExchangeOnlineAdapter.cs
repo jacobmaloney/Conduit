@@ -8,7 +8,8 @@ namespace Conduit.Connectors.ExchangeOnline;
 
 /// <summary>
 /// Exchange Online, SOURCE ONLY and read-only (EXCHANGE-ONLINE-READ-01): mailboxes and their type, send-on-behalf
-/// delegates, inbox rules that forward, distribution lists with members, mail contacts and accepted domains.
+/// delegates, inbox rules that forward, distribution lists with members, mail contacts and accepted domains; and,
+/// when the connection asks for it, full access and send-as through Exchange PowerShell on the job server.
 /// Signs in as its own app registration with a certificate held in the job server's certificate store; the
 /// connection stores no secret.
 /// </summary>
@@ -49,21 +50,29 @@ public sealed class ExchangeOnlineAdapter : IConnectorAdapter
                     Key = "CertificateThumbprint", Label = "Certificate thumbprint", IsRequired = true,
                     Help = "The thumbprint of a certificate, with its private key, in the Personal store of this job server (computer or service account). Its public half is uploaded to the app registration."
                 },
+                new CredentialFieldSpec
+                {
+                    Key = ExchangeOnlineCredentialReader.ReadMailboxAccessKey, Label = "Also read full access and send-as", IsBoolean = true,
+                    Help = "Microsoft offers these two only through Exchange PowerShell. Needs the ExchangeOnlineManagement module for Windows PowerShell on this job server, and the Exchange application permission Exchange.ManageAsApp on the app registration. Read-only."
+                },
             }
         }
     };
 
     private readonly CredentialProtector _protector;
     private readonly ILoggerFactory _loggerFactory;
+    private readonly IExchangeOnlineShell? _shell;
 
-    public ExchangeOnlineAdapter(CredentialProtector protector, ILoggerFactory loggerFactory)
+    /// <param name="shell">The host's PowerShell runner, for the optional full access and send-as read. Absent in a host that has none.</param>
+    public ExchangeOnlineAdapter(CredentialProtector protector, ILoggerFactory loggerFactory, IExchangeOnlineShell? shell = null)
     {
         _protector = protector;
         _loggerFactory = loggerFactory;
+        _shell = shell;
     }
 
     public IConnectorSource? CreateSource(Guid tenantId) =>
-        new ExchangeOnlineSource(tenantId, _protector, _loggerFactory.CreateLogger<ExchangeOnlineSource>());
+        new ExchangeOnlineSource(tenantId, _protector, _loggerFactory.CreateLogger<ExchangeOnlineSource>(), _shell);
 
     public IConnectorSink? CreateSink(Guid tenantId) => null;
 }

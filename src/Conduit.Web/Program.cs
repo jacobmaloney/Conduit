@@ -483,6 +483,8 @@ builder.Services.AddScoped<Conduit.Sync.Connectors.IConnectorAdapter, Conduit.Co
 // Exchange Online: source-only, read-only reader of mailboxes, send-on-behalf, forwarding rules, distribution lists,
 // mail contacts and accepted domains (EXCHANGE-ONLINE-READ-01). Certificate sign-in; stores no secret.
 builder.Services.AddScoped<Conduit.Sync.Connectors.IConnectorAdapter, Conduit.Connectors.ExchangeOnline.ExchangeOnlineAdapter>();
+// Its optional full access / send-as read runs a fixed read-only script through the one shared PowerShell runner.
+builder.Services.AddSingleton<Conduit.Connectors.ExchangeOnline.IExchangeOnlineShell, Conduit.Web.Services.PowerShellExchangeOnlineShell>();
 builder.Services.AddScoped<Conduit.Sync.Connectors.ConnectorRegistry>();
 builder.Services.AddScoped<Conduit.Web.Services.ISourceBrowseStore, Conduit.Web.Services.SourceBrowseStore>();
 builder.Services.AddScoped<Conduit.Web.Services.SourceBrowseService>();
