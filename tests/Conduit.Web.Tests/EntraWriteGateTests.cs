@@ -65,7 +65,8 @@ public class EntraWriteGateTests
     [InlineData("AddDirectoryRoleMember")]
     [InlineData("AssignLicense")]
     [InlineData("DeleteObject")]
-    [InlineData("SetManager")]
+    [InlineData("ResetPassword")]
+    [InlineData("CreateUser")]
     [InlineData("enable")]      // the operation list is exact
     [InlineData("")]
     public void Operations_outside_the_closed_list_are_refused(string op)
@@ -613,7 +614,7 @@ public class EntraWriteGateTests
         var sw = File.ReadAllText(Path.Combine(root, "Conduit.Web", "Services", "EntraWriteSwitch.cs")).Replace("\r\n", "\n");
         Assert.Contains("return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))\n                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey));", sw);
         // Neither switch counts while portal sign-in is off, and switching the first off switches the second off with it.
-        Assert.Equal(2, sw.Split("if (_openAccess.IsEnabled) return false;").Length - 1);
+        Assert.Equal(3, sw.Split("if (_openAccess.IsEnabled) return false;").Length - 1);   // the third switch (account removal) too
         Assert.Contains("if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))\n            await SetPrivilegedAsync(false, changedBy);", sw);
     }
 

@@ -205,6 +205,40 @@
                                 <div class="mb-2">Last changed by @entraPrivilegedState.ChangedBy@(entraPrivilegedState.ChangedAtUtc is { } pAt ? string.Concat(" on ", pAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
                             }
 
+                            <p class="mt-3 mb-2">
+                                Deleting an account is a third, separate choice. With it on, this job server deletes an account that is
+                                already switched off. It never deletes an account that holds an admin role, one that can be given admin roles
+                                through a group, or one that is synced from on-premises Active Directory. Entra keeps a deleted account for
+                                30 days, and an administrator can restore it there.
+                            </p>
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="entraAccountsToggle"
+                                       @bind:get="entraAccountsState.Enabled"
+                                       @bind:set="OnToggleEntraAccounts"
+                                       disabled="@(entraWritesToggling || !entraWritesRead || !entraWritesState.Enabled)" />
+                                <label class="icb-form-check-label" for="entraAccountsToggle">
+                                    <strong>Also delete accounts</strong>
+                                </label>
+                            </div>
+                            @if (entraAccountsState.Enabled && entraWritesState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Deleting accounts is ON.</strong>
+                                        Whoever may delete an account in IdentityCenter can delete one in every Entra tenant this job server holds a credential for.
+                                    </div>
+                                </div>
+                            }
+                            else if (entraAccountsState.Enabled)
+                            {
+                                <div class="mb-2">This is set on, but does nothing while Entra changes above are off.</div>
+                            }
+                            @if (entraAccountsState.ChangedBy is not null)
+                            {
+                                <div class="mb-2">Last changed by @entraAccountsState.ChangedBy@(entraAccountsState.ChangedAtUtc is { } aAt ? string.Concat(" on ", aAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
+                            }
+
                             @if (entraWritesState.ChangedAtUtc is { } entraChangedAt)
                             {
                                 <div class="mb-0">Last changed by @(entraWritesState.ChangedBy ?? "unknown") on @entraChangedAt.ToString("u").</div>
@@ -742,6 +776,7 @@
         {
             entraWritesState = await EntraWrites.ReadAsync();
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
+            entraAccountsState = await EntraWrites.ReadAccountsAsync();
             entraWritesRead = true;
         }
         catch (Exception ex)
@@ -755,6 +790,66 @@
     }
 
     private ScriptRunSwitchState entraPrivilegedState = new(false, null, null);
+    private ScriptRunSwitchState entraAccountsState = new(false, null, null);
+
+    private async Task OnToggleEntraAccounts(bool enable)
+    {
+        if (entraWritesToggling) return;
+        entraWritesToggling = true;
+        entraWritesError = "";
+        StateHasChanged();
+        try
+        {
+            if (enable && OpenAccess.IsEnabled)
+            {
+                entraWritesError = "Portal sign-in is off (open access). Switch open access off before switching this on.";
+                return;
+            }
+            if (enable && !entraWritesState.Enabled)
+            {
+                entraWritesError = "Switch Entra changes on first.";
+                return;
+            }
+
+            var userName = await CurrentUserNameAsync();
+            var was = entraAccountsState.Enabled;
+            await EntraWrites.SetAccountsAsync(enable, userName);
+            entraAccountsState = await EntraWrites.ReadAccountsAsync();
+            if (was != enable)
+            {
+                try
+                {
+                    await Audit.LogAsync(
+                        action: enable ? "EntraAccountRemovalSwitchedOn" : "EntraAccountRemovalSwitchedOff",
+                        resourceType: "JobServerEntraChanges",
+                        resourceId: EntraWriteSwitch.AccountsKey,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: enable
+                            ? "Deleting Entra accounts from IdentityCenter switched on for this job server."
+                            : "Deleting Entra accounts from IdentityCenter switched off for this job server.",
+                        oldValue: enable ? "false" : "true",
+                        newValue: enable ? "true" : "false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to write the audit entry for the Entra account removal setting.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The Entra account removal setting could not be saved.");
+            entraWritesError = "The setting could not be saved. Check the database connection.";
+            await LoadEntraWritesAsync();
+        }
+        finally
+        {
+            entraWritesToggling = false;
+        }
+    }
 
     private async Task OnToggleEntraPrivileged(bool enable)
     {
@@ -779,6 +874,7 @@
             var was = entraPrivilegedState.Enabled;
             await EntraWrites.SetPrivilegedAsync(enable, userName);
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
+            entraAccountsState = await EntraWrites.ReadAccountsAsync();
             if (was != enable)
             {
                 try
@@ -835,6 +931,7 @@
             await EntraWrites.SetAsync(enable, userName);
             entraWritesState = await EntraWrites.ReadAsync();
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
+            entraAccountsState = await EntraWrites.ReadAccountsAsync();
             if (was != enable)
             {
                 try

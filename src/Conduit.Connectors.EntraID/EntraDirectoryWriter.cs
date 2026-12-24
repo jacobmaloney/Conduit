@@ -338,7 +338,8 @@ public sealed class EntraDirectoryWriter
     }
 
     /// <summary>What the account check needs to know about an account, read live before it is switched on or off.</summary>
-    public sealed record AccountFacts(string? DisplayName, bool HoldsAdminRole, bool InAdminRoleGroup, bool SyncedFromOnPremises = false);
+    /// <remarks><paramref name="Enabled"/> is null when Entra did not say; a check that needs it reads null as "not known to be off".</remarks>
+    public sealed record AccountFacts(string? DisplayName, bool HoldsAdminRole, bool InAdminRoleGroup, bool SyncedFromOnPremises = false, bool? Enabled = null);
 
     /// <summary>
     /// The account as Entra has it now, with every group and role it is in, directly or through another group; null
@@ -349,12 +350,14 @@ public sealed class EntraDirectoryWriter
         Require(userId, "account");
         string? name;
         bool synced;
+        bool? enabled;
         try
         {
-            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "onPremisesSyncEnabled" }, ct);
+            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "onPremisesSyncEnabled", "accountEnabled" }, ct);
             if (u is null) return null;
             name = u.DisplayName;
             synced = u.OnPremisesSyncEnabled == true;
+            enabled = u.AccountEnabled;
         }
         catch (ODataError e) when (e.ResponseStatusCode == 404)
         {
@@ -373,13 +376,41 @@ public sealed class EntraDirectoryWriter
             if (string.IsNullOrEmpty(page.OdataNextLink)) break;
             page = await _client.Users[userId].TransitiveMemberOf.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
         }
-        return new AccountFacts(name, role, roleGroup, synced);
+        return new AccountFacts(name, role, roleGroup, synced, enabled);
     }
 
     public Task SetAccountEnabledAsync(string userId, bool enabled, CancellationToken ct)
     {
         Require(userId, "account");
         return _client.Users[userId].PatchAsync(new User { AccountEnabled = enabled }, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// ENTRA-USER-MANAGER-01: makes <paramref name="managerId"/> the account's manager, or clears the manager when it
+    /// is null. Clearing an account that has no manager is not an error.
+    /// </summary>
+    public async Task SetManagerAsync(string userId, string? managerId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        if (managerId is null)
+        {
+            try { await _client.Users[userId].Manager.Ref.DeleteAsync(cancellationToken: ct); }
+            catch (ODataError e) when (e.ResponseStatusCode == 404) { }
+            return;
+        }
+        Require(managerId, "manager");
+        await _client.Users[userId].Manager.Ref.PutAsync(
+            new ReferenceUpdate { OdataId = "https://graph.microsoft.com/v1.0/users/" + managerId }, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// ENTRA-USER-DELETE-01: deletes the account. Entra keeps a deleted account for 30 days, during which an
+    /// administrator can restore it there; this writer never removes it for good.
+    /// </summary>
+    public Task DeleteUserAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        return _client.Users[userId].DeleteAsync(cancellationToken: ct);
     }
 
     // The Graph properties this writer will patch. The executor's gate maps and checks the names IdentityCenter

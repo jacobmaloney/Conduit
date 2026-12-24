@@ -20,6 +20,13 @@ public sealed class EntraWriteSwitch
     public const string PrivilegedKey = "EntraWrites.Privileged.Enabled";
     public const string PrivilegedLastChangeKey = "EntraWrites.Privileged.Enabled.LastChange";
 
+    /// <summary>
+    /// The third switch: removing an account. Off on its own until an administrator here switches it on, and it does
+    /// nothing while the first switch is off. Kept apart because taking an account away is not an everyday change.
+    /// </summary>
+    public const string AccountsKey = "EntraWrites.Accounts.Enabled";
+    public const string AccountsLastChangeKey = "EntraWrites.Accounts.Enabled.LastChange";
+
     private readonly SystemConfigurationService _configuration;
     private readonly OpenAccessState _openAccess;
     private readonly ILogger<EntraWriteSwitch> _logger;
@@ -65,6 +72,39 @@ public sealed class EntraWriteSwitch
         }
     }
 
+    /// <summary>True only when the first and the third switch are both on. False when either cannot be read.</summary>
+    public async Task<bool> IsAccountsEnabledAsync()
+    {
+        try
+        {
+            if (_openAccess.IsEnabled) return false;
+            return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))
+                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The Entra account removal setting could not be read; removing accounts is treated as switched off.");
+            return false;
+        }
+    }
+
+    /// <summary>For the page: the third switch's own stored position.</summary>
+    public async Task<ScriptRunSwitchState> ReadAccountsAsync()
+    {
+        var enabled = ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey));
+        var (by, at) = ScriptRunSwitch.ParseLastChange(await _configuration.GetAsync(AccountsLastChangeKey));
+        return new ScriptRunSwitchState(enabled, by, at);
+    }
+
+    public async Task SetAccountsAsync(bool enabled, string changedBy)
+    {
+        await _configuration.SetAsync(AccountsKey, enabled ? "true" : "false", "Boolean",
+            "Delete an account in Microsoft Entra when IdentityCenter asks, when true.");
+        await _configuration.SetAsync(AccountsLastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
+            "Who last switched Entra account removal on or off on this job server, and when.");
+        _logger.LogWarning("Entra account removal from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
+    }
+
     /// <summary>For the page: the second switch's own stored position.</summary>
     public async Task<ScriptRunSwitchState> ReadPrivilegedAsync()
     {
@@ -101,5 +141,7 @@ public sealed class EntraWriteSwitch
         // privileged changes back without somebody choosing them again.
         if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))
             await SetPrivilegedAsync(false, changedBy);
+        if (!enabled && ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))
+            await SetAccountsAsync(false, changedBy);
     }
 }

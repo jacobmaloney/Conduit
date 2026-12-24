@@ -80,6 +80,10 @@ public sealed class EntraAgentWriteExecutor
         if (EntraWriteGate.IsPrivileged(op) && !await _switch.IsPrivilegedEnabledAsync())
             return (false, EntraWriteGate.PrivilegedSwitchedOff);
 
+        // (A) The third switch, for taking an account away.
+        if (EntraWriteGate.IsAccountRemoval(op) && !await _switch.IsAccountsEnabledAsync())
+            return (false, EntraWriteGate.AccountsSwitchedOff);
+
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
         var noMapping = $"ApplyEntraWrite: No Conduit credential mapping for source connection '{connection}'. Run a sync from this connection to register it.";
@@ -192,6 +196,52 @@ public sealed class EntraAgentWriteExecutor
                     return (true, isGroup
                         ? $"Updated {names} on the Entra group [{name}]."
                         : $"Updated {names} on the Entra account [{name}].");
+                }
+                case EntraWriteGate.OpSetManager:
+                {
+                    // (5) Read the account live: an administrator's reporting line is changed in Entra.
+                    var live = await writer.GetAccountFactsAsync(target, ct);
+                    var editRefusal = EntraWriteGate.CheckAccountEdit(live);
+                    if (editRefusal is not null)
+                    {
+                        Audit(commandId, op, target, payload.ManagerObjectGuid, tenantId.Value, "refused: " + editRefusal);
+                        return (false, editRefusal);
+                    }
+                    var managerId = string.IsNullOrWhiteSpace(payload.ManagerObjectGuid) ? null : payload.ManagerObjectGuid;
+                    string? managerName = null;
+                    if (managerId is not null)
+                    {
+                        // (5) Read who is being named: a manager is a user account of this organisation.
+                        var manager = await writer.GetOwnerFactsAsync(managerId, ct);
+                        var managerRefusal = EntraWriteGate.CheckManager(manager);
+                        if (managerRefusal is not null)
+                        {
+                            Audit(commandId, op, target, managerId, tenantId.Value, "refused: " + managerRefusal);
+                            return (false, managerRefusal);
+                        }
+                        managerName = manager!.DisplayName;
+                    }
+                    Audit(commandId, op, target, managerId, tenantId.Value, "sending");
+                    await writer.SetManagerAsync(target, managerId, ct);
+                    Audit(commandId, op, target, managerId, tenantId.Value, "accepted by Entra");
+                    return (true, managerId is null
+                        ? $"Cleared the manager of the Entra account [{live!.DisplayName}]."
+                        : $"Set the manager of the Entra account [{live!.DisplayName}] to [{managerName}].");
+                }
+                case EntraWriteGate.OpDeleteUser:
+                {
+                    // (A) Read the account live: never an administrator's, never one that is still switched on.
+                    var live = await writer.GetAccountFactsAsync(target, ct);
+                    var deleteRefusal = EntraWriteGate.CheckAccountDelete(live);
+                    if (deleteRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + deleteRefusal);
+                        return (false, deleteRefusal);
+                    }
+                    Audit(commandId, op, target, null, tenantId.Value, "sending");
+                    await writer.DeleteUserAsync(target, ct);
+                    Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                    return (true, $"Deleted the Entra account [{live!.DisplayName}]. Entra keeps it for 30 days, and it can be restored there.");
                 }
                 case EntraWriteGate.OpAddOwner:
                 case EntraWriteGate.OpRemoveOwner:
@@ -308,6 +358,44 @@ public static class EntraWriteGate
     public const string OpAddMember = "AddGroupMember";
     public const string OpRemoveMember = "RemoveGroupMember";
     public const string OpSetAttributes = "SetAttributes";
+
+    /// <summary>ENTRA-USER-MANAGER-01: who an account reports to. An everyday change, like its other details.</summary>
+    public const string OpSetManager = "SetManager";
+
+    /// <summary>ENTRA-USER-DELETE-01: runs only while the third switch is on.</summary>
+    public const string OpDeleteUser = "DeleteUser";
+
+    public static bool IsAccountRemoval(string operation) => operation == OpDeleteUser;
+
+    /// <summary>What IdentityCenter is told while the third switch is off.</summary>
+    public const string AccountsSwitchedOff =
+        "ApplyEntraWrite: this job server does not delete accounts yet. An administrator switches that on in Conduit, under Configuration, General.";
+
+    /// <summary>The live check of the account being named as a manager. Null when it may be; otherwise the refusal.</summary>
+    public static string? CheckManager(EntraDirectoryWriter.OwnerFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: a manager must be a user account in this organisation, and no such user was found.";
+        if (!live.IsMember) return "ApplyEntraWrite: refused: a guest is not made a manager from here.";
+        return null;
+    }
+
+    /// <summary>
+    /// The live account check before an account is deleted. Null when it may be; otherwise the refusal. An account
+    /// that is still switched on is refused: switching it off first is the step that shows nobody is using it.
+    /// </summary>
+    public static string? CheckAccountDelete(EntraDirectoryWriter.AccountFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        if (live.HoldsAdminRole)
+            return "ApplyEntraWrite: refused: this account holds an admin role. An administrator's account is deleted in Microsoft Entra.";
+        if (live.InAdminRoleGroup)
+            return "ApplyEntraWrite: refused: this account is in a group that can be given admin roles. It is deleted in Microsoft Entra.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this account is synced from on-premises Active Directory; delete it there.";
+        if (live.Enabled != false)
+            return "ApplyEntraWrite: refused: this account is still switched on. Switch it off first, then delete it.";
+        return null;
+    }
 
     // The privileged five. They run only while the second switch is on.
     public const string OpAddOwner = "AddOwner";
@@ -491,7 +579,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -582,6 +670,14 @@ public static class EntraWriteGate
         {
             return (null, $"ApplyEntraWrite: {op} applies to a user account, not to '{p.ObjectClass}'.");
         }
+        else if (op == OpSetManager && !string.IsNullOrWhiteSpace(p.ManagerObjectGuid))
+        {
+            // An absent or empty manager clears it; anything else must be a well-formed id of another account.
+            if (!EntraDirectoryWriter.IsValidId(p.ManagerObjectGuid))
+                return (null, "ApplyEntraWrite: managerObjectGuid is not a valid id.");
+            if (string.Equals(p.ManagerObjectGuid, p.ObjectGuid, StringComparison.OrdinalIgnoreCase))
+                return (null, "ApplyEntraWrite: an account cannot be its own manager.");
+        }
         return (p, null);
     }
 
@@ -636,6 +732,9 @@ public sealed class ApplyEntraWritePayload
     /// <summary>AddOwner, RemoveOwner: the Entra object id of the owner.</summary>
     [JsonPropertyName("ownerObjectGuid")] public string? OwnerObjectGuid { get; set; }
     [JsonPropertyName("ownerDisplayName")] public string? OwnerDisplayName { get; set; }
+    /// <summary>SetManager: the Entra object id of the manager; absent or empty clears the manager.</summary>
+    [JsonPropertyName("managerObjectGuid")] public string? ManagerObjectGuid { get; set; }
+    [JsonPropertyName("managerDisplayName")] public string? ManagerDisplayName { get; set; }
     /// <summary>RemoveCredential: the key id of the client secret to remove. Never a secret's value.</summary>
     [JsonPropertyName("keyId")] public string? KeyId { get; set; }
     /// <summary>UpdateOAuthGrantScopes: the scopes the consent is to keep, separated by spaces.</summary>
