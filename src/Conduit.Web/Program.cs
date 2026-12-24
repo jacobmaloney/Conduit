@@ -646,6 +646,7 @@ builder.Services.AddScoped<Conduit.Web.Services.ScriptRunExecutor>(sp => new Con
 builder.Services.AddScoped<Conduit.Web.Services.AwsAgentWriteExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneAgentActionExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraWriteSwitch>();
+builder.Services.AddScoped<Conduit.Web.Services.IntuneActionSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraAgentWriteExecutor>();
 // ApplyScimWrite executor — validates + allow-lists an IC-routed lifecycle change to one
 // SCIM user (enable/disable, replace attributes through a closed name map, set manager)

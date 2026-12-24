@@ -201,4 +201,52 @@ public class IntuneActionGateTests
         Assert.Null(IntuneActionGate.CheckTarget(IntuneActionGate.OpSync, null, null));
         Assert.Null(IntuneActionGate.CheckTarget(IntuneActionGate.OpRestart, null, null));
     }
+    // INTUNE-ACTION-SWITCH-01: this job server's own switches. Before them, a credential stored for reading a tenant
+    // started acting on that tenant's devices the moment IdentityCenter could send a command: nothing here chose it.
+    [Theory]
+    [InlineData(IntuneActionGate.OpSync)]
+    [InlineData(IntuneActionGate.OpRestart)]
+    [InlineData(IntuneActionGate.OpRetire)]
+    [InlineData(IntuneActionGate.OpWipe)]
+    [InlineData(IntuneActionGate.OpSetGroupTag)]
+    public void With_device_actions_switched_off_every_operation_is_refused_whatever_the_second_switch_says(string operation)
+    {
+        Assert.Equal(IntuneActionGate.ActionsOffRefusal, IntuneActionGate.SwitchRefusal(operation, actionsOn: false, irreversibleOn: false));
+        Assert.Equal(IntuneActionGate.ActionsOffRefusal, IntuneActionGate.SwitchRefusal(operation, actionsOn: false, irreversibleOn: true));
+    }
+
+    [Theory]
+    [InlineData(IntuneActionGate.OpRetire)]
+    [InlineData(IntuneActionGate.OpWipe)]
+    [InlineData(IntuneActionGate.OpSetGroupTag)]
+    public void Retire_wipe_and_the_group_tag_need_the_second_switch_as_well(string operation)
+    {
+        Assert.Equal(IntuneActionGate.IrreversibleOffRefusal, IntuneActionGate.SwitchRefusal(operation, actionsOn: true, irreversibleOn: false));
+        Assert.Null(IntuneActionGate.SwitchRefusal(operation, actionsOn: true, irreversibleOn: true));
+    }
+
+    [Theory]
+    [InlineData(IntuneActionGate.OpSync)]
+    [InlineData(IntuneActionGate.OpRestart)]
+    public void A_check_in_and_a_restart_need_the_first_switch_only(string operation)
+    {
+        Assert.Null(IntuneActionGate.SwitchRefusal(operation, actionsOn: true, irreversibleOn: false));
+    }
+
+    [Fact]
+    public void The_executor_asks_the_switches_before_it_reads_a_credential()
+    {
+        var source = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "IntuneAgentActionExecutor.cs"));
+        var gate = source.IndexOf("IntuneActionGate.SwitchRefusal(op, actionsOn, irreversibleOn)", System.StringComparison.Ordinal);
+        var credential = source.IndexOf("_credentialMap.GetTenantIdByNameAsync(connection)", System.StringComparison.Ordinal);
+        Assert.True(gate > 0 && credential > gate, "the switch is asked first");
+        // Unreadable, absent or open access: off. The second is never on while the first is off.
+        var sw = System.IO.File.ReadAllText(System.IO.Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "IntuneActionSwitch.cs"));
+        Assert.Contains("if (_openAccess.IsEnabled) return (false, false);", sw);
+        Assert.Contains("return (actions, actions && ScriptRunSwitch.IsOn(await _configuration.GetAsync(IrreversibleKey)));", sw);
+        Assert.Contains("return (false, false);", sw[sw.IndexOf("catch (Exception ex)", System.StringComparison.Ordinal)..]);
+    }
+
+    private static string RepoRoot([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        System.IO.Path.GetFullPath(System.IO.Path.Combine(System.IO.Path.GetDirectoryName(here)!, "..", ".."));
 }

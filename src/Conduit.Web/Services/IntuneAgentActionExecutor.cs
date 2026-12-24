@@ -12,6 +12,9 @@ namespace Conduit.Web.Services;
 /// <see cref="IntuneDeviceWriter"/>; this class owns the trust boundary. IdentityCenter is a separate trust domain:
 /// nothing in the payload is taken on faith, and no credential or tenant id is ever carried in it.
 ///
+///   0  This job server's own switches (<see cref="IntuneActionSwitch"/>): every action is refused until an
+///      administrator here switches device actions on, and retire, wipe and the group tag until the SECOND switch
+///      is on as well. Read for every command; never set from IdentityCenter.
 ///   1  Strict typed parse; over 16 KB fails; schemaVersion must be 1.
 ///   2  Closed operation list: SyncDevice, RestartDevice, RetireDevice, WipeDevice, SetAutopilotGroupTag.
 ///   3  Retire, wipe and the Autopilot group tag need privileged == true, a marker IdentityCenter sets only after its
@@ -31,17 +34,20 @@ public sealed class IntuneAgentActionExecutor
     private readonly CredentialProtector _protector;
     private readonly SinkConnectionCredentialMapRepository _credentialMap;
     private readonly TenantRepository _tenants;
+    private readonly IntuneActionSwitch _switch;
     private readonly ILogger<IntuneAgentActionExecutor> _logger;
 
     public IntuneAgentActionExecutor(
         CredentialProtector protector,
         SinkConnectionCredentialMapRepository credentialMap,
         TenantRepository tenants,
+        IntuneActionSwitch actionSwitch,
         ILogger<IntuneAgentActionExecutor> logger)
     {
         _protector = protector;
         _credentialMap = credentialMap;
         _tenants = tenants;
+        _switch = actionSwitch;
         _logger = logger;
     }
 
@@ -51,6 +57,15 @@ public sealed class IntuneAgentActionExecutor
         var (payload, refusal) = IntuneActionGate.Parse(payloadJson);
         if (payload is null) return (false, refusal!);
         var op = payload.Operation!;
+
+        // (0) This job server's own switches, before any credential is read or any call is made.
+        var (actionsOn, irreversibleOn) = await _switch.ReadPositionsAsync();
+        if (IntuneActionGate.SwitchRefusal(op, actionsOn, irreversibleOn) is { } switchedOff)
+        {
+            if (IntuneActionGate.NeedsPrivilegedMarker(op))
+                _logger.LogWarning("INTUNE PRIVILEGED ACTION command {CommandId}: {Operation} refused: switched off on this job server.", commandId, op);
+            return (false, switchedOff);
+        }
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -156,6 +171,22 @@ public static class IntuneActionGate
 
     /// <summary>Needs the privileged marker: retire and wipe, and the group tag, which moves a device between policies.</summary>
     public static bool NeedsPrivilegedMarker(string operation) => IsIrreversible(operation) || operation == OpSetGroupTag;
+
+    public const string ActionsOffRefusal =
+        "ApplyIntuneAction: Intune device actions from IdentityCenter are switched off on this job server. An administrator of the job server switches them on in its Configuration.";
+    public const string IrreversibleOffRefusal =
+        "ApplyIntuneAction: retiring and wiping devices is switched off on this job server. An administrator of the job server switches it on in its Configuration.";
+
+    /// <summary>
+    /// INTUNE-ACTION-SWITCH-01: the refusal when this job server's switches do not allow the operation, or null when
+    /// they do. Nothing runs with the first switch off; retire, wipe and the group tag need the second as well.
+    /// </summary>
+    public static string? SwitchRefusal(string operation, bool actionsOn, bool irreversibleOn)
+    {
+        if (!actionsOn) return ActionsOffRefusal;
+        if (NeedsPrivilegedMarker(operation) && !irreversibleOn) return IrreversibleOffRefusal;
+        return null;
+    }
 
     /// <summary>Parses and checks a payload. Returns the payload, or null and the reason it was refused.</summary>
     public static (ApplyIntuneActionPayload? Payload, string? Refusal) Parse(string? payloadJson)

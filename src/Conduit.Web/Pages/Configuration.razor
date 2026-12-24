@@ -15,6 +15,7 @@
 @inject EnrollmentService Enrollment
 @inject ScriptRunSwitch Scripts
 @inject EntraWriteSwitch EntraWrites
+@inject IntuneActionSwitch IntuneActions
 @inject IScriptRunKey ScriptKey
 @inject AuditLogService Audit
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
@@ -211,6 +212,89 @@
                             @if (!string.IsNullOrEmpty(entraWritesError))
                             {
                                 <div class="icb-notice icb-notice-danger mt-2 mb-0" role="alert"><div class="icb-notice-body">@entraWritesError</div></div>
+                            }
+                        </div>
+                    </div>
+
+                    <!-- Intune device actions from IdentityCenter: off until an administrator switches them on, on this job server -->
+                    <div class="ic-card mb-3 @(intuneActionsState.Enabled ? "icb-card-warning" : "")">
+                        <div class="ic-card-hdr">
+                            <i class="oi oi-monitor" aria-hidden="true"></i>
+                            <span class="ic-card-hdr-title">Intune device actions from IdentityCenter</span>
+                        </div>
+                        <div class="ic-card-body">
+                            <p class="mb-3">
+                                IdentityCenter can ask this job server to act on a device Intune manages, with the credential stored here
+                                for an Entra connection. With this on, the job server asks a device to check in now, or to restart.
+                                This stays off here until an administrator switches it on, and the setting is never changed from IdentityCenter.
+                            </p>
+
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="intuneActionsToggle"
+                                       @bind:get="intuneActionsState.Enabled"
+                                       @bind:set="OnToggleIntuneActions"
+                                       disabled="@(intuneActionsToggling || !intuneActionsRead)" />
+                                <label class="icb-form-check-label" for="intuneActionsToggle">
+                                    <strong>Carry out Intune device actions from IdentityCenter on this job server</strong>
+                                </label>
+                            </div>
+
+                            @if (intuneActionsState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Intune device actions are ON.</strong>
+                                        Whoever may act on devices in IdentityCenter can ask a device to check in or restart in every Entra tenant this job server holds a credential for.
+                                    </div>
+                                </div>
+                            }
+                            else if (intuneActionsRead)
+                            {
+                                <div class="mb-2">Intune device actions are off. An action IdentityCenter sends here is refused and says so.</div>
+                            }
+
+                            <p class="mt-3 mb-2">
+                                Retiring and wiping a device are a second, separate choice, because neither can be undone. Retire removes the
+                                organization's data and unenrolls the device. Wipe erases the device. With this on, the job server also sets a
+                                device's Autopilot group tag. It checks the device's serial number against the one that was approved before it
+                                retires or wipes, and it wipes only a device Intune records as company owned.
+                            </p>
+                            <div class="icb-form-check mb-2">
+                                <input class="icb-form-switch" type="checkbox" role="switch" id="intuneIrreversibleToggle"
+                                       @bind:get="intuneIrreversibleState.Enabled"
+                                       @bind:set="OnToggleIntuneIrreversible"
+                                       disabled="@(intuneActionsToggling || !intuneActionsRead || !intuneActionsState.Enabled)" />
+                                <label class="icb-form-check-label" for="intuneIrreversibleToggle">
+                                    <strong>Also retire and wipe devices</strong>
+                                </label>
+                            </div>
+                            @if (intuneIrreversibleState.Enabled && intuneActionsState.Enabled)
+                            {
+                                <div class="icb-notice icb-notice-warning mb-2">
+                                    <i class="oi oi-warning" aria-hidden="true"></i>
+                                    <div class="icb-notice-body">
+                                        <strong>Retire and wipe are ON.</strong>
+                                        Whoever may retire or wipe devices in IdentityCenter can do so in every Entra tenant this job server holds a credential for. A wiped device cannot be brought back.
+                                    </div>
+                                </div>
+                            }
+                            else if (intuneIrreversibleState.Enabled)
+                            {
+                                <div class="mb-2">This is set on, but does nothing while Intune device actions above are off.</div>
+                            }
+                            @if (intuneIrreversibleState.ChangedBy is not null)
+                            {
+                                <div class="mb-2">Last changed by @intuneIrreversibleState.ChangedBy@(intuneIrreversibleState.ChangedAtUtc is { } iAt ? string.Concat(" on ", iAt.ToString("u")) : "").</div>
+                            }
+
+                            @if (intuneActionsState.ChangedAtUtc is { } intuneChangedAt)
+                            {
+                                <div class="mb-0">Last changed by @(intuneActionsState.ChangedBy ?? "unknown") on @intuneChangedAt.ToString("u").</div>
+                            }
+                            @if (!string.IsNullOrEmpty(intuneActionsError))
+                            {
+                                <div class="icb-notice icb-notice-danger mt-2 mb-0" role="alert"><div class="icb-notice-body">@intuneActionsError</div></div>
                             }
                         </div>
                     </div>
@@ -643,6 +727,7 @@
         await TestDatabaseConnection();
         await LoadScriptsAsync();
         await LoadEntraWritesAsync();
+        await LoadIntuneActionsAsync();
     }
 
     // Entra changes from IdentityCenter: the switch's stored position, and who moved it last
@@ -783,6 +868,97 @@
         finally
         {
             entraWritesToggling = false;
+        }
+    }
+
+    // INTUNE-ACTION-SWITCH-01: Intune device actions from IdentityCenter: both switches' stored positions.
+    private ScriptRunSwitchState intuneActionsState = new(false, null, null);
+    private ScriptRunSwitchState intuneIrreversibleState = new(false, null, null);
+    private bool intuneActionsRead;
+    private bool intuneActionsToggling;
+    private string intuneActionsError = "";
+
+    private async Task LoadIntuneActionsAsync()
+    {
+        try
+        {
+            intuneActionsState = await IntuneActions.ReadAsync();
+            intuneIrreversibleState = await IntuneActions.ReadIrreversibleAsync();
+            intuneActionsRead = true;
+        }
+        catch (Exception ex)
+        {
+            // Unread means off to the executor; the page says it could not read it and offers no switch.
+            Logger.LogWarning(ex, "The Intune device actions setting could not be read for the Configuration page.");
+            intuneActionsState = new(false, null, null);
+            intuneIrreversibleState = new(false, null, null);
+            intuneActionsRead = false;
+            intuneActionsError = "The Intune device actions setting could not be read from the database. Device actions are treated as switched off.";
+        }
+    }
+
+    private Task OnToggleIntuneActions(bool enable) => ToggleIntuneAsync(irreversible: false, enable);
+    private Task OnToggleIntuneIrreversible(bool enable) => ToggleIntuneAsync(irreversible: true, enable);
+
+    private async Task ToggleIntuneAsync(bool irreversible, bool enable)
+    {
+        if (intuneActionsToggling) return;
+        intuneActionsToggling = true;
+        intuneActionsError = "";
+        StateHasChanged();
+        try
+        {
+            // With portal sign-in off, whoever reaches this page is an administrator: neither can be switched on then.
+            if (enable && OpenAccess.IsEnabled)
+            {
+                intuneActionsError = "Portal sign-in is off (open access). Switch open access off before switching Intune device actions on.";
+                return;
+            }
+            if (irreversible && enable && !intuneActionsState.Enabled)
+            {
+                intuneActionsError = "Switch Intune device actions on first.";
+                return;
+            }
+
+            var userName = await CurrentUserNameAsync();
+            var was = irreversible ? intuneIrreversibleState.Enabled : intuneActionsState.Enabled;
+            if (irreversible) await IntuneActions.SetIrreversibleAsync(enable, userName);
+            else await IntuneActions.SetAsync(enable, userName);
+            intuneActionsState = await IntuneActions.ReadAsync();
+            intuneIrreversibleState = await IntuneActions.ReadIrreversibleAsync();
+            if (was != enable)
+            {
+                try
+                {
+                    await Audit.LogAsync(
+                        action: irreversible ? (enable ? "IntuneRetireWipeSwitchedOn" : "IntuneRetireWipeSwitchedOff")
+                                             : (enable ? "IntuneDeviceActionsSwitchedOn" : "IntuneDeviceActionsSwitchedOff"),
+                        resourceType: "JobServerIntuneActions",
+                        resourceId: irreversible ? IntuneActionSwitch.IrreversibleKey : IntuneActionSwitch.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: string.Concat(irreversible ? "Retiring and wiping Intune devices from IdentityCenter" : "Intune device actions from IdentityCenter",
+                            enable ? " switched on for this job server." : " switched off for this job server."),
+                        oldValue: enable ? "false" : "true",
+                        newValue: enable ? "true" : "false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to write the audit entry for the Intune device actions setting.");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The Intune device actions setting could not be saved.");
+            intuneActionsError = "The setting could not be saved. Check the database connection.";
+            await LoadIntuneActionsAsync();
+        }
+        finally
+        {
+            intuneActionsToggling = false;
         }
     }
 
@@ -936,6 +1112,26 @@
                     await LoadEntraWritesAsync();
                     toggleNotice = string.Concat(toggleNotice, toggleNotice.Length > 0 ? " " : "",
                         "Microsoft Entra changes from IdentityCenter were switched off too. They are not made while open access is on.");
+                }
+                // And for Intune device actions: off FIRST, and retire and wipe go off with them.
+                if ((await IntuneActions.ReadAsync()).Enabled)
+                {
+                    var userName = await CurrentUserNameAsync();
+                    await IntuneActions.SetAsync(false, userName);
+                    await Audit.LogAsync(
+                        action: "IntuneDeviceActionsSwitchedOff",
+                        resourceType: "JobServerIntuneActions",
+                        resourceId: IntuneActionSwitch.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: "Intune device actions from IdentityCenter switched off for this job server, because open access was switched on.",
+                        oldValue: "true",
+                        newValue: "false");
+                    await LoadIntuneActionsAsync();
+                    toggleNotice = string.Concat(toggleNotice, toggleNotice.Length > 0 ? " " : "",
+                        "Intune device actions from IdentityCenter were switched off too. They are not carried out while open access is on.");
                 }
             }
             await OpenAccess.SetAsync(enable);
