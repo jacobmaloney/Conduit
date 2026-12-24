@@ -3,6 +3,7 @@ using System.Linq;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading;
 using System.Threading.Tasks;
 using Azure.Core;
@@ -95,8 +96,16 @@ internal sealed class CertificateTokenSource : IExchangeTokenSource, IDisposable
 
     public async Task<string> GetTokenAsync(string scope, CancellationToken cancellationToken)
     {
-        var token = await _credential.GetTokenAsync(new TokenRequestContext(new[] { scope }), cancellationToken);
-        return token.Token;
+        try
+        {
+            var token = await _credential.GetTokenAsync(new TokenRequestContext(new[] { scope }), cancellationToken);
+            return token.Token;
+        }
+        catch (AuthenticationFailedException ex)
+        {
+            // The library's own message ends at a colon; the reason is one level down. Say it.
+            throw new ExchangeReadException(SignInFailure.Describe(ex));
+        }
     }
 
     internal static X509Certificate2 FindCertificate(string thumbprint)
@@ -127,4 +136,48 @@ internal sealed class CertificateTokenSource : IExchangeTokenSource, IDisposable
     }
 
     public void Dispose() => _certificate.Dispose();
+}
+
+/// <summary>
+/// One sentence for a sign-in Microsoft refused: its reason code, and for the codes an administrator can act
+/// on, what to do. The service's full text is not passed on (it carries trace and correlation identifiers and
+/// runs to several lines); the code is enough to look it up.
+/// </summary>
+internal static class SignInFailure
+{
+    private static readonly Regex Code = new(@"AADSTS(\d{5,7})", RegexOptions.Compiled);
+
+    public static string Describe(Exception failure)
+    {
+        for (Exception? e = failure; e is not null; e = e.InnerException)
+        {
+            var match = Code.Match(e.Message ?? string.Empty);
+            if (match.Success) return ForCode(match.Groups[1].Value);
+        }
+
+        // No service code anywhere: the innermost message that says something (a network or certificate fault).
+        string? last = null;
+        for (Exception? e = failure; e is not null; e = e.InnerException)
+            if (!string.IsNullOrWhiteSpace(e.Message)) last = e.Message;
+        var said = (last ?? failure.GetType().Name).Replace('\r', ' ').Replace('\n', ' ').Trim();
+        if (said.Length > 240) said = said[..240];
+        return $"Exchange Online: the sign-in failed before Microsoft answered. {said}";
+    }
+
+    internal static string ForCode(string code)
+    {
+        var what = code switch
+        {
+            "700027" => "This certificate is not on the app registration. Upload its public half under Certificates & secrets, or check the thumbprint.",
+            "700016" => "No application with this Application (client) ID exists in that directory. Check both IDs.",
+            "90002" or "900023" => "No directory with this Directory (tenant) ID was found. Check the ID.",
+            "7000222" or "700024" or "700030" => "The certificate is outside its validity dates, or the job server's clock is wrong.",
+            "7000215" or "7000216" => "The app registration expects a different kind of credential. This connection signs in with a certificate only.",
+            "500011" or "65001" or "7000112" or "500341" =>
+                "The app registration is disabled, or the permission or admin consent for this service is missing.",
+            "53003" => "A Conditional Access policy blocked the sign-in.",
+            _ => "Look the code up in Microsoft's sign-in error reference."
+        };
+        return $"Exchange Online: Microsoft refused the sign-in (AADSTS{code}). {what}";
+    }
 }

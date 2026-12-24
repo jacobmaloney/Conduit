@@ -177,6 +177,17 @@ internal sealed class RecordedExchange : HttpMessageHandler
               "EmailAddresses": [ "SMTP:pool.van@example.com" ],
               "PrimarySmtpAddress": "pool.van@example.com",
               "GrantSendOnBehalfTo": []
+            },
+            {
+              "Identity": "DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}",
+              "Name": "DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}",
+              "DisplayName": "Discovery Search Mailbox", "Alias": "DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}",
+              "UserPrincipalName": "DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}@example.com",
+              "ExternalDirectoryObjectId": "",
+              "RecipientType": "UserMailbox", "RecipientTypeDetails": "DiscoveryMailbox",
+              "EmailAddresses": [ "SMTP:DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}@example.com" ],
+              "PrimarySmtpAddress": "DiscoverySearchMailbox{D919BA05-46A6-415f-80AD-7E09334BB852}@example.com",
+              "GrantSendOnBehalfTo": [ "mary.jones@example.com" ]
             }
           ]
         }

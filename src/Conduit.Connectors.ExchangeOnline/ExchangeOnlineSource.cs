@@ -170,6 +170,8 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         var rulesSkipped = 0;
         await foreach (var mailbox in MailboxRowsAsync(session, tracker, cancellationToken))
         {
+            if (ExchangeOnlineMapping.IsSystemMailbox(mailbox)) continue;
+
             ForwardingRules? rules = null;
             var self = ExchangeOnlineMapping.MailboxRefOf(mailbox);
             if (!rulesRefused && self?.EntraObjectId is { } entraId)

@@ -130,6 +130,77 @@ public class ExchangeOnlineSourceTests
         Assert.False(john.Attributes.ContainsKey("forwardsOutsideTo"));
     }
 
+    [Fact]
+    public async Task A_mailbox_the_service_keeps_for_itself_is_not_reported_and_its_rules_and_delegates_are_not_read()
+    {
+        // The recording's last mailbox is the Discovery Search Mailbox, as the first real read returned it.
+        var exchange = new RecordedExchange();
+        var (mailboxes, complete) = await RunAsync(exchange, "mailbox");
+        var (permissions, _) = await RunAsync(exchange, "mailboxpermission");
+
+        Assert.True(complete);
+        Assert.Equal(5, mailboxes.Count);
+        Assert.DoesNotContain(mailboxes, o => o.SourceId.Contains("DiscoverySearchMailbox"));
+        Assert.DoesNotContain(mailboxes, o => (string?)o.Attributes["mailboxType"] == "Other");
+        Assert.DoesNotContain(permissions, o => o.SourceId.Contains("DiscoverySearchMailbox"));
+        Assert.Equal(3, permissions.Count);
+        Assert.Equal(5, exchange.Requests.Count(r => r.Uri.AbsolutePath.EndsWith("/messageRules")));
+    }
+
+    [Theory]
+    [InlineData("DiscoveryMailbox", true)]
+    [InlineData("ArbitrationMailbox", true)]
+    [InlineData("AuditLogMailbox", true)]
+    [InlineData("MonitoringMailbox", true)]
+    [InlineData("UserMailbox", false)]
+    [InlineData("SharedMailbox", false)]
+    [InlineData("RoomMailbox", false)]
+    [InlineData("SchedulingMailbox", false)]
+    public void Only_the_services_own_mailboxes_are_left_out(string details, bool system)
+    {
+        using var doc = JsonDocument.Parse($"{{\"RecipientTypeDetails\":\"{details}\"}}");
+        Assert.Equal(system, ExchangeOnlineMapping.IsSystemMailbox(doc.RootElement));
+    }
+
+    // ─── a refused sign-in says why ───────────────────────────────────────
+
+    [Fact]
+    public void A_refused_sign_in_names_the_code_and_what_to_do_and_none_of_the_services_long_text()
+    {
+        // The shape the library threw in the first real test: its own message ends at the colon.
+        var service = new InvalidOperationException(
+            "A configuration issue is preventing authentication. Original exception: AADSTS700027: The certificate with identifier used to sign the client assertion is not registered on application. Trace ID: 1b2c Correlation ID: 3d4e Timestamp: 2026-12-24");
+        var thrown = new Azure.Identity.AuthenticationFailedException("ClientCertificateCredential authentication failed: ", service);
+
+        var said = SignInFailure.Describe(thrown);
+
+        Assert.Equal(
+            "Exchange Online: Microsoft refused the sign-in (AADSTS700027). This certificate is not on the app registration. Upload its public half under Certificates & secrets, or check the thumbprint.",
+            said);
+        Assert.DoesNotContain("Trace ID", said);
+        Assert.DoesNotContain("Correlation", said);
+    }
+
+    [Theory]
+    [InlineData("AADSTS700016: Application with identifier 'x' was not found in the directory", "AADSTS700016", "Check both IDs")]
+    [InlineData("AADSTS90002: Tenant 'x' not found.", "AADSTS90002", "Directory (tenant) ID")]
+    [InlineData("AADSTS53003: Access has been blocked by Conditional Access policies.", "AADSTS53003", "Conditional Access")]
+    [InlineData("AADSTS1234567: something new", "AADSTS1234567", "Look the code up")]
+    public void Each_sign_in_code_is_named(string serviceText, string code, string advice)
+    {
+        var said = SignInFailure.Describe(new Azure.Identity.AuthenticationFailedException("failed: ", new Exception(serviceText)));
+        Assert.Contains($"({code})", said);
+        Assert.Contains(advice, said);
+    }
+
+    [Fact]
+    public void A_sign_in_that_never_reached_Microsoft_says_what_stopped_it()
+    {
+        var said = SignInFailure.Describe(new Azure.Identity.AuthenticationFailedException(
+            "ClientCertificateCredential authentication failed: ", new HttpRequestException("No such host is known.")));
+        Assert.Equal("Exchange Online: the sign-in failed before Microsoft answered. No such host is known.", said);
+    }
+
     [Theory]
     [InlineData("UserMailbox", "User")]
     [InlineData("SharedMailbox", "Shared")]

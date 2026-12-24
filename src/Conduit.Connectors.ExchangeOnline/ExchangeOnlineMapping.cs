@@ -58,7 +58,7 @@ internal static class ExchangeOnlineMapping
     public static ConnectorObject? Mailbox(JsonElement mailbox, ForwardingRules? rules, IReadOnlySet<string>? acceptedDomains)
     {
         var self = MailboxRefOf(mailbox);
-        if (self is null) return null;
+        if (self is null || IsSystemMailbox(mailbox)) return null;
 
         var attrs = Start(MailboxClass, self.Key);
         var details = Str(mailbox, "RecipientTypeDetails");
@@ -106,6 +106,16 @@ internal static class ExchangeOnlineMapping
 
         return new ConnectorObject { SourceId = SourceIdFor(MailboxClass, self.Key), ObjectClass = MailboxClass, Attributes = attrs };
     }
+
+    /// <summary>
+    /// A mailbox the service keeps for its own work (discovery search, arbitration, audit log, monitoring,
+    /// supervisory review). Nobody's mailbox and nothing an administrator manages, so it is not reported and
+    /// no rules are read for it. Seen in the first real read: the Discovery Search Mailbox.
+    /// </summary>
+    public static bool IsSystemMailbox(JsonElement mailbox) =>
+        Str(mailbox, "RecipientTypeDetails")?.Trim().ToLowerInvariant() is
+            "discoverymailbox" or "arbitrationmailbox" or "auditlogmailbox" or "auxauditlogmailbox"
+            or "monitoringmailbox" or "supervisoryreviewpolicymailbox";
 
     public static string? MailboxTypeOf(string? recipientTypeDetails) => recipientTypeDetails?.Trim().ToLowerInvariant() switch
     {
@@ -187,7 +197,7 @@ internal static class ExchangeOnlineMapping
     public static IEnumerable<ConnectorObject> SendOnBehalfPermissions(JsonElement mailbox, IReadOnlyDictionary<string, MailboxRef> index)
     {
         var self = MailboxRefOf(mailbox);
-        if (self is null) yield break;
+        if (self is null || IsSystemMailbox(mailbox)) yield break;
         foreach (var delegateName in Strings(mailbox, "GrantSendOnBehalfTo").Distinct(StringComparer.OrdinalIgnoreCase))
         {
             var typed = SmtpOf(delegateName) ?? delegateName;
