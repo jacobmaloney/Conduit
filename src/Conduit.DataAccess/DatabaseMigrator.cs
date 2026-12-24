@@ -1783,6 +1783,31 @@ FROM   steps s
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'appOwnerOrganizationId');"
             });
 
+            // SERVICE-PLAN-NAMES-01: a licensed product's service plans, added to existing Entra licence steps the
+            // same way as migration 41.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 46,
+                Name = "Licence steps map the product's service plans",
+                Description = "Adds the ServicePlans mapping to every existing Entra licence step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.ObjectClass = 'license' AND ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, 'ServicePlans', 'ServicePlans', NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + 1,
+       s.StepId
+FROM   steps s
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'ServicePlans');"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

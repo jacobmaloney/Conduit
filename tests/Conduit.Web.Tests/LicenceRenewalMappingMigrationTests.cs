@@ -76,11 +76,23 @@ public class LicenceRenewalMappingMigrationTests
     {
         // NHI-FIRST-PARTY-01: Microsoft's own applications are told from the organisation's by who owns them.
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m45 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 44 }));
+        var m45 = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 44 }).Single(m => m.Version == 45);
         Assert.Equal(45, m45.Version);
         Assert.Contains("'appOwnerOrganizationId', 'AppOwnerOrganizationId'", m45.SqlScript);
         Assert.Contains("ws.ObjectClass = 'servicePrincipal'", m45.SqlScript);
         Assert.Contains("t.SystemType = 'EntraID'", m45.SqlScript);
         Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'appOwnerOrganizationId')", m45.SqlScript);
+    }
+    [Fact]
+    public void Migration_46_adds_the_service_plans_once_to_entra_licence_steps_that_have_mappings()
+    {
+        // SERVICE-PLAN-NAMES-01: a product's service plans travel on its licence rows so IdentityCenter can name a plan id.
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m46 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 45 }));
+        Assert.Equal(46, m46.Version);
+        Assert.Contains("'ServicePlans', 'ServicePlans'", m46.SqlScript);
+        Assert.Contains("ws.ObjectClass = 'license'", m46.SqlScript);
+        Assert.Contains("t.SystemType = 'EntraID'", m46.SqlScript);
+        Assert.Contains("NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'ServicePlans')", m46.SqlScript);
     }
 }

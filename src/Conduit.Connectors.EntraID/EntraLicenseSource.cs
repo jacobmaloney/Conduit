@@ -77,7 +77,8 @@ internal sealed class EntraLicenseSource
                 TotalUnits: s.PrepaidUnits?.Enabled ?? 0,
                 ConsumedUnits: s.ConsumedUnits ?? 0,
                 WarningUnits: s.PrepaidUnits?.Warning ?? 0,
-                SuspendedUnits: s.PrepaidUnits?.Suspended ?? 0);
+                SuspendedUnits: s.PrepaidUnits?.Suspended ?? 0,
+                ServicePlans: ServicePlansWire(s.ServicePlans));
         }
 
         if (pools.Count == 0)
@@ -123,8 +124,9 @@ internal sealed class EntraLicenseSource
                         break;
                     }
                     emitted++;
-                    assignedSkus.Add(skuId);
-                    yield return WithSubscription(Build(u, skuId, pool), skuId, subscriptions);
+                    // SERVICE-PLAN-NAMES-01: the product's plan list rides on the first row of the product only.
+                    var firstOfProduct = assignedSkus.Add(skuId);
+                    yield return WithSubscription(WithServicePlans(Build(u, skuId, pool), pool, firstOfProduct), skuId, subscriptions);
                 }
                 if (capped) break;
             }
@@ -147,7 +149,38 @@ internal sealed class EntraLicenseSource
         // IdentityCenter. One pool-only row each: no user, so IdentityCenter upserts the pool and records no assignment.
         foreach (var (skuId, pool) in pools)
             if (!assignedSkus.Contains(skuId))
-                yield return WithSubscription(BuildPoolOnly(skuId, pool), skuId, subscriptions);
+                yield return WithSubscription(WithServicePlans(BuildPoolOnly(skuId, pool), pool, true), skuId, subscriptions);
+    }
+
+    /// <summary>
+    /// SERVICE-PLAN-NAMES-01: a product's service plans as one attribute, a JSON array of
+    /// {"id","name","appliesTo","status"}, so IdentityCenter can name a plan id it meets on a user (assignedPlans
+    /// shows ids only). Null when the product lists none. Microsoft's own plan names, e.g. EXCHANGE_S_STANDARD.
+    /// </summary>
+    internal static string? ServicePlansWire(IEnumerable<ServicePlanInfo>? plans)
+    {
+        if (plans is null) return null;
+        var list = new List<Dictionary<string, string>>();
+        foreach (var p in plans)
+        {
+            if (p?.ServicePlanId is not { } id) continue;
+            var item = new Dictionary<string, string>(StringComparer.Ordinal) { ["id"] = id.ToString() };
+            if (!string.IsNullOrWhiteSpace(p.ServicePlanName)) item["name"] = p.ServicePlanName!;
+            if (!string.IsNullOrWhiteSpace(p.AppliesTo)) item["appliesTo"] = p.AppliesTo!;
+            if (!string.IsNullOrWhiteSpace(p.ProvisioningStatus)) item["status"] = p.ProvisioningStatus!;
+            list.Add(item);
+        }
+        return list.Count == 0 ? null : System.Text.Json.JsonSerializer.Serialize(list);
+    }
+
+    /// <summary>
+    /// The plan list is the same for everyone who holds the product, so it travels on ONE row of each product a run
+    /// (the first assignment, or the pool-only row), not on every assignment.
+    /// </summary>
+    internal static ConnectorObject WithServicePlans(ConnectorObject o, PoolInfo pool, bool firstOfProduct)
+    {
+        if (firstOfProduct && !string.IsNullOrEmpty(pool.ServicePlans)) o.Attributes["ServicePlans"] = pool.ServicePlans;
+        return o;
     }
 
     /// <summary>What the tenant's subscriptions say about one product (all its subscriptions together).</summary>
@@ -239,7 +272,7 @@ internal sealed class EntraLicenseSource
 
     internal readonly record struct PoolInfo(
         string SkuName, string? SkuPartNumber,
-        int TotalUnits, int ConsumedUnits, int WarningUnits, int SuspendedUnits);
+        int TotalUnits, int ConsumedUnits, int WarningUnits, int SuspendedUnits, string? ServicePlans = null);
 
     private static ConnectorObject Build(User u, string skuId, PoolInfo pool)
     {

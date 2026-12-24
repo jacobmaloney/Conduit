@@ -282,4 +282,31 @@ public class EntraLicenseSourceTests
         Assert.False(refused.Attributes.ContainsKey("SubscriptionIsTrial"));   // the pool still syncs, without the facts
         Assert.Equal("25", refused.Attributes["TotalUnits"]);
     }
+    // SERVICE-PLAN-NAMES-01: a product's service plans, so IdentityCenter can name the plan ids on a user.
+    [Fact]
+    public void A_products_service_plans_are_one_json_list_with_microsofts_names()
+    {
+        var exchange = Guid.Parse("9aaf7827-d63c-4b61-89c3-182f06f82e5c");
+        var wire = EntraLicenseSource.ServicePlansWire(new List<ServicePlanInfo>
+        {
+            new() { ServicePlanId = exchange, ServicePlanName = "EXCHANGE_S_STANDARD", AppliesTo = "User", ProvisioningStatus = "Success" },
+            new() { ServicePlanName = "NO_ID" },
+        });
+        Assert.Equal("[{\"id\":\"9aaf7827-d63c-4b61-89c3-182f06f82e5c\",\"name\":\"EXCHANGE_S_STANDARD\",\"appliesTo\":\"User\",\"status\":\"Success\"}]", wire);
+        Assert.Null(EntraLicenseSource.ServicePlansWire(null));
+        Assert.Null(EntraLicenseSource.ServicePlansWire(new List<ServicePlanInfo>()));
+    }
+
+    [Fact]
+    public void The_plan_list_rides_on_the_first_row_of_a_product_only()
+    {
+        var pool = new EntraLicenseSource.PoolInfo("ENTERPRISEPACK", "ENTERPRISEPACK", 10, 4, 0, 0, "[{\"id\":\"x\"}]");
+        var first = EntraLicenseSource.WithServicePlans(EntraLicenseSource.BuildPoolOnly(SkuA, pool), pool, firstOfProduct: true);
+        var later = EntraLicenseSource.WithServicePlans(EntraLicenseSource.BuildPoolOnly(SkuA, pool), pool, firstOfProduct: false);
+        Assert.Equal("[{\"id\":\"x\"}]", first.Attributes["ServicePlans"]);
+        Assert.False(later.Attributes.ContainsKey("ServicePlans"));
+
+        var none = pool with { ServicePlans = null };
+        Assert.False(EntraLicenseSource.WithServicePlans(EntraLicenseSource.BuildPoolOnly(SkuA, none), none, true).Attributes.ContainsKey("ServicePlans"));
+    }
 }

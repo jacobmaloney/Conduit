@@ -1077,6 +1077,9 @@ public static class AttributeTemplateCatalog
             E("SourceGroupId", "SourceGroupId"),
             E("AssignmentState", "AssignmentState"),
             E("AssignmentError", "AssignmentError"),
+            // SERVICE-PLAN-NAMES-01: the product's service plans, on one row of each product. Existing licence steps
+            // get this row from Conduit migration 46.
+            E("ServicePlans", "ServicePlans"),
         };
 
         // Entra enterprise-app role-assignment stream (objectClass "approleassignment").

@@ -1184,7 +1184,9 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
             // LICENSE-GROUPS-01: the granting group's Entra id, and whether Microsoft could apply the licence.
             SourceGroupId = LookupAttr(o, "SourceGroupId"),
             AssignmentState = LookupAttr(o, "AssignmentState"),
-            AssignmentError = LookupAttr(o, "AssignmentError")
+            AssignmentError = LookupAttr(o, "AssignmentError"),
+            // SERVICE-PLAN-NAMES-01: the product's service plans, present on one row of each product a run.
+            ServicePlans = LookupAttr(o, "ServicePlans")
         };
     }
 
