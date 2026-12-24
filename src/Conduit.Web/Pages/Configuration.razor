@@ -142,8 +142,9 @@
                             <p class="mb-3">
                                 IdentityCenter can ask this job server to change Microsoft Entra with the credential stored here for an
                                 Entra connection, so IdentityCenter needs no copy of that credential. This job server takes these changes
-                                and no others: switch an account on or off, add or remove a group member, and edit an account's or a group's plain details.
-                                It refuses an account that holds an admin role and a group that can be given admin roles.
+                                and no others: switch an account or a Windows device on or off, add or remove a group member, and edit an account's or a group's plain details.
+                                It refuses an account that holds an admin role, a group that can be given admin roles, a device registered to
+                                an administrator and a device joined to an on-premises domain. A device with nobody registered on it can be switched off but not on. It switches at most @EntraWriteGate.MaxDeviceSwitchesPerHour devices in an hour.
                                 This stays off here until an administrator switches it on, and the setting is never changed from IdentityCenter.
                             </p>
 
@@ -163,7 +164,7 @@
                                     <i class="oi oi-warning" aria-hidden="true"></i>
                                     <div class="icb-notice-body">
                                         <strong>Entra changes are ON.</strong>
-                                        Whoever may switch accounts on or off, or change group members, in IdentityCenter can do so in every Entra tenant this job server holds a credential for.
+                                        Whoever may switch accounts or devices on or off, or change group members, in IdentityCenter can do so in every Entra tenant this job server holds a credential for.
                                     </div>
                                 </div>
                             }

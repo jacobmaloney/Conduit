@@ -138,6 +138,35 @@ public sealed class EntraAgentWriteExecutor
                 case EntraWriteGate.OpDisable:
                 {
                     var enable = op == EntraWriteGate.OpEnable;
+                    if (EntraWriteGate.IsDeviceClass(payload.ObjectClass))
+                    {
+                        // (5) ENTRA-DEVICE-SWITCH-01: read the device live, then everyone registered on it.
+                        var device = await writer.GetDeviceFactsAsync(target, ct);
+                        var deviceRefusal = EntraWriteGate.CheckDevice(device, enable);
+                        foreach (var person in deviceRefusal is null ? device!.PeopleIds : Array.Empty<string>())
+                        {
+                            var personFacts = await writer.GetAccountFactsAsync(person, ct);
+                            var eligible = personFacts is not null && (await writer.GetRemovalFactsAsync(person, ct)).EligibleForRole;
+                            deviceRefusal = EntraWriteGate.CheckDevicePerson(personFacts, eligible);
+                            if (deviceRefusal is not null) break;
+                        }
+                        // A device already in the asked state is answered without a send and without a place under the ceiling.
+                        if (deviceRefusal is null && device!.Enabled == enable)
+                        {
+                            Audit(commandId, op, target, null, tenantId.Value, "device: already in that state, nothing sent");
+                            return (true, enable ? $"The Entra device [{device.DisplayName}] was already enabled." : $"The Entra device [{device.DisplayName}] was already disabled.");
+                        }
+                        if (deviceRefusal is null && !DeviceCeiling.TryTake(DateTime.UtcNow)) deviceRefusal = EntraWriteGate.DeviceCeilingReached;
+                        if (deviceRefusal is not null)
+                        {
+                            Audit(commandId, op, target, null, tenantId.Value, "device: refused: " + deviceRefusal);
+                            return (false, deviceRefusal);
+                        }
+                        Audit(commandId, op, target, null, tenantId.Value, "device: sending");
+                        await writer.SetDeviceEnabledAsync(target, enable, ct);
+                        Audit(commandId, op, target, null, tenantId.Value, "device: accepted by Entra");
+                        return (true, enable ? $"Enabled the Entra device [{device!.DisplayName}]." : $"Disabled the Entra device [{device!.DisplayName}].");
+                    }
                     // (5) Read the account live and check it is not an administrator's.
                     var account = await writer.GetAccountFactsAsync(target, ct);
                     var accountRefusal = EntraWriteGate.CheckAccount(account);
@@ -488,6 +517,7 @@ public sealed class EntraAgentWriteExecutor
     private static readonly SlidingCeiling ResetCeiling = new(EntraWriteGate.MaxPasswordResetsPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling GroupDeleteCeiling = new(EntraWriteGate.MaxGroupDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling CreateCeiling = new(EntraWriteGate.MaxCreatesPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling DeviceCeiling = new(EntraWriteGate.MaxDeviceSwitchesPerHour, TimeSpan.FromHours(1));
 
     private void Audit(Guid commandId, string operation, string target, string? member, Guid tenantId, string outcome) =>
         _logger.LogWarning(
@@ -529,6 +559,53 @@ public static class EntraWriteGate
     public const string OpDeleteGroup = "DeleteGroup";
 
     public const int MaxGroupDeletesPerHour = 10;
+
+    /// <summary>ENTRA-DEVICE-SWITCH-01: how many devices this job server switches on or off in an hour, whoever asks.</summary>
+    public const int MaxDeviceSwitchesPerHour = 20;
+
+    /// <summary>More people than this registered on one device are not read one by one; the device is refused.</summary>
+    public const int MaxDevicePeople = 10;
+
+    public const string DeviceCeilingReached =
+        "ApplyEntraWrite: refused: this job server has switched as many devices on or off as it does in one hour. Try again later, or switch the device in Microsoft Entra.";
+
+    public static bool IsDeviceClass(string? objectClass) => string.Equals(objectClass?.Trim(), "device", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ENTRA-DEVICE-SWITCH-01: the live check before a device is switched on or off. Null when the people registered
+    /// on it may be read next; otherwise the refusal. Entra lets an app switch a Windows device only, and a device
+    /// joined to an on-premises domain takes its state from there.
+    /// </summary>
+    public static string? CheckDevice(EntraDirectoryWriter.DeviceFacts? live, bool enable)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the device was not found in Entra.";
+        if (live.SyncedFromOnPremises || string.Equals(live.TrustType?.Trim(), "ServerAd", StringComparison.OrdinalIgnoreCase))
+            return "ApplyEntraWrite: refused: this device is joined to an on-premises domain. Switch its computer account on or off in Active Directory.";
+        if (!string.Equals(live.OperatingSystem?.Trim(), "Windows", StringComparison.OrdinalIgnoreCase))
+            return "ApplyEntraWrite: refused: Microsoft Entra lets a job server switch only a Windows device on or off. Switch this one in Microsoft Entra.";
+        if (!string.IsNullOrWhiteSpace(live.ProfileType) && !string.Equals(live.ProfileType.Trim(), "RegisteredDevice", StringComparison.OrdinalIgnoreCase))
+            return "ApplyEntraWrite: refused: this is not a person's registered device (it is a printer, a shared device or another kind). Switch it on or off in Microsoft Entra.";
+        if (live.PeopleUnread || live.PeopleIds.Count > MaxDevicePeople)
+            return "ApplyEntraWrite: refused: the people registered on this device could not all be read. Switch it on or off in Microsoft Entra.";
+        // Security review: with nobody registered there is no one to read, so whose device it was is not known.
+        // Switching it off is the safe direction; switching it on is not done from here.
+        if (enable && live.PeopleIds.Count == 0)
+            return "ApplyEntraWrite: refused: nobody is registered on this device, so whose it was cannot be checked. Enable it in Microsoft Entra.";
+        return null;
+    }
+
+    /// <summary>
+    /// One person registered on the device, read live. A device an administrator signs in on is not switched from
+    /// here: switching it off locks that administrator out of it, and switching it on gives it back unexamined.
+    /// </summary>
+    public static string? CheckDevicePerson(EntraDirectoryWriter.AccountFacts? person, bool eligibleForRole)
+    {
+        if (person is null)
+            return "ApplyEntraWrite: refused: someone registered on this device could not be read. Switch it on or off in Microsoft Entra.";
+        if (person.HoldsAdminRole || person.InAdminRoleGroup || eligibleForRole)
+            return "ApplyEntraWrite: refused: this device is registered to an administrator. Switch it on or off in Microsoft Entra.";
+        return null;
+    }
 
     public const string GroupRemovalSwitchedOff =
         "ApplyEntraWrite: this job server does not delete groups yet. An administrator switches that on in Conduit, under Configuration, General.";
@@ -1052,9 +1129,15 @@ public static class EntraWriteGate
                 return (null, $"ApplyEntraWrite: {op} applies to a user account or a group, not to '{p.ObjectClass}'.");
             if (CheckAttributes(isGroup, p.Attributes) is { } attributeRefusal) return (null, attributeRefusal);
         }
+        else if (op is OpEnable or OpDisable && IsDeviceClass(cls))
+        {
+            // ENTRA-DEVICE-SWITCH-01: a device is switched on or off too; nothing else is done to one.
+        }
         else if (!string.Equals(cls, "user", StringComparison.OrdinalIgnoreCase))
         {
-            return (null, $"ApplyEntraWrite: {op} applies to a user account, not to '{p.ObjectClass}'.");
+            return (null, op is OpEnable or OpDisable
+                ? $"ApplyEntraWrite: {op} applies to a user account or a device, not to '{p.ObjectClass}'."
+                : $"ApplyEntraWrite: {op} applies to a user account, not to '{p.ObjectClass}'.");
         }
         else if (op == OpSetManager && string.IsNullOrWhiteSpace(p.ManagerObjectGuid))
         {

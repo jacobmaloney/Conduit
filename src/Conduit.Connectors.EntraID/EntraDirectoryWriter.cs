@@ -540,6 +540,52 @@ public sealed class EntraDirectoryWriter
         return id;
     }
 
+    /// <summary>What the device check needs to know about a device, read live before it is switched on or off.</summary>
+    /// <remarks><paramref name="PeopleUnread"/> is true when the people registered on it could not all be listed.</remarks>
+    public sealed record DeviceFacts(string? DisplayName, string? OperatingSystem, string? TrustType, bool SyncedFromOnPremises,
+        string? ProfileType, IReadOnlyList<string> PeopleIds, bool PeopleUnread, bool? Enabled = null);
+
+    /// <summary>
+    /// ENTRA-DEVICE-SWITCH-01: the device as Entra has it now, with everyone registered as its owner or its user; null
+    /// when no such device exists. A read that fails throws, and the caller refuses.
+    /// </summary>
+    public async Task<DeviceFacts?> GetDeviceFactsAsync(string deviceObjectId, CancellationToken ct)
+    {
+        Require(deviceObjectId, "device");
+        try
+        {
+            var d = await _client.Devices[deviceObjectId].GetAsync(r => r.QueryParameters.Select =
+                new[] { "id", "displayName", "operatingSystem", "trustType", "onPremisesSyncEnabled", "profileType", "accountEnabled" }, ct);
+            if (d is null) return null;
+            var owners = await _client.Devices[deviceObjectId].RegisteredOwners.GetAsync(r => r.QueryParameters.Select = new[] { "id" }, ct);
+            var users = await _client.Devices[deviceObjectId].RegisteredUsers.GetAsync(r => r.QueryParameters.Select = new[] { "id" }, ct);
+            var listed = (owners?.Value ?? new()).Concat(users?.Value ?? new()).Select(p => p.Id).ToList();
+            // A list Entra did not send, a further page, or an id that is not one: the people were not all read.
+            var unread = owners?.Value is null || users?.Value is null || owners.OdataNextLink is not null || users.OdataNextLink is not null
+                || listed.Any(id => !IsValidId(id));
+            var people = listed.Where(IsValidId).Select(id => id!.ToLowerInvariant()).Distinct(StringComparer.Ordinal).ToList();
+            return new DeviceFacts(d.DisplayName, d.OperatingSystem, d.TrustType, d.OnPremisesSyncEnabled == true, d.ProfileType, people, unread, d.AccountEnabled);
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>ENTRA-DEVICE-SWITCH-01: switches the device on or off in Entra. Nothing else about it is sent.</summary>
+    public Task SetDeviceEnabledAsync(string deviceObjectId, bool enabled, CancellationToken ct)
+    {
+        Require(deviceObjectId, "device");
+        return _client.Devices[deviceObjectId].PatchAsync(new Device { AccountEnabled = enabled }, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// True only for Graph's own code for "this organisation has no licence for role eligibility". With no such
+    /// licence nobody there can be made eligible for a role, so the read's refusal answers the question.
+    /// </summary>
+    public static bool NoRoleEligibilityHere(ODataError e) =>
+        e.ResponseStatusCode is 400 or 403 && string.Equals(e.Error?.Code, "AadPremiumLicenseRequired", StringComparison.Ordinal);
+
     public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething);
 
     /// <summary>
@@ -550,13 +596,24 @@ public sealed class EntraDirectoryWriter
     public async Task<RemovalFacts> GetRemovalFactsAsync(string userId, CancellationToken ct)
     {
         Require(userId, "account");
-        var eligible = await _client.RoleManagement.Directory.RoleEligibilityScheduleInstances.GetAsync(r =>
+        bool eligibleForRole;
+        try
         {
-            r.QueryParameters.Filter = $"principalId eq '{userId}'";
-            r.QueryParameters.Top = RolePageSize;
-        }, ct);
+            var eligible = await _client.RoleManagement.Directory.RoleEligibilityScheduleInstances.GetAsync(r =>
+            {
+                r.QueryParameters.Filter = $"principalId eq '{userId}'";
+                r.QueryParameters.Top = RolePageSize;
+            }, ct);
+            eligibleForRole = eligible?.Value is { Count: > 0 };
+        }
+        catch (ODataError e) when (NoRoleEligibilityHere(e))
+        {
+            // First live run (2026-12-24): an organisation without the licence is refused the whole read, which
+            // refused every account delete and password reset there. Any other failure of this read still throws.
+            eligibleForRole = false;
+        }
         var owned = await _client.Users[userId].OwnedObjects.GetAsync(cancellationToken: ct);
-        return new RemovalFacts(eligible?.Value is { Count: > 0 }, owned?.Value is { Count: > 0 });
+        return new RemovalFacts(eligibleForRole, owned?.Value is { Count: > 0 });
     }
 
     public Task SetAccountEnabledAsync(string userId, bool enabled, CancellationToken ct)

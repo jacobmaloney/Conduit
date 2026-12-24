@@ -355,6 +355,67 @@ public class EntraUserLifecycleGateTests
     }
 
 
+    // ── ENTRA-DEVICE-SWITCH-01 ──
+
+    private static EntraDirectoryWriter.DeviceFacts Device(string? os = "Windows", string? trust = "AzureAd", bool synced = false,
+        string? profile = "RegisteredDevice", int people = 1, bool unread = false) =>
+        new("FRONT-DESK-01", os, trust, synced, profile, Enumerable.Range(0, people).Select(i => ManagerId[..^2] + i.ToString("00")).ToList(), unread);
+
+    [Fact]
+    public void A_device_is_switched_only_when_it_is_a_cloud_Windows_device_whose_people_were_all_read()
+    {
+        foreach (var enable in new[] { true, false })
+        {
+            Assert.Null(EntraWriteGate.CheckDevice(Device(), enable));
+            Assert.Null(EntraWriteGate.CheckDevice(Device(trust: "Workplace", profile: null), enable));
+            Assert.Contains("was not found", EntraWriteGate.CheckDevice(null, enable));
+            Assert.Contains("on-premises domain", EntraWriteGate.CheckDevice(Device(trust: "ServerAd"), enable));
+            Assert.Contains("on-premises domain", EntraWriteGate.CheckDevice(Device(synced: true), enable));
+            Assert.Contains("only a Windows device", EntraWriteGate.CheckDevice(Device(os: "iOS"), enable));
+            Assert.Contains("only a Windows device", EntraWriteGate.CheckDevice(Device(os: null), enable));
+            Assert.Contains("not a person's registered device", EntraWriteGate.CheckDevice(Device(profile: "Printer"), enable));
+            Assert.Contains("could not all be read", EntraWriteGate.CheckDevice(Device(unread: true), enable));
+            Assert.Contains("could not all be read", EntraWriteGate.CheckDevice(Device(people: EntraWriteGate.MaxDevicePeople + 1), enable));
+        }
+        // Nobody registered: there is no one to read, so it is switched off but never on.
+        Assert.Null(EntraWriteGate.CheckDevice(Device(people: 0), enable: false));
+        Assert.Contains("nobody is registered", EntraWriteGate.CheckDevice(Device(people: 0), enable: true));
+
+        Assert.Null(EntraWriteGate.CheckDevicePerson(Account(), eligibleForRole: false));
+        Assert.Contains("could not be read", EntraWriteGate.CheckDevicePerson(null, false));
+        Assert.Contains("registered to an administrator", EntraWriteGate.CheckDevicePerson(Account(role: true), false));
+        Assert.Contains("registered to an administrator", EntraWriteGate.CheckDevicePerson(Account(roleGroup: true), false));
+        Assert.Contains("registered to an administrator", EntraWriteGate.CheckDevicePerson(Account(), eligibleForRole: true));
+    }
+
+    [Fact]
+    public void Only_switching_on_or_off_takes_a_device_and_the_device_is_read_before_anything_is_sent()
+    {
+        Assert.NotNull(EntraWriteGate.Parse(Payload("Enable", cls: "device")).Payload);
+        Assert.NotNull(EntraWriteGate.Parse(Payload("Disable", cls: "Device")).Payload);
+        Assert.Contains("applies to a user account or a device, not to 'group'", Refusal(Payload("Disable", cls: "group")));
+        foreach (var other in new[] { "DeleteUser", "SetManager", "ResetPassword" })
+            Assert.Contains("applies to a user account, not to 'device'", Refusal(Payload(other, cls: "device")));
+        Assert.Contains("applies to a user account or a group", Refusal(Payload("SetAttributes", cls: "device", extra: "\"attributes\":{\"displayName\":\"x\"}")));
+        Assert.Contains("applies to a group", Refusal(Payload("DeleteGroup", cls: "device")));
+
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var read = executor.IndexOf("writer.GetDeviceFactsAsync(target, ct)", StringComparison.Ordinal);
+        var check = executor.IndexOf("EntraWriteGate.CheckDevice(device, enable)", StringComparison.Ordinal);
+        var person = executor.IndexOf("EntraWriteGate.CheckDevicePerson(personFacts, eligible)", StringComparison.Ordinal);
+        var ceiling = executor.IndexOf("DeviceCeiling.TryTake(", StringComparison.Ordinal);
+        var send = executor.IndexOf("await writer.SetDeviceEnabledAsync(target, enable, ct);", StringComparison.Ordinal);
+        var already = executor.IndexOf("if (deviceRefusal is null && device!.Enabled == enable)", StringComparison.Ordinal);
+        Assert.True(read > 0 && check > read && person > check && already > person && ceiling > already && send > ceiling);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, @"writer\.SetDeviceEnabledAsync\("));
+
+        // The writer sends one property, and a missing licence for role eligibility is the one read refusal taken as "nobody".
+        var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.Contains("PatchAsync(new Device { AccountEnabled = enabled }", writer);
+        Assert.Contains("catch (ODataError e) when (NoRoleEligibilityHere(e))", writer);
+        Assert.Contains("e.ResponseStatusCode is 400 or 403 && string.Equals(e.Error?.Code, \"AadPremiumLicenseRequired\", StringComparison.Ordinal);", writer);
+    }
+
     // ── ENTRA-GROUP-OWNERS-01 ──
 
     [Fact]
