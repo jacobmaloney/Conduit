@@ -25,9 +25,9 @@ namespace Conduit.Connectors.ExchangeOnline;
 /// It sends nothing but reads: the only cmdlets named anywhere in this file are Get-Mailbox and
 /// Get-AcceptedDomain, and every Graph call is a GET.
 ///
-/// NOT READ HERE, because Microsoft documents them only through Exchange PowerShell: full access, send-as,
-/// litigation hold and archive detail, distribution list owners, dynamic distribution lists. The permission row
-/// shape already carries all three kinds for the day a reader for them exists.
+/// What Microsoft answers only through Exchange PowerShell (full access and send-as; litigation hold, archive and
+/// mailbox-level forwarding; distribution list owners) is read through one fixed read-only script when the
+/// connection asks for it (see <see cref="ExchangeOnlineShellReads"/>). Dynamic distribution lists are not read.
 ///
 /// REMOVALS: a class reports a complete read only when every page arrived and nothing cut it short. Anything
 /// less and the run removes nothing.
@@ -170,6 +170,22 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             await WarnAsync($"{ex.Message} Mailboxes are read without saying whether a forward goes outside the organisation.");
         }
 
+        // Litigation hold, archive and mailbox-level forwarding: only Exchange PowerShell answers these. If that
+        // read cannot happen the mailboxes still arrive, each saying the facts were not read.
+        var factsAsked = session.Credentials.ReadMailboxAccess;
+        IReadOnlyDictionary<string, MailboxFacts>? facts = null;
+        if (factsAsked)
+        {
+            const string without = " Mailboxes are read without litigation hold, archive and mailbox-level forwarding.";
+            var organization = await ShellOrganizationAsync(session, acceptedDomains, without, cancellationToken);
+            if (organization is not null)
+            {
+                var (read, failure) = await ExchangeOnlineShellReads.ReadMailboxFactsAsync(_shell!, session.Credentials, organization, cancellationToken);
+                if (read is null) await WarnAsync("Exchange Online: " + failure + without);
+                facts = read;
+            }
+        }
+
         var rulesRefused = false;
         var rulesSkipped = 0;
         await foreach (var mailbox in MailboxRowsAsync(session, tracker, cancellationToken))
@@ -198,7 +214,9 @@ public sealed class ExchangeOnlineSource : IConnectorSource
                 }
             }
 
-            if (ExchangeOnlineMapping.Mailbox(mailbox, rules, acceptedDomains) is { } obj) yield return obj;
+            MailboxFacts? own = null;
+            if (self?.EntraObjectId is { } key) facts?.TryGetValue(key, out own);
+            if (ExchangeOnlineMapping.Mailbox(mailbox, rules, acceptedDomains, factsAsked, own) is { } obj) yield return obj;
         }
 
         if (rulesSkipped > 0)
@@ -236,35 +254,48 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         }
     }
 
-    private async Task<IReadOnlyList<AccessGrant>?> ReadAccessGrantsAsync(
-        Session session, List<JsonElement> mailboxes, ReadTracker tracker, CancellationToken cancellationToken)
+    /// <summary>
+    /// The organisation name Exchange PowerShell signs in to, or null with the reason already in the run log
+    /// (no runner in this host, the accepted domains unreadable, or no sign-in domain among them).
+    /// </summary>
+    private async Task<string?> ShellOrganizationAsync(Session session, IEnumerable<string>? knownDomains, string without, CancellationToken cancellationToken)
     {
-        const string without = " Full access and send-as were not read; send on behalf was.";
         if (_shell is null)
         {
-            tracker.CutShort = true;
             await WarnAsync("Exchange Online: this host cannot run Exchange PowerShell." + without);
             return null;
         }
 
-        string? organization;
-        try
+        var domains = knownDomains?.ToList();
+        if (domains is null)
         {
-            var domains = new List<string>();
-            await foreach (var domain in AcceptedDomainRowsAsync(session, new ReadTracker(), cancellationToken))
-                if (ExchangeOnlineMapping.DomainNameOf(domain) is { } name) domains.Add(name);
-            organization = ExchangeOnlineAccessShell.OrganizationOf(domains);
+            try
+            {
+                domains = new List<string>();
+                await foreach (var domain in AcceptedDomainRowsAsync(session, new ReadTracker(), cancellationToken))
+                    if (ExchangeOnlineMapping.DomainNameOf(domain) is { } name) domains.Add(name);
+            }
+            catch (ExchangeReadException ex)
+            {
+                await WarnAsync(ex.Message + without);
+                return null;
+            }
         }
-        catch (ExchangeReadException ex)
-        {
-            tracker.CutShort = true;
-            await WarnAsync(ex.Message + without);
-            return null;
-        }
+
+        var organization = ExchangeOnlineShellReads.OrganizationOf(domains);
+        if (organization is null)
+            await WarnAsync("Exchange Online: the organisation's own sign-in domain was not among its accepted domains." + without);
+        return organization;
+    }
+
+    private async Task<IReadOnlyList<AccessGrant>?> ReadAccessGrantsAsync(
+        Session session, List<JsonElement> mailboxes, ReadTracker tracker, CancellationToken cancellationToken)
+    {
+        const string without = " Full access and send-as were not read; send on behalf was.";
+        var organization = await ShellOrganizationAsync(session, null, without, cancellationToken);
         if (organization is null)
         {
             tracker.CutShort = true;
-            await WarnAsync("Exchange Online: the organisation's own sign-in domain was not among its accepted domains." + without);
             return null;
         }
 
@@ -272,7 +303,7 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             .Select(m => ExchangeOnlineMapping.MailboxRefOf(m)?.EntraObjectId).Where(id => id is not null).Select(id => id!).ToList();
         if (ids.Count == 0) return Array.Empty<AccessGrant>();
 
-        var read = await ExchangeOnlineAccessShell.ReadAsync(_shell, session.Credentials, organization, ids, cancellationToken);
+        var read = await ExchangeOnlineShellReads.ReadAsync(_shell!, session.Credentials, organization, ids, cancellationToken);
         if (read.Grants is null)
         {
             tracker.CutShort = true;
@@ -293,12 +324,30 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         const string url = GraphBase + "groups?$filter=mailEnabled eq true&$count=true&$top=999"
             + "&$select=id,displayName,mail,mailNickname,proxyAddresses,description,groupTypes,mailEnabled,securityEnabled,onPremisesSyncEnabled";
 
+        // Owners: only Exchange PowerShell answers them. Asked once, and only when there is a list to ask about.
+        var ownersAsked = session.Credentials.ReadMailboxAccess;
+        var ownersTried = false;
+        IReadOnlyDictionary<string, IReadOnlyList<ListOwner>>? owners = null;
+
         var membersRefused = false;
         await foreach (var group in GraphListAsync(session, url, advanced: true, "distribution lists", GroupsNeeds, tracker, cancellationToken))
         {
             if (ExchangeOnlineMapping.ListKindOf(group) is null) continue;
             var id = ExchangeOnlineMapping.Str(group, "id");
             if (!Guid.TryParse(id, out var groupId)) continue;
+
+            if (ownersAsked && !ownersTried)
+            {
+                ownersTried = true;
+                const string without = " Distribution lists are read without their owners.";
+                var organization = await ShellOrganizationAsync(session, null, without, cancellationToken);
+                if (organization is not null)
+                {
+                    var (read, failure) = await ExchangeOnlineShellReads.ReadListOwnersAsync(_shell!, session.Credentials, organization, cancellationToken);
+                    if (read is null) await WarnAsync("Exchange Online: " + failure + without);
+                    owners = read;
+                }
+            }
 
             List<string>? memberIds = null;
             if (!membersRefused)
@@ -316,7 +365,9 @@ public sealed class ExchangeOnlineSource : IConnectorSource
                 }
             }
 
-            if (ExchangeOnlineMapping.DistributionList(group, memberIds) is { } obj) yield return obj;
+            IReadOnlyList<ListOwner>? own = null;
+            owners?.TryGetValue(groupId.ToString("D"), out own);
+            if (ExchangeOnlineMapping.DistributionList(group, memberIds, ownersAsked, own) is { } obj) yield return obj;
         }
     }
 

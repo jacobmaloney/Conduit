@@ -18,8 +18,9 @@ namespace Conduit.Connectors.ExchangeOnline;
 /// store, and a thumbprint is public.
 /// </summary>
 /// <param name="ReadMailboxAccess">
-/// The connection's own choice to also read full access and send-as, which leaves plain HTTPS for Exchange
-/// PowerShell on the job server. Off unless ticked.
+/// The connection's own choice to also read what only Exchange PowerShell answers (full access and send-as,
+/// litigation hold and archive, list owners), which leaves plain HTTPS for PowerShell on the job server. Off
+/// unless ticked. The stored key keeps its first name.
 /// </param>
 internal sealed record ExchangeOnlineCredentials(string TenantId, string ClientId, string CertificateThumbprint, bool ReadMailboxAccess = false);
 

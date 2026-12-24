@@ -248,7 +248,7 @@ public sealed class ConnectorCapabilityDescriptor
         "Scim" => new[] { "Sink is declarative; no write service today — do not imply provisioning works." },
         "GenericLdap" => new[] { "Write path stubbed at the provisioning layer; treat as a read connector." },
         "ActiveRoles" => new[] { "No Conduit-side test coverage yet." },
-        "ExchangeOnline" => new[] { "Read-only. Full access and send-as need Exchange PowerShell on the job server. Litigation hold, archive detail and distribution list owners are not read yet." },
+        "ExchangeOnline" => new[] { "Read-only. Full access, send-as, litigation hold, archive and distribution list owners need Exchange PowerShell on the job server. Dynamic distribution lists are not read." },
         "Emulator" => new[] { "Internal fixture — not a customer product." },
         "LocalDirectory" => new[] { "Internal fixture — not a customer product." },
         _ => Array.Empty<string>(),

@@ -9,7 +9,8 @@ namespace Conduit.Connectors.ExchangeOnline;
 /// <summary>
 /// Exchange Online, SOURCE ONLY and read-only (EXCHANGE-ONLINE-READ-01): mailboxes and their type, send-on-behalf
 /// delegates, inbox rules that forward, distribution lists with members, mail contacts and accepted domains; and,
-/// when the connection asks for it, full access and send-as through Exchange PowerShell on the job server.
+/// when the connection asks for it, what only Exchange PowerShell answers: full access and send-as, litigation hold,
+/// archive and mailbox-level forwarding, and distribution list owners.
 /// Signs in as its own app registration with a certificate held in the job server's certificate store; the
 /// connection stores no secret.
 /// </summary>
@@ -52,8 +53,8 @@ public sealed class ExchangeOnlineAdapter : IConnectorAdapter
                 },
                 new CredentialFieldSpec
                 {
-                    Key = ExchangeOnlineCredentialReader.ReadMailboxAccessKey, Label = "Also read full access and send-as", IsBoolean = true,
-                    Help = "Microsoft offers these two only through Exchange PowerShell. Needs the ExchangeOnlineManagement module for Windows PowerShell on this job server, and the Exchange application permission Exchange.ManageAsApp on the app registration. Read-only."
+                    Key = ExchangeOnlineCredentialReader.ReadMailboxAccessKey, Label = "Also read full access, send-as, litigation hold, archive and list owners", IsBoolean = true,
+                    Help = "Microsoft offers these only through Exchange PowerShell. Needs the ExchangeOnlineManagement module for Windows PowerShell on this job server, and the Exchange application permission Exchange.ManageAsApp on the app registration. Read-only."
                 },
             }
         }

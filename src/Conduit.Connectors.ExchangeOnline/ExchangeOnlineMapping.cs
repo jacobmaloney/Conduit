@@ -55,7 +55,10 @@ internal static class ExchangeOnlineMapping
     /// mailbox behind the account); <paramref name="acceptedDomains"/> is null when the organisation's own
     /// domains were not read, and then nothing is said about "outside".
     /// </summary>
-    public static ConnectorObject? Mailbox(JsonElement mailbox, ForwardingRules? rules, IReadOnlySet<string>? acceptedDomains)
+    /// <param name="factsAsked">The connection asked for what only Exchange PowerShell answers; the record then says whether it was read.</param>
+    /// <param name="facts">This mailbox's litigation hold, archive and mailbox-level forwarding from Exchange PowerShell; null when not read.</param>
+    public static ConnectorObject? Mailbox(
+        JsonElement mailbox, ForwardingRules? rules, IReadOnlySet<string>? acceptedDomains, bool factsAsked = false, MailboxFacts? facts = null)
     {
         var self = MailboxRefOf(mailbox);
         if (self is null || IsSystemMailbox(mailbox)) return null;
@@ -77,13 +80,30 @@ internal static class ExchangeOnlineMapping
 
         // The service lists these only while it returns the whole record (its documentation says the answer will
         // narrow). Each is passed on when it is there and simply absent when it is not: never a guessed "false".
-        var forwardingSmtp = SmtpOf(Str(mailbox, "ForwardingSmtpAddress"));
+        // What Exchange PowerShell said wins: it is the one place these are reliably answered.
+        var forwardingSmtp = facts?.ForwardingSmtpAddress ?? SmtpOf(Str(mailbox, "ForwardingSmtpAddress"));
         Put(attrs, "forwardingSmtpAddress", forwardingSmtp);
-        Put(attrs, "forwardingAddress", Str(mailbox, "ForwardingAddress"));
-        PutBool(attrs, "deliverToMailboxAndForward", mailbox, "DeliverToMailboxAndForward");
-        PutBool(attrs, "litigationHoldEnabled", mailbox, "LitigationHoldEnabled");
-        Put(attrs, "archiveStatus", Str(mailbox, "ArchiveStatus"));
+        Put(attrs, "forwardingAddress", facts?.ForwardingAddress ?? Str(mailbox, "ForwardingAddress"));
+        PutFlag(attrs, "deliverToMailboxAndForward", facts?.DeliverToMailboxAndForward, mailbox, "DeliverToMailboxAndForward");
+        PutFlag(attrs, "litigationHoldEnabled", facts?.LitigationHoldEnabled, mailbox, "LitigationHoldEnabled");
+        var archiveStatus = facts?.ArchiveStatus ?? Str(mailbox, "ArchiveStatus");
+        Put(attrs, "archiveStatus", archiveStatus);
         PutBool(attrs, "hiddenFromAddressListsEnabled", mailbox, "HiddenFromAddressListsEnabled");
+
+        if (factsAsked) attrs["mailboxFactsRead"] = facts is not null;
+        if (facts is not null)
+        {
+            if (archiveStatus is not null) attrs["hasArchive"] = !string.Equals(archiveStatus, "None", StringComparison.OrdinalIgnoreCase);
+            Put(attrs, "archiveName", facts.ArchiveName);
+            if (facts.AutoExpandingArchiveEnabled is { } expanding) attrs["autoExpandingArchiveEnabled"] = expanding;
+            // Who placed the hold, when and for how long mean something only while a hold is on.
+            if (facts.LitigationHoldEnabled == true)
+            {
+                Put(attrs, "litigationHoldDate", facts.LitigationHoldDate);
+                Put(attrs, "litigationHoldOwner", facts.LitigationHoldOwner);
+                Put(attrs, "litigationHoldDuration", facts.LitigationHoldDuration);
+            }
+        }
 
         attrs["inboxRulesRead"] = rules is not null;
         var targets = new List<string>();
@@ -253,7 +273,10 @@ internal static class ExchangeOnlineMapping
     }
 
     /// <summary><paramref name="memberIds"/> is null when the members could not be read; then no count is claimed.</summary>
-    public static ConnectorObject? DistributionList(JsonElement group, IReadOnlyList<string>? memberIds)
+    /// <param name="ownersAsked">The connection asked for what only Exchange PowerShell answers; the record then says whether owners were read.</param>
+    /// <param name="owners">The list's owners from Exchange PowerShell; null when not read.</param>
+    public static ConnectorObject? DistributionList(
+        JsonElement group, IReadOnlyList<string>? memberIds, bool ownersAsked = false, IReadOnlyList<ListOwner>? owners = null)
     {
         var id = GuidOrNull(Str(group, "id"));
         var kind = ListKindOf(group);
@@ -274,6 +297,16 @@ internal static class ExchangeOnlineMapping
         {
             attrs["memberCount"] = memberIds.Count;
             if (memberIds.Count > 0) attrs["memberEntraObjectIds"] = memberIds.ToList();
+        }
+        // Owners under the names the Entra connection already uses for a group's owners (ownerIds, ownerNames,
+        // ownerCount), so one form reads both. ownerIds holds only the owners Exchange could place.
+        if (ownersAsked) attrs["ownersRead"] = owners is not null;
+        if (owners is not null)
+        {
+            attrs["ownerCount"] = owners.Count;
+            var ids = owners.Select(o => o.EntraObjectId).Where(i => i is not null).Select(i => i!).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+            if (ids.Count > 0) attrs["ownerIds"] = ids;
+            if (owners.Count > 0) attrs["ownerNames"] = owners.Select(o => o.Name).ToList();
         }
         return new ConnectorObject { SourceId = SourceIdFor(DistributionListClass, id), ObjectClass = DistributionListClass, Attributes = attrs };
     }
@@ -416,6 +449,13 @@ internal static class ExchangeOnlineMapping
     {
         if (value is null || SecretFieldNames.LooksSecret(name)) return;
         attrs[name] = value;
+    }
+
+    /// <summary>A yes/no that Exchange PowerShell answered, or else the one in the record; absent when neither said.</summary>
+    private static void PutFlag(Dictionary<string, object?> attrs, string name, bool? answered, JsonElement element, string property)
+    {
+        if (answered is { } value) attrs[name] = value;
+        else PutBool(attrs, name, element, property);
     }
 
     private static void PutBool(Dictionary<string, object?> attrs, string name, JsonElement element, string property)

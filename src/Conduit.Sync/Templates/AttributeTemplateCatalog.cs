@@ -1352,6 +1352,14 @@ public static class AttributeTemplateCatalog
             E("litigationHoldEnabled", "litigationHoldEnabled", false, "Boolean", sourceOnly: true),
             E("archiveStatus", "archiveStatus", sourceOnly: true),
             E("hiddenFromAddressListsEnabled", "hiddenFromAddressListsEnabled", false, "Boolean", sourceOnly: true),
+            // From Exchange PowerShell, when the connection asks. mailboxFactsRead says whether that read happened.
+            E("mailboxFactsRead", "mailboxFactsRead", false, "Boolean", sourceOnly: true),
+            E("litigationHoldDate", "litigationHoldDate", sourceOnly: true),
+            E("litigationHoldOwner", "litigationHoldOwner", sourceOnly: true),
+            E("litigationHoldDuration", "litigationHoldDuration", sourceOnly: true),
+            E("hasArchive", "hasArchive", false, "Boolean", sourceOnly: true),
+            E("archiveName", "archiveName", sourceOnly: true),
+            E("autoExpandingArchiveEnabled", "autoExpandingArchiveEnabled", false, "Boolean", sourceOnly: true),
         };
         // One row per (mailbox, kind, holder). permissionKind is SendOnBehalf today; FullAccess and SendAs use the
         // same row when a reader for them exists.
@@ -1383,6 +1391,11 @@ public static class AttributeTemplateCatalog
             E("membersRead", "membersRead", false, "Boolean", sourceOnly: true),
             E("memberCount", "memberCount", false, "Integer", sourceOnly: true),
             E("memberEntraObjectIds", "memberEntraObjectIds", sourceOnly: true),
+            // Owners from Exchange PowerShell, when the connection asks; the names the Entra group template uses.
+            E("ownersRead", "ownersRead", false, "Boolean", sourceOnly: true),
+            E("ownerCount", "ownerCount", false, "Integer", sourceOnly: true),
+            E("ownerIds", "ownerIds", sourceOnly: true),
+            E("ownerNames", "ownerNames", sourceOnly: true),
         };
         c[(Systems.ExchangeOnline, "mailcontact")] = new[]
         {

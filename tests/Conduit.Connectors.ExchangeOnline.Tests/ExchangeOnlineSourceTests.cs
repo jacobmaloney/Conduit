@@ -340,9 +340,9 @@ public class ExchangeOnlineSourceTests
         Assert.Equal(new[] { JohnId, MaryId, SalesId, RoomId, VanId }, asked);   // not the service's own mailbox
 
         // Nothing that varies is in the script itself, and the script is a compile-time constant.
-        Assert.DoesNotContain(ClientId, ExchangeOnlineAccessScript.Text);
-        Assert.DoesNotContain("example", ExchangeOnlineAccessScript.Text);
-        Assert.NotNull(typeof(ExchangeOnlineAccessScript).GetField(nameof(ExchangeOnlineAccessScript.Text))!.GetRawConstantValue());
+        Assert.DoesNotContain(ClientId, ExchangeOnlineShellScript.Text);
+        Assert.DoesNotContain("example", ExchangeOnlineShellScript.Text);
+        Assert.NotNull(typeof(ExchangeOnlineShellScript).GetField(nameof(ExchangeOnlineShellScript.Text))!.GetRawConstantValue());
         // The runner interface has no way to be handed a script.
         Assert.DoesNotContain(typeof(IExchangeOnlineShell).GetMethods().SelectMany(m => m.GetParameters()), p => p.Name!.Contains("script", StringComparison.OrdinalIgnoreCase));
     }
@@ -350,17 +350,21 @@ public class ExchangeOnlineSourceTests
     [Fact]
     public void The_script_can_only_read()
     {
-        var script = ExchangeOnlineAccessShell.Script;
+        var script = ExchangeOnlineShellReads.Script;
 
         // The session loads two cmdlets and both are readers.
-        Assert.Contains("-CommandName Get-MailboxPermission,Get-RecipientPermission", script);
+        Assert.Contains("-CommandName Get-MailboxPermission,Get-RecipientPermission,Get-DistributionGroup,Get-Recipient", script);
+        // The module's own reader is used but never named there (naming it is what broke the first real trial).
+        Assert.DoesNotContain("-CommandName Get-EXO", script);
+        Assert.DoesNotContain(",Get-EXO", script);
 
         var cmdlets = System.Text.RegularExpressions.Regex.Matches(script, @"\b([A-Z][A-Za-z]+)-([A-Z][A-Za-z]+)\b")
             .Select(m => m.Value).Distinct().OrderBy(c => c).ToArray();
         Assert.Equal(new[]
         {
             "Connect-ExchangeOnline", "ConvertFrom-Json", "ConvertTo-Json", "Disconnect-ExchangeOnline",
-            "Get-Item", "Get-MailboxPermission", "Get-RecipientPermission", "Import-Module", "New-Object"
+            "Get-DistributionGroup", "Get-EXOMailbox", "Get-Item", "Get-MailboxPermission", "Get-Recipient",
+            "Get-RecipientPermission", "Import-Module", "New-Object", "Select-Object"
         }, cmdlets);
 
         // Its inputs come from standard input and nowhere else; nothing is ever evaluated as script.
@@ -439,15 +443,15 @@ public class ExchangeOnlineSourceTests
     [InlineData(new[] { "example.com" }, null)]
     [InlineData(new[] { "bad name.onmicrosoft.com", "example.onmicrosoft.com" }, "example.onmicrosoft.com")]
     public void The_sign_in_domain_is_the_one_Microsoft_gave_the_organisation(string[] domains, string? expected) =>
-        Assert.Equal(expected, ExchangeOnlineAccessShell.OrganizationOf(domains));
+        Assert.Equal(expected, ExchangeOnlineShellReads.OrganizationOf(domains));
 
     [Fact]
     public void A_value_that_is_not_what_it_should_be_never_reaches_the_script()
     {
         var creds = new ExchangeOnlineCredentials(Tenant, ClientId, new string('A', 40), true);
-        Assert.Throws<ArgumentException>(() => ExchangeOnlineAccessShell.BuildInput(creds, "example.onmicrosoft.com; Remove-Mailbox x", new[] { JohnId }));
+        Assert.Throws<ArgumentException>(() => ExchangeOnlineShellReads.BuildInput(creds, "example.onmicrosoft.com; Remove-Mailbox x", new[] { JohnId }));
 
-        using var input = JsonDocument.Parse(ExchangeOnlineAccessShell.BuildInput(creds, "example.onmicrosoft.com", new[] { JohnId, "x' ; Remove-Mailbox y", JohnId }));
+        using var input = JsonDocument.Parse(ExchangeOnlineShellReads.BuildInput(creds, "example.onmicrosoft.com", new[] { JohnId, "x' ; Remove-Mailbox y", JohnId }));
         Assert.Equal(new[] { JohnId }, input.RootElement.GetProperty("mailboxes").EnumerateArray().Select(m => m.GetString()));
     }
 
@@ -461,7 +465,7 @@ public class ExchangeOnlineSourceTests
     [InlineData("something else entirely", "Exchange PowerShell failed: something else entirely")]
     [InlineData("", "without saying why")]
     public void A_failure_of_Exchange_PowerShell_is_worded_for_an_administrator(string error, string expected) =>
-        Assert.Contains(expected, ExchangeOnlineAccessShell.Explain(error));
+        Assert.Contains(expected, ExchangeOnlineShellReads.Explain(error));
 
     [Theory]
     [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\",\"ReadMailboxAccess\":true}", true)]
@@ -470,6 +474,223 @@ public class ExchangeOnlineSourceTests
     [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\"}", false)]
     public void Reading_full_access_and_send_as_is_off_unless_the_connection_says_so(string stored, bool expected) =>
         Assert.Equal(expected, ExchangeOnlineCredentialReader.Parse(stored)!.ReadMailboxAccess);
+
+    // ─── litigation hold, archive, mailbox-level forwarding, list owners (Exchange PowerShell) ───
+
+    private static readonly string MailboxFactsOutput =
+        "{\"ok\":true,\"failed\":0,\"rows\":["
+        + $"{{\"m\":\"{JohnId}\",\"lh\":true,\"lhd\":\"2026-03-04T15:30:00Z\",\"lho\":\"Mary Jones\",\"lhu\":\"Unlimited\",\"ast\":\"Active\",\"an\":\"In-Place Archive -John Smith\",\"aex\":true,\"fs\":\"smtp:john.elsewhere@example.net\",\"fa\":\"\",\"df\":true}},"
+        + $"{{\"m\":\"{MaryId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"\",\"df\":false}},"
+        + $"{{\"m\":\"{SalesId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"Mary Jones\",\"df\":false}},"
+        + "{\"m\":\"\",\"lh\":true}"
+        + "]}";
+
+    private static readonly string ListOwnersOutput =
+        "{\"ok\":true,\"failed\":0,\"rows\":["
+        + $"{{\"g\":\"{AllStaffId}\",\"o\":[{{\"i\":\"{MaryId}\",\"n\":\"Mary Jones\",\"a\":\"mary.jones@example.com\"}},{{\"i\":\"\",\"n\":\"Old Admin\",\"a\":\"\"}}]}},"
+        + $"{{\"g\":\"{FinanceId}\",\"o\":[]}}"
+        + "]}";
+
+    private static RecordedShell ShellFor(string? mailboxes = null, string? lists = null, string? access = null) => new(input =>
+    {
+        using var doc = JsonDocument.Parse(input);
+        var stdout = doc.RootElement.GetProperty("operation").GetString() switch
+        {
+            "mailboxes" => mailboxes,
+            "lists" => lists,
+            "access" => access,
+            _ => null
+        };
+        return new ExchangeShellRun(true, null, false, stdout ?? "{\"ok\":false,\"error\":\"not recorded\"}", "");
+    });
+
+    private static async Task<(List<ConnectorObject> Objects, bool Complete)> RunAskingAsync(RecordedExchange exchange, RecordedShell? shell, string objectClass)
+    {
+        var source = Source(exchange, shell: shell, readAccess: true);
+        var result = await source.EnumerateAsync(objectClass, new SyncProjectScope(), null, CancellationToken.None);
+        var objects = new List<ConnectorObject>();
+        await foreach (var obj in result.Objects) objects.Add(obj);
+        return (objects, result.WasCompleteRead());
+    }
+
+    [Fact]
+    public async Task Litigation_hold_archive_and_mailbox_forwarding_arrive_on_the_mailbox_when_the_connection_asks()
+    {
+        var shell = ShellFor(mailboxes: MailboxFactsOutput);
+        var (objects, complete) = await RunAskingAsync(WithSignInDomain(), shell, "mailbox");
+
+        Assert.True(complete);
+        Assert.Equal(5, objects.Count);
+        var run = Assert.Single(shell.Runs);
+        using (var input = JsonDocument.Parse(run.Input))
+        {
+            Assert.Equal("mailboxes", input.RootElement.GetProperty("operation").GetString());
+            Assert.Equal("example.onmicrosoft.com", input.RootElement.GetProperty("organization").GetString());
+        }
+
+        var john = One(objects, $"mailbox/{JohnId}");
+        Assert.Equal(true, john.Attributes["mailboxFactsRead"]);
+        Assert.Equal(true, john.Attributes["litigationHoldEnabled"]);
+        Assert.Equal("2026-03-04T15:30:00Z", john.Attributes["litigationHoldDate"]);
+        Assert.Equal("Mary Jones", john.Attributes["litigationHoldOwner"]);
+        Assert.Equal("Unlimited", john.Attributes["litigationHoldDuration"]);
+        Assert.Equal("Active", john.Attributes["archiveStatus"]);
+        Assert.Equal(true, john.Attributes["hasArchive"]);
+        Assert.Equal("In-Place Archive -John Smith", john.Attributes["archiveName"]);
+        Assert.Equal(true, john.Attributes["autoExpandingArchiveEnabled"]);
+        // What PowerShell says about forwarding wins over the record's own copy, and is judged inside or outside.
+        Assert.Equal("john.elsewhere@example.net", john.Attributes["forwardingSmtpAddress"]);
+        Assert.Equal(true, john.Attributes["deliverToMailboxAndForward"]);
+        Assert.Contains("john.elsewhere@example.net", (List<string>)john.Attributes["forwardsOutsideTo"]!);
+
+        var mary = One(objects, $"mailbox/{MaryId}");
+        Assert.Equal(true, mary.Attributes["mailboxFactsRead"]);
+        Assert.Equal(false, mary.Attributes["litigationHoldEnabled"]);
+        Assert.Equal("None", mary.Attributes["archiveStatus"]);
+        Assert.Equal(false, mary.Attributes["hasArchive"]);
+        // No hold, so nothing is said about who placed one or for how long.
+        Assert.False(mary.Attributes.ContainsKey("litigationHoldDuration"));
+        Assert.False(mary.Attributes.ContainsKey("litigationHoldOwner"));
+        Assert.False(mary.Attributes.ContainsKey("forwardingSmtpAddress"));
+
+        // Forwarding to another recipient of the organisation.
+        Assert.Equal("Mary Jones", One(objects, $"mailbox/{SalesId}").Attributes["forwardingAddress"]);
+
+        // A mailbox PowerShell did not answer for says so and claims nothing.
+        var room = One(objects, $"mailbox/{RoomId}");
+        Assert.Equal(false, room.Attributes["mailboxFactsRead"]);
+        Assert.False(room.Attributes.ContainsKey("litigationHoldEnabled"));
+        Assert.False(room.Attributes.ContainsKey("hasArchive"));
+    }
+
+    [Theory]
+    [InlineData("{\"ok\":false,\"error\":\"UnAuthorized\"}")]
+    [InlineData("nothing useful")]
+    public async Task When_Exchange_PowerShell_cannot_answer_mailboxes_still_arrive_complete_and_say_the_facts_were_not_read(string stdout)
+    {
+        var (objects, complete) = await RunAskingAsync(WithSignInDomain(), ShellFor(mailboxes: stdout), "mailbox");
+
+        Assert.Equal(5, objects.Count);
+        Assert.True(complete);   // every mailbox was seen; only some facts about them were not
+        Assert.All(objects, o =>
+        {
+            Assert.Equal(false, o.Attributes["mailboxFactsRead"]);
+            Assert.False(o.Attributes.ContainsKey("hasArchive"));
+        });
+        // The recording's own copy of a hold flag (John's) is still passed on.
+        Assert.Equal(false, One(objects, $"mailbox/{JohnId}").Attributes["litigationHoldEnabled"]);
+    }
+
+    [Fact]
+    public async Task A_connection_that_did_not_ask_gets_no_word_about_those_facts_and_starts_nothing()
+    {
+        var shell = ShellFor(mailboxes: MailboxFactsOutput, lists: ListOwnersOutput);
+        var mailboxes = Source(WithSignInDomain(), shell: shell, readAccess: false);
+        var seen = new List<ConnectorObject>();
+        await foreach (var o in mailboxes.ReadAsync("mailbox", new SyncProjectScope(), CancellationToken.None)) seen.Add(o);
+        await foreach (var o in mailboxes.ReadAsync("distributionlist", new SyncProjectScope(), CancellationToken.None)) seen.Add(o);
+
+        Assert.Empty(shell.Runs);
+        Assert.All(seen, o =>
+        {
+            Assert.False(o.Attributes.ContainsKey("mailboxFactsRead"));
+            Assert.False(o.Attributes.ContainsKey("ownersRead"));
+            Assert.False(o.Attributes.ContainsKey("ownerCount"));
+        });
+    }
+
+    [Fact]
+    public async Task Distribution_list_owners_arrive_linked_when_the_connection_asks_and_are_asked_for_once()
+    {
+        var shell = ShellFor(lists: ListOwnersOutput);
+        var (objects, complete) = await RunAskingAsync(WithSignInDomain(), shell, "distributionlist");
+
+        Assert.True(complete);
+        Assert.Equal(2, objects.Count);
+        var run = Assert.Single(shell.Runs);
+        using (var input = JsonDocument.Parse(run.Input))
+            Assert.Equal("lists", input.RootElement.GetProperty("operation").GetString());
+
+        var allStaff = One(objects, $"distributionlist/{AllStaffId}");
+        Assert.Equal(true, allStaff.Attributes["ownersRead"]);
+        Assert.Equal(2, allStaff.Attributes["ownerCount"]);
+        // Only the owner Exchange could place is linked; both are named.
+        Assert.Equal(new[] { MaryId }, (List<string>)allStaff.Attributes["ownerIds"]!);
+        Assert.Equal(new[] { "Mary Jones", "Old Admin" }, (List<string>)allStaff.Attributes["ownerNames"]!);
+        Assert.Equal(3, allStaff.Attributes["memberCount"]);   // members are unchanged by the owner read
+
+        var finance = One(objects, $"distributionlist/{FinanceId}");
+        Assert.Equal(true, finance.Attributes["ownersRead"]);
+        Assert.Equal(0, finance.Attributes["ownerCount"]);
+        Assert.False(finance.Attributes.ContainsKey("ownerIds"));
+    }
+
+    [Fact]
+    public async Task When_owners_cannot_be_read_lists_still_arrive_complete_and_say_so()
+    {
+        var (objects, complete) = await RunAskingAsync(WithSignInDomain(), ShellFor(lists: "{\"ok\":false,\"error\":\"UnAuthorized\"}"), "distributionlist");
+
+        Assert.Equal(2, objects.Count);
+        Assert.True(complete);
+        Assert.All(objects, o =>
+        {
+            Assert.Equal(false, o.Attributes["ownersRead"]);
+            Assert.False(o.Attributes.ContainsKey("ownerCount"));
+        });
+    }
+
+    [Fact]
+    public async Task With_no_distribution_list_to_ask_about_Exchange_PowerShell_is_not_started()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") ? Json(AcceptedDomainsWithSignInDomain)
+                : sent.Uri.AbsolutePath.EndsWith("/v1.0/groups") ? Json("{\"value\":[]}") : null
+        };
+        var shell = ShellFor(lists: ListOwnersOutput);
+        var (objects, complete) = await RunAskingAsync(exchange, shell, "distributionlist");
+
+        Assert.Empty(objects);
+        Assert.True(complete);
+        Assert.Empty(shell.Runs);
+    }
+
+    [Theory]
+    [InlineData("mailbox")]
+    [InlineData("distributionlist")]
+    [InlineData("mailboxpermission")]
+    public async Task Every_attribute_a_record_carries_when_the_connection_asks_has_a_template_row(string objectClass)
+    {
+        var known = AttributeTemplateCatalog.Get(ExchangeOnlineAdapter.Type, objectClass)!.Select(e => e.SourceAttribute).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var (objects, _) = await RunAskingAsync(WithSignInDomain(), ShellFor(MailboxFactsOutput, ListOwnersOutput, AccessOutput), objectClass);
+
+        Assert.NotEmpty(objects);
+        var carried = objects.SelectMany(o => o.Attributes.Keys).Where(k => k is not ("objectGuid" or "objectClass")).Distinct(StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(Array.Empty<string>(), carried.Where(k => !known.Contains(k)).ToArray());
+    }
+
+    [Fact]
+    public void The_script_fits_on_a_command_line()
+    {
+        // The host passes the script as one encoded argument. Windows allows a process 32,767 characters of command
+        // line; the script as it stands takes about 12,400. Past the limit the process would not start at all.
+        var encoded = Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(ExchangeOnlineShellScript.Text));
+        Assert.InRange(encoded.Length, 1, 24000);
+    }
+
+    [Fact]
+    public void Only_the_three_reads_the_script_knows_can_be_asked_for()
+    {
+        var creds = new ExchangeOnlineCredentials(Tenant, ClientId, new string('A', 40), true);
+        foreach (var operation in new[] { "access", "mailboxes", "lists" })
+        {
+            using var input = JsonDocument.Parse(ExchangeOnlineShellReads.BuildInput(operation, creds, "example.onmicrosoft.com"));
+            Assert.Equal(operation, input.RootElement.GetProperty("operation").GetString());
+            Assert.Contains($"'{operation}' {{", ExchangeOnlineShellScript.Text);
+        }
+        Assert.Throws<ArgumentException>(() => ExchangeOnlineShellReads.BuildInput("Set-Mailbox", creds, "example.onmicrosoft.com"));
+        Assert.Contains("default { throw 'unknown operation' }", ExchangeOnlineShellScript.Text);
+    }
 
     // ─── distribution list ────────────────────────────────────────────────
 

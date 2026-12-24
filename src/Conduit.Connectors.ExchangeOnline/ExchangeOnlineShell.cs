@@ -9,14 +9,14 @@ using System.Threading.Tasks;
 namespace Conduit.Connectors.ExchangeOnline;
 
 /// <summary>
-/// Runs the connector's ONE fixed script (<see cref="ExchangeOnlineAccessScript.Text"/>) in Windows PowerShell and
+/// Runs the connector's ONE fixed script (<see cref="ExchangeOnlineShellScript.Text"/>) in Windows PowerShell and
 /// hands back what it printed. The host supplies it (Conduit's one shared PowerShell runner); a test supplies
 /// recorded output. There is deliberately no script parameter: an implementation passes the constant itself, so
 /// nothing that travels through this interface can ever become script.
 /// </summary>
 public interface IExchangeOnlineShell
 {
-    Task<ExchangeShellRun> RunAccessReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken);
+    Task<ExchangeShellRun> RunReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken);
 }
 
 public sealed record ExchangeShellRun(bool Started, string? StartError, bool TimedOut, string StdOut, string StdErr);
@@ -28,27 +28,49 @@ internal sealed record AccessGrant(string Kind, string MailboxId, string Trustee
 internal sealed record AccessRead(IReadOnlyList<AccessGrant>? Grants, string? Failure, int MailboxesFailed);
 
 /// <summary>
-/// Full access and send-as (EXCHANGE-ONLINE-READ-01, the PowerShell slice). Microsoft offers these two only through
-/// Exchange Online PowerShell, so this one read leaves plain HTTPS: a fixed, READ-ONLY script in Windows PowerShell
-/// with the ExchangeOnlineManagement module, signed in as the same app registration with the same certificate.
-///
-/// What keeps it read-only, in order: the session is opened with only two cmdlets loaded, both readers
-/// (<c>-CommandName Get-MailboxPermission,Get-RecipientPermission</c>); the script names no cmdlet that
-/// changes anything (pinned by a test); and the app holds only view-only Exchange roles.
-/// The two are the cmdlets the service supplies. The module's own Get-EXO... readers cannot be named in
-/// <c>-CommandName</c>: the first real trial did that and Exchange answered "Module could not be correctly formed".
-///
-/// Everything that varies (application id, organisation, thumbprint, the mailbox ids) travels on standard input
-/// as JSON and reaches the cmdlets only as parameter values. Nothing is ever parsed as script.
+/// What only Exchange PowerShell says about one mailbox: litigation hold, the archive, and forwarding set on the
+/// mailbox itself. A null member was not answered; it is never turned into "no".
 /// </summary>
-internal static class ExchangeOnlineAccessShell
+internal sealed record MailboxFacts(
+    bool? LitigationHoldEnabled, string? LitigationHoldDate, string? LitigationHoldOwner, string? LitigationHoldDuration,
+    string? ArchiveStatus, string? ArchiveName, bool? AutoExpandingArchiveEnabled,
+    string? ForwardingSmtpAddress, string? ForwardingAddress, bool? DeliverToMailboxAndForward);
+
+/// <summary>An owner of a distribution list. The Entra object id is there when Exchange could say which recipient the owner is.</summary>
+internal sealed record ListOwner(string? EntraObjectId, string Name, string? Address);
+
+/// <summary>The rows of one run, or why there are none.</summary>
+internal sealed record ShellRows(IReadOnlyList<JsonElement>? Rows, string? Failure, int Failed);
+
+/// <summary>
+/// The facts Microsoft offers only through Exchange Online PowerShell (EXCHANGE-ONLINE-READ-01): full access and
+/// send-as; litigation hold, archive and mailbox-level forwarding; distribution list owners. These reads leave
+/// plain HTTPS: one fixed, READ-ONLY script in Windows PowerShell with the ExchangeOnlineManagement module, signed
+/// in as the same app registration with the same certificate. The script does one of three reads, named by the
+/// <c>operation</c> in its input.
+///
+/// What keeps it read-only, in order: the session is opened with only four cmdlets loaded, all readers
+/// (<c>-CommandName Get-MailboxPermission,Get-RecipientPermission,Get-DistributionGroup,Get-Recipient</c>), beside
+/// the module's own Get-EXOMailbox; the script names no cmdlet that changes anything (pinned by a test); and the
+/// app holds only view-only Exchange roles.
+/// The module's own Get-EXO... readers must NOT be named in <c>-CommandName</c>: the first real trial did that and
+/// Exchange answered "Module could not be correctly formed". They are available without being named.
+///
+/// Everything that varies (operation, application id, organisation, thumbprint, the mailbox ids) travels on
+/// standard input as JSON and reaches the cmdlets only as parameter values. Nothing is ever parsed as script.
+/// </summary>
+internal static class ExchangeOnlineShellReads
 {
     public static readonly TimeSpan Timeout = TimeSpan.FromMinutes(15);
+
+    public const string AccessOperation = "access";
+    public const string MailboxesOperation = "mailboxes";
+    public const string ListsOperation = "lists";
 
     private const string SelfTrustee = @"NT AUTHORITY\SELF";
 
     /// <summary>The script, a constant of the product. A test pins that it only reads.</summary>
-    public const string Script = ExchangeOnlineAccessScript.Text;
+    public const string Script = ExchangeOnlineShellScript.Text;
 
     private static readonly Regex OrganizationShape = new(@"^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$", RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
@@ -65,12 +87,17 @@ internal static class ExchangeOnlineAccessShell
             .FirstOrDefault();
 
     /// <summary>The JSON the script reads. Every value is checked for shape first; mailbox ids that are not plain GUIDs are left out.</summary>
-    public static string BuildInput(ExchangeOnlineCredentials credentials, string organization, IEnumerable<string> mailboxIds)
+    public static string BuildInput(ExchangeOnlineCredentials credentials, string organization, IEnumerable<string> mailboxIds) =>
+        BuildInput(AccessOperation, credentials, organization, mailboxIds);
+
+    public static string BuildInput(string operation, ExchangeOnlineCredentials credentials, string organization, IEnumerable<string>? mailboxIds = null)
     {
+        if (operation is not (AccessOperation or MailboxesOperation or ListsOperation)) throw new ArgumentException("Not a read this script does.", nameof(operation));
         if (!OrganizationShape.IsMatch(organization)) throw new ArgumentException("Not a domain name.", nameof(organization));
-        var ids = mailboxIds.Where(id => Guid.TryParse(id, out _)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
+        var ids = (mailboxIds ?? Array.Empty<string>()).Where(id => Guid.TryParse(id, out _)).Distinct(StringComparer.OrdinalIgnoreCase).ToArray();
         return JsonSerializer.Serialize(new Dictionary<string, object>
         {
+            ["operation"] = operation,
             ["appId"] = credentials.ClientId,
             ["organization"] = organization,
             ["thumbprint"] = credentials.CertificateThumbprint,
@@ -78,18 +105,104 @@ internal static class ExchangeOnlineAccessShell
         });
     }
 
+    // ─── full access and send-as ──────────────────────────────────────────
+
     public static async Task<AccessRead> ReadAsync(
         IExchangeOnlineShell shell, ExchangeOnlineCredentials credentials, string organization, IEnumerable<string> mailboxIds,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken) =>
+        ToAccess(await RunAsync(shell, BuildInput(AccessOperation, credentials, organization, mailboxIds), cancellationToken));
+
+    /// <summary>The last JSON line the script printed, as grants. Anything else is a failure, worded without echoing what was printed.</summary>
+    public static AccessRead Parse(string stdout) => ToAccess(ParseRows(stdout));
+
+    private static AccessRead ToAccess(ShellRows read)
     {
-        var run = await shell.RunAccessReadAsync(BuildInput(credentials, organization, mailboxIds), Timeout, cancellationToken);
-        if (!run.Started) return Failed("Windows PowerShell could not be started on this job server.");
-        if (run.TimedOut) return Failed($"Exchange PowerShell did not finish within {Timeout.TotalMinutes:0} minutes.");
-        return Parse(run.StdOut);
+        if (read.Rows is null) return new AccessRead(null, read.Failure, 0);
+        var grants = new List<AccessGrant>();
+        foreach (var item in read.Rows)
+        {
+            var kind = ExchangeOnlineMapping.Str(item, "k");
+            var mailbox = ExchangeOnlineMapping.Str(item, "m");
+            var trustee = ExchangeOnlineMapping.Str(item, "t");
+            if (mailbox is null || trustee is null) continue;
+            if (kind is not (ExchangeOnlineMapping.FullAccess or ExchangeOnlineMapping.SendAs)) continue;
+            // Every mailbox grants these to itself; that is not somebody's access.
+            if (string.Equals(trustee, SelfTrustee, StringComparison.OrdinalIgnoreCase)) continue;
+            grants.Add(new AccessGrant(kind, mailbox, trustee));
+        }
+        return new AccessRead(grants, null, read.Failed);
     }
 
-    /// <summary>The last JSON line the script printed. Anything else is a failure, worded without echoing what was printed.</summary>
-    public static AccessRead Parse(string stdout)
+    // ─── litigation hold, archive, mailbox-level forwarding ───────────────
+
+    /// <summary>Every mailbox's facts by its Entra object id, or the reason there are none.</summary>
+    public static async Task<(IReadOnlyDictionary<string, MailboxFacts>? Facts, string? Failure)> ReadMailboxFactsAsync(
+        IExchangeOnlineShell shell, ExchangeOnlineCredentials credentials, string organization, CancellationToken cancellationToken)
+    {
+        var read = await RunAsync(shell, BuildInput(MailboxesOperation, credentials, organization), cancellationToken);
+        return read.Rows is null ? (null, read.Failure) : (MailboxFactsOf(read.Rows), null);
+    }
+
+    internal static Dictionary<string, MailboxFacts> MailboxFactsOf(IEnumerable<JsonElement> rows)
+    {
+        var facts = new Dictionary<string, MailboxFacts>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            if (!Guid.TryParse(ExchangeOnlineMapping.Str(row, "m"), out var id)) continue;
+            facts[id.ToString("D")] = new MailboxFacts(
+                Flag(row, "lh"), ExchangeOnlineMapping.Str(row, "lhd"), ExchangeOnlineMapping.Str(row, "lho"), ExchangeOnlineMapping.Str(row, "lhu"),
+                ExchangeOnlineMapping.Str(row, "ast"), ExchangeOnlineMapping.Str(row, "an"), Flag(row, "aex"),
+                ExchangeOnlineMapping.SmtpOf(ExchangeOnlineMapping.Str(row, "fs")), ExchangeOnlineMapping.Str(row, "fa"), Flag(row, "df"));
+        }
+        return facts;
+    }
+
+    // ─── distribution list owners ─────────────────────────────────────────
+
+    /// <summary>Every distribution list's owners by the list's Entra object id, or the reason there are none.</summary>
+    public static async Task<(IReadOnlyDictionary<string, IReadOnlyList<ListOwner>>? Owners, string? Failure)> ReadListOwnersAsync(
+        IExchangeOnlineShell shell, ExchangeOnlineCredentials credentials, string organization, CancellationToken cancellationToken)
+    {
+        var read = await RunAsync(shell, BuildInput(ListsOperation, credentials, organization), cancellationToken);
+        return read.Rows is null ? (null, read.Failure) : (ListOwnersOf(read.Rows), null);
+    }
+
+    internal static Dictionary<string, IReadOnlyList<ListOwner>> ListOwnersOf(IEnumerable<JsonElement> rows)
+    {
+        var lists = new Dictionary<string, IReadOnlyList<ListOwner>>(StringComparer.OrdinalIgnoreCase);
+        foreach (var row in rows)
+        {
+            if (!Guid.TryParse(ExchangeOnlineMapping.Str(row, "g"), out var id)) continue;
+            var owners = new List<ListOwner>();
+            if (ExchangeOnlineMapping.TryProp(row, "o", out var o))
+            {
+                var items = o.ValueKind == JsonValueKind.Array ? o.EnumerateArray().ToList()
+                    : o.ValueKind == JsonValueKind.Object ? new List<JsonElement> { o } : new List<JsonElement>();
+                foreach (var item in items)
+                {
+                    var name = ExchangeOnlineMapping.Str(item, "n");
+                    var entraId = Guid.TryParse(ExchangeOnlineMapping.Str(item, "i"), out var owner) ? owner.ToString("D") : null;
+                    if (name is null && entraId is null) continue;
+                    owners.Add(new ListOwner(entraId, name ?? entraId!, ExchangeOnlineMapping.Str(item, "a")));
+                }
+            }
+            lists[id.ToString("D")] = owners;
+        }
+        return lists;
+    }
+
+    // ─── the run and its output ───────────────────────────────────────────
+
+    private static async Task<ShellRows> RunAsync(IExchangeOnlineShell shell, string input, CancellationToken cancellationToken)
+    {
+        var run = await shell.RunReadAsync(input, Timeout, cancellationToken);
+        if (!run.Started) return Failed("Windows PowerShell could not be started on this job server.");
+        if (run.TimedOut) return Failed($"Exchange PowerShell did not finish within {Timeout.TotalMinutes:0} minutes.");
+        return ParseRows(run.StdOut);
+    }
+
+    /// <summary>The rows of the last JSON line the script printed. Anything else is a failure, worded without echoing what was printed.</summary>
+    public static ShellRows ParseRows(string stdout)
     {
         var line = (stdout ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .LastOrDefault(l => l.StartsWith('{'));
@@ -101,26 +214,15 @@ internal static class ExchangeOnlineAccessShell
             if (!(root.TryGetProperty("ok", out var ok) && ok.ValueKind == JsonValueKind.True))
                 return Failed(Explain(root.TryGetProperty("error", out var error) && error.ValueKind == JsonValueKind.String ? error.GetString() : null));
 
-            var grants = new List<AccessGrant>();
+            var items = new List<JsonElement>();
             if (root.TryGetProperty("rows", out var rows))
             {
-                // Windows PowerShell writes a list of one as the one object.
-                var items = rows.ValueKind == JsonValueKind.Array ? rows.EnumerateArray().ToList()
-                    : rows.ValueKind == JsonValueKind.Object ? new List<JsonElement> { rows } : new List<JsonElement>();
-                foreach (var item in items)
-                {
-                    var kind = ExchangeOnlineMapping.Str(item, "k");
-                    var mailbox = ExchangeOnlineMapping.Str(item, "m");
-                    var trustee = ExchangeOnlineMapping.Str(item, "t");
-                    if (mailbox is null || trustee is null) continue;
-                    if (kind is not (ExchangeOnlineMapping.FullAccess or ExchangeOnlineMapping.SendAs)) continue;
-                    // Every mailbox grants these to itself; that is not somebody's access.
-                    if (string.Equals(trustee, SelfTrustee, StringComparison.OrdinalIgnoreCase)) continue;
-                    grants.Add(new AccessGrant(kind, mailbox, trustee));
-                }
+                // Windows PowerShell can write a list of one as the one object.
+                if (rows.ValueKind == JsonValueKind.Array) items.AddRange(rows.EnumerateArray().Where(r => r.ValueKind == JsonValueKind.Object).Select(r => r.Clone()));
+                else if (rows.ValueKind == JsonValueKind.Object) items.Add(rows.Clone());
             }
             var failed = root.TryGetProperty("failed", out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var n) ? n : 0;
-            return new AccessRead(grants, null, failed);
+            return new ShellRows(items, null, failed);
         }
         catch (JsonException)
         {
@@ -128,7 +230,12 @@ internal static class ExchangeOnlineAccessShell
         }
     }
 
-    private static AccessRead Failed(string why) => new(null, why, 0);
+    private static ShellRows Failed(string why) => new(null, why, 0);
+
+    private static bool? Flag(JsonElement row, string name) =>
+        ExchangeOnlineMapping.TryProp(row, name, out var v)
+            ? v.ValueKind == JsonValueKind.True ? true : v.ValueKind == JsonValueKind.False ? false : null
+            : null;
 
     /// <summary>The script's own failure, as a sentence an administrator can act on. The raw text is passed on only in a bounded form.</summary>
     internal static string Explain(string? error)
@@ -166,43 +273,84 @@ internal static class ExchangeOnlineAccessShell
 /// The one script this connector ever runs, as a compile-time constant: nothing can be joined into it at run time.
 /// Public so the host passes it to its PowerShell runner by name.
 /// </summary>
-public static class ExchangeOnlineAccessScript
+public static class ExchangeOnlineShellScript
 {
     public const string Text = @"
-
 $ErrorActionPreference = 'Stop'
 $connected = $false
 try {
     $in = [Console]::In.ReadToEnd() | ConvertFrom-Json
+    $operation = [string]$in.operation
     $thumbprint = [string]$in.thumbprint
     if ($thumbprint -notmatch '^[0-9A-F]{40}$') { throw 'thumbprint' }
     $cert = Get-Item -LiteralPath ('Cert:\LocalMachine\My\' + $thumbprint) -ErrorAction SilentlyContinue
     if (-not $cert) { $cert = Get-Item -LiteralPath ('Cert:\CurrentUser\My\' + $thumbprint) -ErrorAction SilentlyContinue }
     if (-not $cert) { throw 'certificate-not-found' }
     Import-Module ExchangeOnlineManagement
-    Connect-ExchangeOnline -AppId ([string]$in.appId) -Organization ([string]$in.organization) -Certificate $cert -ShowBanner:$false -CommandName Get-MailboxPermission,Get-RecipientPermission
+    Connect-ExchangeOnline -AppId ([string]$in.appId) -Organization ([string]$in.organization) -Certificate $cert -ShowBanner:$false -CommandName Get-MailboxPermission,Get-RecipientPermission,Get-DistributionGroup,Get-Recipient
     $connected = $true
     $rows = New-Object System.Collections.Generic.List[object]
     $failed = 0
-    foreach ($id in @($in.mailboxes)) {
-        $mailbox = [string]$id
-        try {
-            foreach ($p in @(Get-MailboxPermission -Identity $mailbox)) {
-                if (-not $p.Deny -and -not $p.IsInherited -and ((@($p.AccessRights) -join ',') -match 'FullAccess')) {
-                    $rows.Add([pscustomobject]@{ k = 'FullAccess'; m = $mailbox; t = [string]$p.User })
+    switch ($operation) {
+        'access' {
+            foreach ($id in @($in.mailboxes)) {
+                $mailbox = [string]$id
+                try {
+                    foreach ($p in @(Get-MailboxPermission -Identity $mailbox)) {
+                        if (-not $p.Deny -and -not $p.IsInherited -and ((@($p.AccessRights) -join ',') -match 'FullAccess')) {
+                            $rows.Add([pscustomobject]@{ k = 'FullAccess'; m = $mailbox; t = [string]$p.User })
+                        }
+                    }
+                    foreach ($p in @(Get-RecipientPermission -Identity $mailbox)) {
+                        if (([string]$p.AccessControlType -eq 'Allow') -and -not $p.IsInherited -and ((@($p.AccessRights) -join ',') -match 'SendAs')) {
+                            $rows.Add([pscustomobject]@{ k = 'SendAs'; m = $mailbox; t = [string]$p.Trustee })
+                        }
+                    }
                 }
-            }
-            foreach ($p in @(Get-RecipientPermission -Identity $mailbox)) {
-                if (([string]$p.AccessControlType -eq 'Allow') -and -not $p.IsInherited -and ((@($p.AccessRights) -join ',') -match 'SendAs')) {
-                    $rows.Add([pscustomobject]@{ k = 'SendAs'; m = $mailbox; t = [string]$p.Trustee })
-                }
+                catch { $failed++ }
             }
         }
-        catch { $failed++ }
+        'mailboxes' {
+            $wanted = 'ExternalDirectoryObjectId','LitigationHoldEnabled','LitigationHoldDate','LitigationHoldOwner','LitigationHoldDuration','ArchiveStatus','ArchiveName','AutoExpandingArchiveEnabled','ForwardingSmtpAddress','ForwardingAddress','DeliverToMailboxAndForward'
+            foreach ($x in @(Get-EXOMailbox -ResultSize Unlimited -Properties $wanted)) {
+                $id = [string]$x.ExternalDirectoryObjectId
+                if (-not $id) { continue }
+                $since = $null
+                if ($x.LitigationHoldDate) { $since = ([datetime]$x.LitigationHoldDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                $rows.Add([pscustomobject]@{
+                    m = $id
+                    lh = [bool]$x.LitigationHoldEnabled; lhd = $since; lho = [string]$x.LitigationHoldOwner; lhu = [string]$x.LitigationHoldDuration
+                    ast = [string]$x.ArchiveStatus; an = (@($x.ArchiveName) -join '; '); aex = [bool]$x.AutoExpandingArchiveEnabled
+                    fs = [string]$x.ForwardingSmtpAddress; fa = [string]$x.ForwardingAddress; df = [bool]$x.DeliverToMailboxAndForward
+                })
+            }
+        }
+        'lists' {
+            $known = @{}
+            foreach ($g in @(Get-DistributionGroup -ResultSize Unlimited)) {
+                $gid = [string]$g.ExternalDirectoryObjectId
+                if (-not $gid) { continue }
+                $owners = New-Object System.Collections.Generic.List[object]
+                foreach ($o in @($g.ManagedBy)) {
+                    $name = [string]$o
+                    if (-not $name) { continue }
+                    if (-not $known.ContainsKey($name)) {
+                        try {
+                            $r = Get-Recipient -Identity $name | Select-Object -First 1
+                            $known[$name] = [pscustomobject]@{ i = [string]$r.ExternalDirectoryObjectId; n = [string]$r.DisplayName; a = [string]$r.PrimarySmtpAddress }
+                        }
+                        catch { $known[$name] = [pscustomobject]@{ i = ''; n = $name; a = '' } }
+                    }
+                    $owners.Add($known[$name])
+                }
+                $rows.Add([pscustomobject]@{ g = $gid; o = $owners.ToArray() })
+            }
+        }
+        default { throw 'unknown operation' }
     }
     Disconnect-ExchangeOnline -Confirm:$false
     $connected = $false
-    [pscustomobject]@{ ok = $true; failed = $failed; rows = $rows.ToArray() } | ConvertTo-Json -Compress -Depth 4
+    [pscustomobject]@{ ok = $true; failed = $failed; rows = $rows.ToArray() } | ConvertTo-Json -Compress -Depth 6
 }
 catch {
     $said = [string]$_.Exception.Message

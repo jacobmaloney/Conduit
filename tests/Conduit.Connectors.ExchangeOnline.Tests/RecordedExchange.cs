@@ -51,7 +51,7 @@ internal sealed class RecordedExchange : HttpMessageHandler
 
         public List<(string Input, TimeSpan Timeout)> Runs { get; } = new();
 
-        public Task<ExchangeShellRun> RunAccessReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
+        public Task<ExchangeShellRun> RunReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
         {
             Runs.Add((standardInput, timeout));
             return Task.FromResult(_answer(standardInput));

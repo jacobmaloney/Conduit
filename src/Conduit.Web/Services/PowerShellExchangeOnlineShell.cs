@@ -9,9 +9,9 @@ namespace Conduit.Web.Services;
 /// </summary>
 public sealed class PowerShellExchangeOnlineShell : IExchangeOnlineShell
 {
-    public async Task<ExchangeShellRun> RunAccessReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
+    public async Task<ExchangeShellRun> RunReadAsync(string standardInput, TimeSpan timeout, CancellationToken cancellationToken)
     {
-        var run = await PowerShellProcess.RunAsync(ExchangeOnlineAccessScript.Text, standardInput, timeout, cancellationToken);
+        var run = await PowerShellProcess.RunAsync(ExchangeOnlineShellScript.Text, standardInput, timeout, cancellationToken);
         return new ExchangeShellRun(run.Started, run.StartError, run.TimedOut, run.StdOut, run.StdErr);
     }
 }

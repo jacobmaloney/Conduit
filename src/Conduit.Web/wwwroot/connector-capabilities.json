@@ -724,7 +724,7 @@
           },
           {
             "key": "ReadMailboxAccess",
-            "label": "Also read full access and send-as",
+            "label": "Also read full access, send-as, litigation hold, archive and list owners",
             "required": false,
             "secret": false
           }
@@ -733,7 +733,7 @@
     ],
     "tenantFieldRequirements": [],
     "knownLimitations": [
-      "Read-only. Full access and send-as need Exchange PowerShell on the job server. Litigation hold, archive detail and distribution list owners are not read yet."
+      "Read-only. Full access, send-as, litigation hold, archive and distribution list owners need Exchange PowerShell on the job server. Dynamic distribution lists are not read."
     ],
     "testStatus": "Tested",
     "docsPath": "/docs/connectors/ExchangeOnline"
