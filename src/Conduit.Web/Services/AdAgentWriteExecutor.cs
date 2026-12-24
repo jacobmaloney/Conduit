@@ -432,7 +432,7 @@ public sealed class AdAgentWriteExecutor
     /// sealing (<see cref="EcdhSealing"/>). Interops with WebCrypto on the IdentityCenter side (deriveBits + HKDF +
     /// AES-GCM, tag appended to ciphertext). Output carries the agent EPHEMERAL public key only.
     /// </summary>
-    private static string SealToRecipient(string password, RecipientJwk jwk, string? recipientKeyFp)
+    public static string SealToRecipient(string password, RecipientJwk jwk, string? recipientKeyFp)
     {
         RecipientJwk.TryDecode(jwk, out var xBytes, out var yBytes);
         using var recipient = System.Security.Cryptography.ECDiffieHellman.Create();

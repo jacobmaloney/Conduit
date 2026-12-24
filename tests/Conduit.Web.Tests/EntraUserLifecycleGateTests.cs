@@ -166,4 +166,149 @@ public class EntraUserLifecycleGateTests
         while (dir is not null && !Directory.Exists(Path.Combine(dir.FullName, "src", "Conduit.Web"))) dir = dir.Parent;
         return dir!.FullName;
     }
+
+    // ── ENTRA-USER-PASSWORD-01 and ENTRA-USER-CREATE-01 ──
+
+    private static (string X, string Y) Key()
+    {
+        using var ec = System.Security.Cryptography.ECDiffieHellman.Create(System.Security.Cryptography.ECCurve.NamedCurves.nistP256);
+        var q = ec.ExportParameters(false).Q;
+        static string B(byte[] b) => Convert.ToBase64String(b).TrimEnd('=').Replace('+', '-').Replace('/', '_');
+        return (B(q.X!), B(q.Y!));
+    }
+
+    private static string KeyJson()
+    {
+        var (x, y) = Key();
+        return "\"recipientPublicKeyJwk\":{\"x\":\"" + x + "\",\"y\":\"" + y + "\"},\"recipientKeyFp\":\"fp-1\"";
+    }
+
+    private static string Create(string attributes, string? key = null, string extra = "") =>
+        "{\"schemaVersion\":1,\"sourceConnectionName\":\"Contoso Entra\",\"operation\":\"CreateUser\",\"objectClass\":\"user\",\"attributes\":{" + attributes + "}"
+        + (key is null ? "" : "," + key) + (extra.Length > 0 ? "," + extra : "") + "}";
+
+    private const string Named = "\"displayName\":\"John Smith\",\"userPrincipalName\":\"John.Smith@Example.com\"";
+
+    [Fact]
+    public void A_password_reset_needs_a_user_account_and_the_key_of_whoever_asked()
+    {
+        var (ok, _) = EntraWriteGate.Parse(Payload("ResetPassword", extra: KeyJson()));
+        Assert.NotNull(ok);
+        Assert.Equal(EntraWriteGate.RecipientKeyMissing, Refusal(Payload("ResetPassword")));
+        Assert.Equal(EntraWriteGate.RecipientKeyMissing, Refusal(Payload("ResetPassword", extra: "\"recipientPublicKeyJwk\":{\"x\":\"AAAA\",\"y\":\"AAAA\"}")));
+        Assert.Contains("applies to a user account", Refusal(Payload("ResetPassword", cls: "group", extra: KeyJson())));
+        // It is neither one of the app changes nor an account removal: it has a switch of its own.
+        Assert.False(EntraWriteGate.IsPrivileged(EntraWriteGate.OpResetPassword));
+        Assert.False(EntraWriteGate.IsAccountRemoval(EntraWriteGate.OpResetPassword));
+    }
+
+    [Fact]
+    public void A_password_is_not_reset_for_an_administrator_a_synced_account_or_one_that_was_not_found()
+    {
+        Assert.Null(EntraWriteGate.CheckPasswordReset(Account()));
+        Assert.Null(EntraWriteGate.CheckPasswordReset(Account(enabled: true)));   // switched on or off, either may be reset
+        Assert.Contains("was not found", EntraWriteGate.CheckPasswordReset(null));
+        Assert.Contains("holds an admin role", EntraWriteGate.CheckPasswordReset(Account(role: true)));
+        Assert.Contains("can be given admin roles", EntraWriteGate.CheckPasswordReset(Account(roleGroup: true)));
+        Assert.Contains("synced from on-premises", EntraWriteGate.CheckPasswordReset(Account(synced: true)));
+    }
+
+    [Fact]
+    public void A_password_is_not_reset_for_an_account_with_an_indirect_way_to_admin_power_or_with_a_key_off_the_curve()
+    {
+        Assert.Null(EntraWriteGate.CheckPasswordResetReach(new EntraDirectoryWriter.RemovalFacts(false, false)));
+        Assert.Contains("can switch an admin role on for itself", EntraWriteGate.CheckPasswordResetReach(new EntraDirectoryWriter.RemovalFacts(true, false)));
+        Assert.Contains("owns an app or a group", EntraWriteGate.CheckPasswordResetReach(new EntraDirectoryWriter.RemovalFacts(false, true)));
+        Assert.Contains("could not be read", EntraWriteGate.CheckPasswordResetReach(null));
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var reach = executor.IndexOf("EntraWriteGate.CheckPasswordResetReach(await writer.GetRemovalFactsAsync(target, ct))", StringComparison.Ordinal);
+        Assert.True(reach > 0 && reach < executor.IndexOf("await writer.ResetPasswordAsync(target, password, ct);", StringComparison.Ordinal));
+        // 32 bytes each, but not a point on the curve: refused in the parse, before anything is changed.
+        var offCurve = "\"recipientPublicKeyJwk\":{\"x\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\",\"y\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\"}";
+        Assert.Equal(EntraWriteGate.RecipientKeyMissing, Refusal(Payload("ResetPassword", extra: offCurve)));
+    }
+
+    [Fact]
+    public void A_new_account_is_read_whole_and_its_alias_comes_from_its_sign_in_name()
+    {
+        var (p, refusal) = EntraWriteGate.Parse(Create(Named + ",\"givenName\":\"John\",\"sn\":\"Smith\",\"department\":\"Sales\",\"title\":\"Rep\",\"usageLocation\":\"us\"", KeyJson()));
+        Assert.Null(refusal);
+        Assert.Equal(string.Empty, p!.ObjectGuid);
+        var (account, _) = EntraWriteGate.NewAccountFrom(p.Attributes);
+        Assert.Equal("John Smith", account!.DisplayName);
+        Assert.Equal("john.smith@example.com", account.UserPrincipalName);   // one spelling
+        Assert.Equal("John.Smith", account.MailNickname);
+        Assert.Equal("US", account.UsageLocation);
+        Assert.Equal(("John", "Smith", "Sales", "Rep"), (account.GivenName, account.Surname, account.Department, account.JobTitle));
+    }
+
+    [Theory]
+    [InlineData("\"userPrincipalName\":\"john@example.com\"", "needs a display name")]
+    [InlineData("\"displayName\":\"John Smith\"", "needs a sign-in name")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john smith@example.com\"", "needs a sign-in name")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john..smith@example.com\"", "needs a sign-in name")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john@example.com\",\"mailNickname\":\"john smith\"", "mail alias")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john@example.com\",\"usageLocation\":\"USA\"", "two-letter country code")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john@example.com\",\"accountEnabled\":\"true\"", "'accountEnabled' is not set on a new account")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john@example.com\",\"userType\":\"Guest\"", "'userType' is not set on a new account")]
+    [InlineData("\"displayName\":\"John Smith\",\"userPrincipalName\":\"john@example.com\",\"passwordProfile\":\"x\"", "'passwordProfile' is not set on a new account")]
+    public void A_new_account_that_is_not_whole_or_names_anything_else_is_refused(string attributes, string reason) =>
+        Assert.Contains(reason, Refusal(Create(attributes, KeyJson())));
+
+    [Fact]
+    public void A_new_account_names_no_existing_object_needs_a_key_and_is_a_user()
+    {
+        Assert.Equal(EntraWriteGate.RecipientKeyMissing, Refusal(Create(Named)));
+        Assert.Contains("names no existing object", Refusal(Create(Named, KeyJson(), "\"objectGuid\":\"" + UserId + "\"")));
+        Assert.Contains("makes a user account", Refusal(Create(Named, KeyJson()).Replace("\"objectClass\":\"user\"", "\"objectClass\":\"group\"")));
+        Assert.Contains("names no attribute", Refusal(Create("", KeyJson())));
+    }
+
+    [Fact]
+    public void A_new_account_signs_in_under_a_domain_the_organisation_has_verified()
+    {
+        var verified = new HashSet<string>(StringComparer.OrdinalIgnoreCase) { "example.com" };
+        Assert.Null(EntraWriteGate.CheckNewAccountDomain("john@example.com", verified));
+        Assert.Contains("'example.org' is not a domain this organisation has verified", EntraWriteGate.CheckNewAccountDomain("john@example.org", verified));
+        Assert.Contains("sub.example.com", EntraWriteGate.CheckNewAccountDomain("john@sub.example.com", verified));   // a sub-domain is another domain
+        Assert.Contains("could not be read", EntraWriteGate.CheckNewAccountDomain("john@example.com", new HashSet<string>()));
+        Assert.Contains("could not be read", EntraWriteGate.CheckNewAccountDomain("john@example.com", null));
+    }
+
+    [Fact]
+    public void What_comes_back_is_the_sealed_password_and_what_was_made_and_never_the_password()
+    {
+        var (x, y) = Key();
+        var sealedJson = AdAgentWriteExecutor.SealToRecipient("Correct-Horse-9!", new AdAgentWriteExecutor.RecipientJwk { X = x, Y = y }, "fp-1");
+        var result = EntraWriteGate.CreatedResult(sealedJson, UserId, new EntraDirectoryWriter.NewAccount("John Smith", "john@example.com", "john"));
+        using var doc = System.Text.Json.JsonDocument.Parse(result);
+        Assert.Equal(UserId, doc.RootElement.GetProperty("objectGuid").GetString());
+        Assert.Equal("john@example.com", doc.RootElement.GetProperty("userPrincipalName").GetString());
+        Assert.True(doc.RootElement.TryGetProperty("sealedPassword", out _));
+        Assert.DoesNotContain("Correct-Horse-9!", result);
+    }
+
+    [Fact]
+    public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
+    {
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
+        var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);
+        var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
+        Assert.True(passwords > 0 && create > passwords && credential > create);
+        // The password leaves only sealed, and the reference is dropped whatever happens.
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(executor, @"finally \{ password = null!; \}").Count);
+        Assert.DoesNotContain("{password}", executor);
+        var sw = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraWriteSwitch.cs")).Replace("\r\n", "\n");
+        Assert.Contains("foreach (var choice in Dependents)\n            if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(choice.Key)))\n                await SetAsync(choice, false, changedBy);", sw);
+        // A new account is made switched off, a member, with a password it must change.
+        var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.Contains("AccountEnabled = false,", writer);
+        Assert.Contains("UserType = \"Member\",", writer);
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(writer, "ForceChangePasswordNextSignIn = true").Count);
+    }
+
+    private static string Root([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
+        Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
 }

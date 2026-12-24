@@ -558,7 +558,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         }
         else if (string.Equals(command.CommandType, CommandApplyEntraWrite, StringComparison.OrdinalIgnoreCase))
         {
-            (success, message) = await ApplyEntraWriteAsync(command.Id, command.PayloadJson, ct);
+            (success, message, resultJson) = await ApplyEntraWriteAsync(command.Id, command.PayloadJson, ct);
         }
         else if (string.Equals(command.CommandType, CommandApplyExchangeWrite, StringComparison.OrdinalIgnoreCase))
         {
@@ -756,11 +756,13 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     /// shim: the operation list, the class check, the live group check and the Graph calls live in
     /// EntraAgentWriteExecutor (+ EntraDirectoryWriter). The raw payload is never logged here.
     /// </summary>
-    private async Task<(bool Success, string Message)> ApplyEntraWriteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
+    private async Task<(bool Success, string Message, string? ResultJson)> ApplyEntraWriteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
     {
         using var scope = _scopeFactory.CreateScope();
         var executor = scope.ServiceProvider.GetRequiredService<Conduit.Web.Services.EntraAgentWriteExecutor>();
-        return await executor.ExecuteAsync(commandId, payloadJson, ct);
+        var (ok, message) = await executor.ExecuteAsync(commandId, payloadJson, ct);
+        // A password reset and a new account return the password sealed to whoever asked, as the directory reset does. Never logged.
+        return (ok, message, executor.LastResultJson);
     }
 
     /// <summary>

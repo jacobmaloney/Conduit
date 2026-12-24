@@ -65,8 +65,15 @@ public sealed class EntraAgentWriteExecutor
         _logger = logger;
     }
 
+    /// <summary>
+    /// What a password reset or a new account returns beside its message: the new password sealed to the key of
+    /// whoever asked (and, for a new account, its id and sign-in name). Null for every other change. Never logged.
+    /// </summary>
+    public string? LastResultJson { get; private set; }
+
     public async Task<(bool Success, string Message)> ExecuteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
     {
+        LastResultJson = null;
         // (0) The switch, before anything else is read.
         if (!await _switch.IsEnabledAsync()) return (false, EntraWriteGate.SwitchedOff);
 
@@ -83,6 +90,12 @@ public sealed class EntraAgentWriteExecutor
         // (A) The third switch, for taking an account away.
         if (EntraWriteGate.IsAccountRemoval(op) && !await _switch.IsAccountsEnabledAsync())
             return (false, EntraWriteGate.AccountsSwitchedOff);
+
+        // (W) A switch each for a new password and for a new account.
+        if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))
+            return (false, EntraWriteGate.PasswordsSwitchedOff);
+        if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))
+            return (false, EntraWriteGate.CreateSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -254,6 +267,72 @@ public sealed class EntraAgentWriteExecutor
                     Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
                     return (true, $"Deleted the Entra account [{live!.DisplayName}]. Entra keeps it for 30 days, and it can be restored there.");
                 }
+                case EntraWriteGate.OpResetPassword:
+                {
+                    // (W) Read the account live: never an administrator's, never one whose password a directory keeps.
+                    var live = await writer.GetAccountFactsAsync(target, ct);
+                    var resetRefusal = EntraWriteGate.CheckPasswordReset(live);
+                    if (resetRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + resetRefusal);
+                        return (false, resetRefusal);
+                    }
+                    // (W) What the account check cannot see: a role it can switch on for itself, an app or a group it
+                    //     owns. Whoever holds its new password holds those. A read that fails throws, and nothing is reset.
+                    var reachRefusal = EntraWriteGate.CheckPasswordResetReach(await writer.GetRemovalFactsAsync(target, ct));
+                    if (reachRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + reachRefusal);
+                        return (false, reachRefusal);
+                    }
+                    if (!ResetCeiling.TryTake(DateTime.UtcNow))
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + EntraWriteGate.ResetCeilingReached);
+                        return (false, EntraWriteGate.ResetCeilingReached);
+                    }
+                    var password = AgentPasswordGenerator.Generate(AgentPasswordGenerator.DefaultLength);
+                    try
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "sending");
+                        await writer.ResetPasswordAsync(target, password, ct);
+                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                        LastResultJson = AdAgentWriteExecutor.SealToRecipient(password, payload.RecipientPublicKeyJwk!, payload.RecipientKeyFp);
+                    }
+                    finally { password = null!; }   // the only reference; never logged, never in a message
+                    return (true, $"Reset the password of the Entra account [{live!.DisplayName}]; sealed to recipient key {payload.RecipientKeyFp}. The account chooses a new one at its next sign-in.");
+                }
+                case EntraWriteGate.OpCreateUser:
+                {
+                    var (account, _) = EntraWriteGate.NewAccountFrom(payload.Attributes);   // Parse proved it whole
+                    // (W) Read the organisation live: the sign-in name ends in a domain it has verified, and is free.
+                    var domainRefusal = EntraWriteGate.CheckNewAccountDomain(account!.UserPrincipalName, await writer.GetVerifiedDomainsAsync(ct));
+                    if (domainRefusal is not null)
+                    {
+                        Audit(commandId, op, account.UserPrincipalName, null, tenantId.Value, "refused: " + domainRefusal);
+                        return (false, domainRefusal);
+                    }
+                    if (await writer.SignInNameTakenAsync(account.UserPrincipalName, ct))
+                    {
+                        Audit(commandId, op, account.UserPrincipalName, null, tenantId.Value, "refused: " + EntraWriteGate.SignInNameTaken);
+                        return (false, EntraWriteGate.SignInNameTaken);
+                    }
+                    if (!CreateCeiling.TryTake(DateTime.UtcNow))
+                    {
+                        Audit(commandId, op, account.UserPrincipalName, null, tenantId.Value, "refused: " + EntraWriteGate.CreateCeilingReached);
+                        return (false, EntraWriteGate.CreateCeilingReached);
+                    }
+                    var password = AgentPasswordGenerator.Generate(AgentPasswordGenerator.DefaultLength);
+                    try
+                    {
+                        Audit(commandId, op, account.UserPrincipalName, null, tenantId.Value, "sending");
+                        var newId = await writer.CreateUserAsync(account, password, ct);
+                        Audit(commandId, op, newId, null, tenantId.Value, "accepted by Entra");
+                        LastResultJson = EntraWriteGate.CreatedResult(
+                            AdAgentWriteExecutor.SealToRecipient(password, payload.RecipientPublicKeyJwk!, payload.RecipientKeyFp), newId, account);
+                    }
+                    finally { password = null!; }
+                    return (true, $"Created the Entra account [{account.DisplayName}] ({account.UserPrincipalName}), switched off. Its first password is sealed to recipient key {payload.RecipientKeyFp}.");
+                }
                 case EntraWriteGate.OpAddOwner:
                 case EntraWriteGate.OpRemoveOwner:
                 case EntraWriteGate.OpRemoveCredential:
@@ -352,6 +431,8 @@ public sealed class EntraAgentWriteExecutor
     }
 
     private static readonly SlidingCeiling DeleteCeiling = new(EntraWriteGate.MaxDeletesPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling ResetCeiling = new(EntraWriteGate.MaxPasswordResetsPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling CreateCeiling = new(EntraWriteGate.MaxCreatesPerHour, TimeSpan.FromHours(1));
 
     private void Audit(Guid commandId, string operation, string target, string? member, Guid tenantId, string outcome) =>
         _logger.LogWarning(
@@ -382,6 +463,148 @@ public static class EntraWriteGate
     public const string OpDeleteUser = "DeleteUser";
 
     public static bool IsAccountRemoval(string operation) => operation == OpDeleteUser;
+
+    /// <summary>ENTRA-USER-PASSWORD-01: a new password, made here and returned sealed. Runs only while its own switch is on.</summary>
+    public const string OpResetPassword = "ResetPassword";
+
+    /// <summary>ENTRA-USER-CREATE-01: a new member account, made switched off. Runs only while its own switch is on.</summary>
+    public const string OpCreateUser = "CreateUser";
+
+    public const int MaxPasswordResetsPerHour = 20;
+    public const int MaxCreatesPerHour = 10;
+
+    public const string PasswordsSwitchedOff =
+        "ApplyEntraWrite: this job server does not reset passwords yet. An administrator switches that on in Conduit, under Configuration, General.";
+    public const string CreateSwitchedOff =
+        "ApplyEntraWrite: this job server does not create accounts yet. An administrator switches that on in Conduit, under Configuration, General.";
+    public const string ResetCeilingReached =
+        "ApplyEntraWrite: refused: this job server has reset as many passwords as it resets in an hour. Try again later, or reset it in Microsoft Entra.";
+    public const string CreateCeilingReached =
+        "ApplyEntraWrite: refused: this job server has created as many accounts as it creates in an hour. Try again later, or create it in Microsoft Entra.";
+    public const string SignInNameTaken =
+        "ApplyEntraWrite: refused: an account already signs in under that name.";
+
+    /// <summary>
+    /// The live account check before its password is reset. An administrator's password is a way into the tenant,
+    /// and a synced account's password is kept by its directory. Null when the reset may proceed.
+    /// </summary>
+    public static string? CheckPasswordReset(EntraDirectoryWriter.AccountFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        if (live.HoldsAdminRole)
+            return "ApplyEntraWrite: refused: this account holds an admin role. Reset an administrator's password in Microsoft Entra.";
+        if (live.InAdminRoleGroup)
+            return "ApplyEntraWrite: refused: this account is in a group that can be given admin roles. Reset its password in Microsoft Entra.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this account is synced from on-premises Active Directory; reset its password there.";
+        return null;
+    }
+
+    /// <summary>
+    /// Security review 2026-12-24: the second live check before a password is reset. An account that can switch an
+    /// admin role on for itself, or owns an app or a group, is a way to that power for whoever holds its password.
+    /// </summary>
+    public static string? CheckPasswordResetReach(EntraDirectoryWriter.RemovalFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account's roles and what it owns could not be read.";
+        if (live.EligibleForRole)
+            return "ApplyEntraWrite: refused: this account can switch an admin role on for itself. Reset its password in Microsoft Entra.";
+        if (live.OwnsSomething)
+            return "ApplyEntraWrite: refused: this account owns an app or a group. Reset its password in Microsoft Entra.";
+        return null;
+    }
+
+    /// <summary>What a new account may be given, by the directory names a write carries. Nothing else is accepted.</summary>
+    public static readonly IReadOnlySet<string> NewAccountAttributes = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        { "displayName", "userPrincipalName", "mailNickname", "givenName", "sn", "department", "title", "usageLocation" };
+
+    private static readonly System.Text.RegularExpressions.Regex SignInNamePattern =
+        new(@"^[A-Za-z0-9](?:[A-Za-z0-9._'-]{0,62}[A-Za-z0-9])?@[A-Za-z0-9](?:[A-Za-z0-9.-]{1,188}[A-Za-z0-9])$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+    private static readonly System.Text.RegularExpressions.Regex AliasPattern =
+        new(@"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$", System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+
+    /// <summary>
+    /// Reads a new account from the payload's attributes, or says why it cannot be made: an attribute outside the
+    /// list, a missing or malformed name, a value too long or holding a control character. The alias defaults to the
+    /// sign-in name's own first part.
+    /// </summary>
+    public static (EntraDirectoryWriter.NewAccount? Account, string? Refusal) NewAccountFrom(Dictionary<string, string?>? attributes)
+    {
+        if (attributes is null || attributes.Count == 0) return (null, "ApplyEntraWrite: CreateUser names no attribute.");
+        var given = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var (name, value) in attributes)
+        {
+            if (!NewAccountAttributes.Contains(name))
+                return (null, $"ApplyEntraWrite: '{name}' is not set on a new account from here.");
+            var text = value?.Trim();
+            if (string.IsNullOrEmpty(text)) continue;
+            if (text.Length > 256 || text.Any(char.IsControl))
+                return (null, $"ApplyEntraWrite: the value of '{name}' is too long or holds a character that cannot be stored.");
+            if (!given.TryAdd(name, text))
+                return (null, $"ApplyEntraWrite: '{name}' is named twice.");
+        }
+        if (!given.TryGetValue("displayName", out var displayName))
+            return (null, "ApplyEntraWrite: a new account needs a display name.");
+        if (!given.TryGetValue("userPrincipalName", out var upn) || upn.Length > 113 || upn.Contains("..", StringComparison.Ordinal) || !SignInNamePattern.IsMatch(upn))
+            return (null, "ApplyEntraWrite: a new account needs a sign-in name shaped like name@domain.");
+        var alias = given.TryGetValue("mailNickname", out var typedAlias) ? typedAlias
+            : new string(upn[..upn.IndexOf('@')].Where(c => char.IsAsciiLetterOrDigit(c) || c is '.' or '_' or '-').ToArray());
+        if (!AliasPattern.IsMatch(alias))
+            return (null, "ApplyEntraWrite: the mail alias may hold letters, digits, dots, hyphens and underscores only.");
+        given.TryGetValue("usageLocation", out var usage);
+        if (usage is not null && (usage.Length != 2 || !usage.All(char.IsAsciiLetter)))
+            return (null, "ApplyEntraWrite: the usage location is a two-letter country code.");
+        given.TryGetValue("givenName", out var first);
+        given.TryGetValue("sn", out var last);
+        given.TryGetValue("department", out var department);
+        given.TryGetValue("title", out var title);
+        if ((first?.Length ?? 0) > 64 || (last?.Length ?? 0) > 64 || (department?.Length ?? 0) > 64 || (title?.Length ?? 0) > 128)
+            return (null, "ApplyEntraWrite: a name, department or job title is longer than Microsoft Entra stores.");
+        return (new EntraDirectoryWriter.NewAccount(displayName, upn.ToLowerInvariant(), alias, first, last, department, title, usage?.ToUpperInvariant()), null);
+    }
+
+    /// <summary>A new account signs in under a domain the organisation has verified. Null when it does.</summary>
+    public static string? CheckNewAccountDomain(string userPrincipalName, IReadOnlySet<string>? verifiedDomains)
+    {
+        if (verifiedDomains is null || verifiedDomains.Count == 0)
+            return "ApplyEntraWrite: refused: the organisation's verified domains could not be read.";
+        var domain = userPrincipalName[(userPrincipalName.LastIndexOf('@') + 1)..];
+        return verifiedDomains.Contains(domain) ? null
+            : $"ApplyEntraWrite: refused: '{domain}' is not a domain this organisation has verified.";
+    }
+
+    /// <summary>The result a new account returns: the sealed password as the reset returns it, with what was made beside it.</summary>
+    public static string CreatedResult(string sealedJson, string newId, EntraDirectoryWriter.NewAccount account)
+    {
+        var node = System.Text.Json.Nodes.JsonNode.Parse(sealedJson)!.AsObject();
+        node["objectGuid"] = newId;
+        node["userPrincipalName"] = account.UserPrincipalName;
+        node["displayName"] = account.DisplayName;
+        return node.ToJsonString();
+    }
+
+    /// <summary>
+    /// True when the payload carries a public key that is a point on P-256. Asked before anything is changed: a key
+    /// that only has the right length would let the password be set and then fail to seal, leaving a password nobody holds.
+    /// </summary>
+    public static bool HasRecipientKey(ApplyEntraWritePayload p)
+    {
+        if (p.RecipientPublicKeyJwk is not { } key || !AdAgentWriteExecutor.RecipientJwk.TryDecode(key, out var x, out var y)) return false;
+        try
+        {
+            using var ec = System.Security.Cryptography.ECDiffieHellman.Create();
+            ec.ImportParameters(new System.Security.Cryptography.ECParameters
+            {
+                Curve = System.Security.Cryptography.ECCurve.NamedCurves.nistP256,
+                Q = new System.Security.Cryptography.ECPoint { X = x, Y = y }
+            });
+            return true;
+        }
+        catch (Exception) { return false; }   // whatever the platform throws for a point off the curve
+    }
+
+    public const string RecipientKeyMissing =
+        "ApplyEntraWrite: a valid P-256 recipientPublicKeyJwk (x,y) is required, so the new password can be sealed to whoever asked.";
 
     /// <summary>What IdentityCenter is told while the third switch is off.</summary>
     public const string AccountsSwitchedOff =
@@ -613,7 +836,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -667,6 +890,18 @@ public static class EntraWriteGate
                 return (null, "ApplyEntraWrite: UpdateOAuthGrantScopes names no scope.");
             return (p, null);
         }
+        if (op == OpCreateUser)
+        {
+            // A new account has no id yet: one in the payload is a mistake, never a hint.
+            if (!string.Equals(cls, "user", StringComparison.OrdinalIgnoreCase))
+                return (null, $"ApplyEntraWrite: {op} makes a user account, not '{p.ObjectClass}'.");
+            if (!string.IsNullOrWhiteSpace(p.ObjectGuid))
+                return (null, "ApplyEntraWrite: CreateUser names no existing object.");
+            if (NewAccountFrom(p.Attributes).Refusal is { } newAccountRefusal) return (null, newAccountRefusal);
+            if (!HasRecipientKey(p)) return (null, RecipientKeyMissing);
+            p.ObjectGuid = string.Empty;
+            return (p, null);
+        }
         if (!EntraDirectoryWriter.IsValidId(p.ObjectGuid))
             return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
         if (op is OpAddOwner or OpRemoveOwner or OpRemoveCredential)
@@ -716,6 +951,7 @@ public static class EntraWriteGate
             if (string.Equals(p.ManagerObjectGuid, p.ObjectGuid, StringComparison.OrdinalIgnoreCase))
                 return (null, "ApplyEntraWrite: an account cannot be its own manager.");
         }
+        if (op == OpResetPassword && !HasRecipientKey(p)) return (null, RecipientKeyMissing);
         return (p, null);
     }
 
@@ -777,6 +1013,9 @@ public sealed class ApplyEntraWritePayload
     [JsonPropertyName("keyId")] public string? KeyId { get; set; }
     /// <summary>UpdateOAuthGrantScopes: the scopes the consent is to keep, separated by spaces.</summary>
     [JsonPropertyName("scopes")] public string? Scopes { get; set; }
+    /// <summary>ResetPassword, CreateUser: the public key of whoever asked; the new password is sealed to it and to nothing else.</summary>
+    [JsonPropertyName("recipientPublicKeyJwk")] public AdAgentWriteExecutor.RecipientJwk? RecipientPublicKeyJwk { get; set; }
+    [JsonPropertyName("recipientKeyFp")] public string? RecipientKeyFp { get; set; }
 }
 
 /// <summary>

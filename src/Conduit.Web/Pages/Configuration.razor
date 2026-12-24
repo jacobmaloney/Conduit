@@ -242,6 +242,38 @@
                                 <div class="mb-2">Last changed by @entraAccountsState.ChangedBy@(entraAccountsState.ChangedAtUtc is { } aAt ? string.Concat(" on ", aAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
                             }
 
+                            @* ENTRA-USER-PASSWORD-01, ENTRA-USER-CREATE-01: a choice each, drawn from the switch's own list. *@
+                            @foreach (var choice in EntraWriteSwitch.Dependents)
+                            {
+                                var state = DependentState(choice);
+                                var toggleId = string.Concat("entraChoice-", choice.Key);
+                                <p class="mt-3 mb-2">@EntraChoiceText(choice)</p>
+                                <div class="icb-form-check mb-2">
+                                    <input class="icb-form-switch" type="checkbox" role="switch" id="@toggleId"
+                                           @bind:get="state.Enabled"
+                                           @bind:set="@(on => OnToggleEntraChoice(choice, on))"
+                                           disabled="@(entraWritesToggling || !entraWritesRead || !entraWritesState.Enabled)" />
+                                    <label class="icb-form-check-label" for="@toggleId">
+                                        <strong>@EntraChoiceLabel(choice)</strong>
+                                    </label>
+                                </div>
+                                @if (state.Enabled && entraWritesState.Enabled)
+                                {
+                                    <div class="icb-notice icb-notice-warning mb-2">
+                                        <i class="oi oi-warning" aria-hidden="true"></i>
+                                        <div class="icb-notice-body"><strong>@EntraChoiceLabel(choice) is ON.</strong> @EntraChoiceOnText(choice)</div>
+                                    </div>
+                                }
+                                else if (state.Enabled)
+                                {
+                                    <div class="mb-2">This is set on, but does nothing while Entra changes above are off.</div>
+                                }
+                                @if (state.ChangedBy is not null)
+                                {
+                                    <div class="mb-2">Last changed by @state.ChangedBy@(state.ChangedAtUtc is { } cAt ? string.Concat(" on ", cAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
+                                }
+                            }
+
                             @if (entraWritesState.ChangedAtUtc is { } entraChangedAt)
                             {
                                 <div class="mb-0">Last changed by @(entraWritesState.ChangedBy ?? "unknown") on @entraChangedAt.ToString("u").</div>
@@ -867,6 +899,7 @@
             entraWritesState = await EntraWrites.ReadAsync();
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
             entraAccountsState = await EntraWrites.ReadAccountsAsync();
+            await ReadEntraChoicesAsync();
             entraWritesRead = true;
         }
         catch (Exception ex)
@@ -881,6 +914,84 @@
 
     private ScriptRunSwitchState entraPrivilegedState = new(false, null, null);
     private ScriptRunSwitchState entraAccountsState = new(false, null, null);
+    private readonly Dictionary<string, ScriptRunSwitchState> entraChoiceStates = new(StringComparer.Ordinal);
+    private ScriptRunSwitchState DependentState(EntraWriteSwitch.Dependent choice) =>
+        entraChoiceStates.TryGetValue(choice.Key, out var state) ? state : new(false, null, null);
+    private async Task ReadEntraChoicesAsync()
+    {
+        foreach (var choice in EntraWriteSwitch.Dependents)
+            entraChoiceStates[choice.Key] = await EntraWrites.ReadAsync(choice);
+    }
+
+    internal static string EntraChoiceLabel(EntraWriteSwitch.Dependent choice) =>
+        ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords" : "Also create accounts";
+
+    internal static string EntraChoiceText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
+        ? string.Concat("Resetting a password is a separate choice. With it on, this job server makes a new password itself, sets it so the account must choose another at its next sign-in, and returns it sealed to the browser of whoever asked; it is kept nowhere. It never resets the password of an account that holds an admin role or can switch one on for itself, one that can be given admin roles through a group, one that owns an app or a group, or one that is synced from on-premises Active Directory, and it resets at most ",
+            EntraWriteGate.MaxPasswordResetsPerHour.ToString(), " passwords in an hour.")
+        : string.Concat("Creating an account is a separate choice. With it on, this job server makes a member account that is switched off, under a domain this organisation has verified, with a first password returned sealed to whoever asked. It gives the account no role, no group and no licence, and it creates at most ",
+            EntraWriteGate.MaxCreatesPerHour.ToString(), " accounts in an hour.");
+
+    internal static string EntraChoiceOnText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
+        ? "Whoever may reset a password in IdentityCenter can reset one, and read the new one, in every Entra tenant this job server holds a credential for."
+        : "Whoever may create an account in IdentityCenter can create one in every Entra tenant this job server holds a credential for.";
+
+    private async Task OnToggleEntraChoice(EntraWriteSwitch.Dependent choice, bool enable)
+    {
+        if (entraWritesToggling) return;
+        entraWritesToggling = true;
+        entraWritesError = "";
+        StateHasChanged();
+        try
+        {
+            if (enable && OpenAccess.IsEnabled)
+            {
+                entraWritesError = "Portal sign-in is off (open access). Switch open access off before switching this on.";
+                return;
+            }
+            // Asked of the store, not of this page: a page left open may show a first switch that has since gone off.
+            if (enable && !(await EntraWrites.ReadAsync()).Enabled)
+            {
+                await LoadEntraWritesAsync();
+                entraWritesError = "Switch Entra changes on first.";
+                return;
+            }
+            var userName = await CurrentUserNameAsync();
+            var was = DependentState(choice).Enabled;
+            await EntraWrites.SetAsync(choice, enable, userName);
+            entraChoiceStates[choice.Key] = await EntraWrites.ReadAsync(choice);
+            if (was != enable)
+            {
+                try
+                {
+                    await Audit.LogAsync(
+                        action: enable ? choice.AuditOn : choice.AuditOff,
+                        resourceType: "JobServerEntraChanges",
+                        resourceId: choice.Key,
+                        userName: userName,
+                        ipAddress: HttpCtx.HttpContext?.Connection.RemoteIpAddress?.ToString(),
+                        userAgent: HttpCtx.HttpContext?.Request.Headers["User-Agent"].ToString(),
+                        statusCode: 200,
+                        details: string.Concat(choice.Subject, " from IdentityCenter switched ", enable ? "on" : "off", " for this job server."),
+                        oldValue: enable ? "false" : "true",
+                        newValue: enable ? "true" : "false");
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning(ex, "Failed to write the audit entry for the setting {Key}.", choice.Key);
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            Logger.LogError(ex, "The setting {Key} could not be changed.", choice.Key);
+            entraWritesError = "The setting could not be saved. Nothing was changed.";
+        }
+        finally
+        {
+            entraWritesToggling = false;
+        }
+    }
 
     private async Task OnToggleEntraAccounts(bool enable)
     {
@@ -913,6 +1024,7 @@
             var was = entraAccountsState.Enabled;
             await EntraWrites.SetAccountsAsync(enable, userName);
             entraAccountsState = await EntraWrites.ReadAccountsAsync();
+            await ReadEntraChoicesAsync();
             if (was != enable)
             {
                 try
@@ -973,6 +1085,7 @@
             await EntraWrites.SetPrivilegedAsync(enable, userName);
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
             entraAccountsState = await EntraWrites.ReadAccountsAsync();
+            await ReadEntraChoicesAsync();
             if (was != enable)
             {
                 try
@@ -1030,6 +1143,7 @@
             entraWritesState = await EntraWrites.ReadAsync();
             entraPrivilegedState = await EntraWrites.ReadPrivilegedAsync();
             entraAccountsState = await EntraWrites.ReadAccountsAsync();
+            await ReadEntraChoicesAsync();
             if (was != enable)
             {
                 try

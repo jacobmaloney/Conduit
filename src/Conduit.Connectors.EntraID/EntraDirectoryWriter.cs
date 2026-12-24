@@ -395,6 +395,75 @@ public sealed class EntraDirectoryWriter
     internal const int RolePageSize = 50;
 
     /// <summary>What only a delete needs to know: a role the account could switch on for itself, and what it owns.</summary>
+    /// <summary>
+    /// ENTRA-USER-PASSWORD-01: sets a new password the account must change at its next sign-in. The value is the
+    /// caller's to make and to forget; it is never logged here.
+    /// </summary>
+    public Task ResetPasswordAsync(string userId, string password, CancellationToken ct)
+    {
+        Require(userId, "account");
+        return _client.Users[userId].PatchAsync(new User
+        {
+            PasswordProfile = new PasswordProfile { Password = password, ForceChangePasswordNextSignIn = true }
+        }, cancellationToken: ct);
+    }
+
+    /// <summary>The domains this organisation has verified, lower case. A new account's sign-in name must end in one of them.</summary>
+    public async Task<IReadOnlySet<string>> GetVerifiedDomainsAsync(CancellationToken ct)
+    {
+        var found = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var page = await _client.Domains.GetAsync(cancellationToken: ct);
+        while (page is not null)
+        {
+            foreach (var d in page.Value ?? new())
+                if (d.IsVerified == true && !string.IsNullOrWhiteSpace(d.Id)) found.Add(d.Id!.Trim().ToLowerInvariant());
+            if (string.IsNullOrEmpty(page.OdataNextLink)) break;
+            page = await _client.Domains.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
+        }
+        return found;
+    }
+
+    /// <summary>True when an account already signs in under this name. A read that fails throws, and nothing is created.</summary>
+    public async Task<bool> SignInNameTakenAsync(string userPrincipalName, CancellationToken ct)
+    {
+        var escaped = userPrincipalName.Replace("'", "''");
+        var page = await _client.Users.GetAsync(r =>
+        {
+            r.QueryParameters.Filter = $"userPrincipalName eq '{escaped}'";
+            r.QueryParameters.Select = new[] { "id" };
+        }, ct);
+        return page?.Value is { Count: > 0 };
+    }
+
+    /// <summary>What a new account is made with. Everything but the two names and the alias is optional.</summary>
+    public sealed record NewAccount(string DisplayName, string UserPrincipalName, string MailNickname,
+        string? GivenName = null, string? Surname = null, string? Department = null, string? JobTitle = null, string? UsageLocation = null);
+
+    /// <summary>
+    /// ENTRA-USER-CREATE-01: makes a member account, switched OFF, with a password it must change at its first
+    /// sign-in. Returns the new account's Entra object id. The password is the caller's to make and to forget.
+    /// </summary>
+    public async Task<string> CreateUserAsync(NewAccount account, string password, CancellationToken ct)
+    {
+        var made = await _client.Users.PostAsync(new User
+        {
+            AccountEnabled = false,
+            DisplayName = account.DisplayName,
+            UserPrincipalName = account.UserPrincipalName,
+            MailNickname = account.MailNickname,
+            GivenName = account.GivenName,
+            Surname = account.Surname,
+            Department = account.Department,
+            JobTitle = account.JobTitle,
+            UsageLocation = account.UsageLocation,
+            UserType = "Member",
+            PasswordProfile = new PasswordProfile { Password = password, ForceChangePasswordNextSignIn = true }
+        }, cancellationToken: ct);
+        if (made?.Id is not { Length: > 0 } id || !IsValidId(id))
+            throw new EntraWriteRejectedException("Microsoft Entra did not return the new account's id.");
+        return id;
+    }
+
     public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething);
 
     /// <summary>

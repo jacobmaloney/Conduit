@@ -28,6 +28,64 @@ public sealed class EntraWriteSwitch
     public const string AccountsKey = "EntraWrites.Accounts.Enabled";
     public const string AccountsLastChangeKey = "EntraWrites.Accounts.Enabled.LastChange";
 
+    /// <summary>
+    /// One more choice that does nothing while the first switch is off: its stored key, what the setting's row says,
+    /// what the log calls it, and the audit actions for on and off. A new one is one entry in <see cref="Dependents"/>.
+    /// </summary>
+    public sealed record Dependent(string Key, string Description, string Subject, string AuditOn, string AuditOff)
+    {
+        public string LastChangeKey => string.Concat(Key, ".LastChange");
+    }
+
+    /// <summary>
+    /// ENTRA-USER-PASSWORD-01: resetting an account's password. The job server makes the new password itself and
+    /// returns it sealed to the browser of whoever asked; it is kept nowhere. Apart from the others because a reset
+    /// password is a way into the account.
+    /// </summary>
+    public static readonly Dependent Passwords = new("EntraWrites.Passwords.Enabled",
+        "Reset an account's password in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra password resets", "EntraPasswordResetSwitchedOn", "EntraPasswordResetSwitchedOff");
+
+    /// <summary>ENTRA-USER-CREATE-01: making a new account. It is made switched off, in a domain the organisation has verified.</summary>
+    public static readonly Dependent Create = new("EntraWrites.Create.Enabled",
+        "Create an account in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra account creation", "EntraAccountCreationSwitchedOn", "EntraAccountCreationSwitchedOff");
+
+    /// <summary>The choices added after the first three, each off until chosen and switched off with the first.</summary>
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create };
+
+    /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
+    public async Task<bool> IsOnAsync(Dependent choice)
+    {
+        try
+        {
+            if (_openAccess.IsEnabled) return false;
+            return ScriptRunSwitch.IsOn(await _configuration.GetAsync(Key))
+                && ScriptRunSwitch.IsOn(await _configuration.GetAsync(choice.Key));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The setting for {Subject} could not be read; it is treated as switched off.", choice.Subject);
+            return false;
+        }
+    }
+
+    /// <summary>For the page: this choice's own stored position.</summary>
+    public async Task<ScriptRunSwitchState> ReadAsync(Dependent choice)
+    {
+        var enabled = ScriptRunSwitch.IsOn(await _configuration.GetAsync(choice.Key));
+        var (by, at) = ScriptRunSwitch.ParseLastChange(await _configuration.GetAsync(choice.LastChangeKey));
+        return new ScriptRunSwitchState(enabled, by, at);
+    }
+
+    public async Task SetAsync(Dependent choice, bool enabled, string changedBy)
+    {
+        await _configuration.SetAsync(choice.Key, enabled ? "true" : "false", "Boolean", choice.Description);
+        await _configuration.SetAsync(choice.LastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
+            string.Concat("Who last switched ", choice.Subject, " on or off on this job server, and when."));
+        _logger.LogWarning("{Subject} from IdentityCenter switched {Position} on this job server by {User}.", choice.Subject, enabled ? "ON" : "OFF", changedBy);
+    }
+
     private readonly SystemConfigurationService _configuration;
     private readonly OpenAccessState _openAccess;
     private readonly ILogger<EntraWriteSwitch> _logger;
@@ -136,6 +194,9 @@ public sealed class EntraWriteSwitch
         // Either way the two dependent switches end up off, and they are written first: switching the first off
         // takes them with it, and switching it on never brings them back without somebody choosing them again. Done
         // before the first is written so a failure part-way leaves nothing stored on that was not chosen.
+        foreach (var choice in Dependents)
+            if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(choice.Key)))
+                await SetAsync(choice, false, changedBy);
         if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccountsKey)))
             await SetAccountsAsync(false, changedBy);
         if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(PrivilegedKey)))
