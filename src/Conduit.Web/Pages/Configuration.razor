@@ -925,16 +925,22 @@
     }
 
     internal static string EntraChoiceLabel(EntraWriteSwitch.Dependent choice) =>
-        ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords" : "Also create accounts";
+        ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords"
+        : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval) ? "Also delete groups" : "Also create accounts";
 
     internal static string EntraChoiceText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
         ? string.Concat("Resetting a password is a separate choice. With it on, this job server makes a new password itself, sets it so the account must choose another at its next sign-in, and returns it sealed to the browser of whoever asked; it is kept nowhere. It never resets the password of an account that holds an admin role or can switch one on for itself, one that can be given admin roles through a group, one that owns an app or a group, or one that is synced from on-premises Active Directory, and it resets at most ",
             EntraWriteGate.MaxPasswordResetsPerHour.ToString(), " passwords in an hour.")
+        : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval)
+        ? string.Concat("Deleting a group is a separate choice. With it on, this job server reads the group first and deletes it only when nothing is in it. It never deletes a group that can be given admin roles, one Entra fills by rule, one that assigns licences, one that is synced from on-premises Active Directory, or one with a mail address (a mailbox, a site or a team may belong to it), and it deletes at most ",
+            EntraWriteGate.MaxGroupDeletesPerHour.ToString(), " groups in an hour. It does not read who may switch membership on for themselves, or what else still points at the group, such as an access policy. Microsoft Entra may not keep a deleted security group for restoring.")
         : string.Concat("Creating an account is a separate choice. With it on, this job server makes a member account that is switched off, under a domain this organisation has verified, with a first password returned sealed to whoever asked. It gives the account no role, no group and no licence, and it creates at most ",
             EntraWriteGate.MaxCreatesPerHour.ToString(), " accounts in an hour.");
 
     internal static string EntraChoiceOnText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
         ? "Whoever may reset a password in IdentityCenter can reset one, and read the new one, in every Entra tenant this job server holds a credential for."
+        : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval)
+        ? "Whoever may delete a group in IdentityCenter can delete an empty one in every Entra tenant this job server holds a credential for."
         : "Whoever may create an account in IdentityCenter can create one in every Entra tenant this job server holds a credential for.";
 
     private async Task OnToggleEntraChoice(EntraWriteSwitch.Dependent choice, bool enable)

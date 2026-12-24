@@ -51,8 +51,13 @@ public sealed class EntraWriteSwitch
         "Create an account in Microsoft Entra when IdentityCenter asks, when true.",
         "Entra account creation", "EntraAccountCreationSwitchedOn", "EntraAccountCreationSwitchedOff");
 
+    /// <summary>ENTRA-GROUP-DELETE-01: deleting a group. Only an empty one with no mail address, never one that can hold admin roles.</summary>
+    public static readonly Dependent GroupRemoval = new("EntraWrites.GroupRemoval.Enabled",
+        "Delete an empty group in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra group removal", "EntraGroupRemovalSwitchedOn", "EntraGroupRemovalSwitchedOff");
+
     /// <summary>The choices added after the first three, each off until chosen and switched off with the first.</summary>
-    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create };
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval };
 
     /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
     public async Task<bool> IsOnAsync(Dependent choice)

@@ -96,6 +96,8 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.PasswordsSwitchedOff);
         if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))
             return (false, EntraWriteGate.CreateSwitchedOff);
+        if (op == EntraWriteGate.OpDeleteGroup && !await _switch.IsOnAsync(EntraWriteSwitch.GroupRemoval))
+            return (false, EntraWriteGate.GroupRemovalSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -266,6 +268,28 @@ public sealed class EntraAgentWriteExecutor
                     await writer.DeleteUserAsync(target, ct);
                     Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
                     return (true, $"Deleted the Entra account [{live!.DisplayName}]. Entra keeps it for 30 days, and it can be restored there.");
+                }
+                case EntraWriteGate.OpDeleteGroup:
+                {
+                    // (W) ENTRA-GROUP-DELETE-01: read the group live, twice over. Never one that can hold admin roles,
+                    //     never a synced one, never one with anything in it, never one with a mail address. A read
+                    //     that fails throws, and nothing is deleted.
+                    var group = await writer.GetGroupFactsAsync(target, ct);
+                    var groupDeleteRefusal = EntraWriteGate.CheckGroupDelete(group, group is null ? null : await writer.GetGroupRemovalFactsAsync(target, ct));
+                    if (groupDeleteRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + groupDeleteRefusal);
+                        return (false, groupDeleteRefusal);
+                    }
+                    if (!GroupDeleteCeiling.TryTake(DateTime.UtcNow))
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + EntraWriteGate.GroupDeleteCeilingReached);
+                        return (false, EntraWriteGate.GroupDeleteCeilingReached);
+                    }
+                    Audit(commandId, op, target, null, tenantId.Value, "sending");
+                    await writer.DeleteGroupAsync(target, ct);
+                    Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                    return (true, $"Deleted the Entra group [{group!.DisplayName}].");
                 }
                 case EntraWriteGate.OpResetPassword:
                 {
@@ -462,6 +486,7 @@ public sealed class EntraAgentWriteExecutor
 
     private static readonly SlidingCeiling DeleteCeiling = new(EntraWriteGate.MaxDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling ResetCeiling = new(EntraWriteGate.MaxPasswordResetsPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling GroupDeleteCeiling = new(EntraWriteGate.MaxGroupDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling CreateCeiling = new(EntraWriteGate.MaxCreatesPerHour, TimeSpan.FromHours(1));
 
     private void Audit(Guid commandId, string operation, string target, string? member, Guid tenantId, string outcome) =>
@@ -499,6 +524,43 @@ public static class EntraWriteGate
 
     /// <summary>ENTRA-USER-CREATE-01: a new member account, made switched off. Runs only while its own switch is on.</summary>
     public const string OpCreateUser = "CreateUser";
+
+    /// <summary>ENTRA-GROUP-DELETE-01: an empty group with no mail address is deleted. Runs only while its own switch is on.</summary>
+    public const string OpDeleteGroup = "DeleteGroup";
+
+    public const int MaxGroupDeletesPerHour = 10;
+
+    public const string GroupRemovalSwitchedOff =
+        "ApplyEntraWrite: this job server does not delete groups yet. An administrator switches that on in Conduit, under Configuration, General.";
+    public const string GroupDeleteCeilingReached =
+        "ApplyEntraWrite: refused: this job server has deleted as many groups as it deletes in one hour. Try again later, or delete the group in Microsoft Entra.";
+
+    /// <summary>
+    /// The live check before a group is deleted. Null when it may be. A group with nothing in it gives nobody
+    /// anything today: that is the rule, and a group with members is refused until they are removed. A group with a
+    /// mail address carries a mailbox, and often a site or a team. NOT read: people who may switch membership on for
+    /// themselves (eligible, not members), and what still points at the group (an access policy, an app or Azure role).
+    /// </summary>
+    public static string? CheckGroupDelete(EntraDirectoryWriter.GroupFacts? live, EntraDirectoryWriter.GroupRemovalFacts? removal)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the group was not found in Entra.";
+        if (live.IsAssignableToRole == true)
+            return "ApplyEntraWrite: refused: this group can be given admin roles. It is deleted in Microsoft Entra.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this group is synced from on-premises Active Directory; delete it there.";
+        // Security review 2026-12-24: a group Entra fills by rule reads empty while the rule is still being worked
+        // out, or matches nobody today; deleting it takes away what Entra was about to give.
+        if (live.IsDynamic)
+            return "ApplyEntraWrite: refused: Entra fills this group by its own rule. Delete it in Microsoft Entra.";
+        if (removal is null) return "ApplyEntraWrite: refused: the group's members could not be read.";
+        if (removal.HasLicences)
+            return "ApplyEntraWrite: refused: this group assigns licences. Remove them from it first, then delete it.";
+        if (removal.MailEnabled)
+            return "ApplyEntraWrite: refused: this group has a mail address, so a mailbox, a site or a team may belong to it. Delete it in Microsoft 365.";
+        if (removal.HasMembers)
+            return "ApplyEntraWrite: refused: this group still has members. Remove them first, then delete it.";
+        return null;
+    }
 
     public const int MaxPasswordResetsPerHour = 20;
     public const int MaxCreatesPerHour = 10;
@@ -883,7 +945,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -951,6 +1013,8 @@ public static class EntraWriteGate
         }
         if (!EntraDirectoryWriter.IsValidId(p.ObjectGuid))
             return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
+        if (op == OpDeleteGroup)
+            return IsGroupClass(cls) ? (p, null) : (null, $"ApplyEntraWrite: {op} applies to a group, not to '{p.ObjectClass}'.");
         if (op is OpAddOwner or OpRemoveOwner or OpRemoveCredential)
         {
             // ENTRA-GROUP-OWNERS-01: a group has owners too; it has no client secret.

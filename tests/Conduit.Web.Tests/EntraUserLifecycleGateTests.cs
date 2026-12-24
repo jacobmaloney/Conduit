@@ -291,7 +291,7 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
     {
-        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
         var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
         var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);
@@ -307,6 +307,51 @@ public class EntraUserLifecycleGateTests
         Assert.Contains("AccountEnabled = false,", writer);
         Assert.Contains("UserType = \"Member\",", writer);
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(writer, "ForceChangePasswordNextSignIn = true").Count);
+    }
+
+
+    // ── ENTRA-GROUP-DELETE-01 ──
+
+    [Fact]
+    public void A_group_is_deleted_only_when_it_is_empty_has_no_mail_address_and_cannot_hold_admin_roles()
+    {
+        var ordinary = new EntraDirectoryWriter.GroupFacts("Old project", null, false, false);
+        var empty = new EntraDirectoryWriter.GroupRemovalFacts(HasMembers: false, MailEnabled: false);
+        Assert.Null(EntraWriteGate.CheckGroupDelete(ordinary, empty));
+        // Security review 2026-12-24: a rule that matches nobody today, and a group that assigns licences.
+        Assert.Contains("fills this group by its own rule", EntraWriteGate.CheckGroupDelete(new EntraDirectoryWriter.GroupFacts("Rule", false, true, false), empty));
+        Assert.Contains("assigns licences", EntraWriteGate.CheckGroupDelete(ordinary, new(HasMembers: false, MailEnabled: false, HasLicences: true)));
+        Assert.Contains("was not found", EntraWriteGate.CheckGroupDelete(null, empty));
+        Assert.Contains("can be given admin roles", EntraWriteGate.CheckGroupDelete(new EntraDirectoryWriter.GroupFacts("Admins", true, false, false), empty));
+        Assert.Contains("synced from on-premises", EntraWriteGate.CheckGroupDelete(new EntraDirectoryWriter.GroupFacts("Sales", null, false, true), empty));
+        Assert.Contains("members could not be read", EntraWriteGate.CheckGroupDelete(ordinary, null));
+        Assert.Contains("still has members", EntraWriteGate.CheckGroupDelete(ordinary, new(HasMembers: true, MailEnabled: false)));
+        Assert.Contains("has a mail address", EntraWriteGate.CheckGroupDelete(ordinary, new(HasMembers: false, MailEnabled: true)));
+    }
+
+    [Fact]
+    public void A_group_delete_names_a_group_has_its_own_switch_and_reads_before_it_sends()
+    {
+        var (delete, _) = EntraWriteGate.Parse(Payload("DeleteGroup", cls: "group"));
+        Assert.NotNull(delete);
+        Assert.False(EntraWriteGate.IsPrivileged(delete!.Operation!));
+        Assert.False(EntraWriteGate.IsAccountRemoval(delete.Operation!));
+        Assert.Contains("applies to a group, not to 'user'", Refusal(Payload("DeleteGroup")));
+        Assert.Contains("applies to a user account", Refusal(Payload("DeleteUser", cls: "group")));
+
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var sw = executor.IndexOf("if (op == EntraWriteGate.OpDeleteGroup && !await _switch.IsOnAsync(EntraWriteSwitch.GroupRemoval))", StringComparison.Ordinal);
+        var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
+        var check = executor.IndexOf("EntraWriteGate.CheckGroupDelete(group,", StringComparison.Ordinal);
+        var ceiling = executor.IndexOf("GroupDeleteCeiling.TryTake(", StringComparison.Ordinal);
+        var send = executor.IndexOf("await writer.DeleteGroupAsync(target, ct);", StringComparison.Ordinal);
+        Assert.True(sw > 0 && credential > sw && check > credential && ceiling > check && send > ceiling);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, @"writer\.DeleteGroupAsync\("));
+
+        // What the writer reads: a page with no list is "has members", and a Microsoft 365 group always has a mailbox.
+        var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.Contains("members?.Value is not { Count: 0 } || members.OdataNextLink is not null", writer);
+        Assert.Contains("g.MailEnabled != false || unified, g.AssignedLicenses is { Count: > 0 }", writer);
     }
 
 

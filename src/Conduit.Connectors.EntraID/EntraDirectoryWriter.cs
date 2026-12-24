@@ -344,6 +344,41 @@ public sealed class EntraDirectoryWriter
         }
     }
 
+    /// <summary>What only a group's delete asks: whether anything is in it, and whether it carries a mail address.</summary>
+    public sealed record GroupRemovalFacts(bool HasMembers, bool MailEnabled, bool HasLicences = false);
+
+    /// <summary>
+    /// ENTRA-GROUP-DELETE-01: read live before a group is deleted. Null when no such group exists. A read that fails
+    /// throws, and the caller refuses: a group is never deleted on a question that was not answered.
+    /// </summary>
+    public async Task<GroupRemovalFacts?> GetGroupRemovalFactsAsync(string groupId, CancellationToken ct)
+    {
+        Require(groupId, "group");
+        try
+        {
+            var g = await _client.Groups[groupId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "mailEnabled", "groupTypes", "assignedLicenses" }, ct);
+            if (g is null) return null;
+            var members = await _client.Groups[groupId].Members.GetAsync(r => r.QueryParameters.Select = new[] { "id" }, ct);
+            // A Microsoft 365 group always carries a mailbox, whatever the flag says.
+            var unified = g.GroupTypes?.Any(t => string.Equals(t, "Unified", StringComparison.OrdinalIgnoreCase)) == true;
+            // A page that came back without its list was not answered, and an empty page that points at another is
+            // not the whole answer: both are read as "has members", so nothing is deleted on them.
+            return new GroupRemovalFacts(members?.Value is not { Count: 0 } || members.OdataNextLink is not null,
+                g.MailEnabled != false || unified, g.AssignedLicenses is { Count: > 0 });
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>ENTRA-GROUP-DELETE-01: deletes the group. The executor has read it empty, with no mail address, first.</summary>
+    public Task DeleteGroupAsync(string groupId, CancellationToken ct)
+    {
+        Require(groupId, "group");
+        return _client.Groups[groupId].DeleteAsync(cancellationToken: ct);
+    }
+
     /// <summary>True when the member was added; false when it was a member already.</summary>
     public async Task<bool> AddGroupMemberAsync(string groupId, string memberId, CancellationToken ct)
     {
