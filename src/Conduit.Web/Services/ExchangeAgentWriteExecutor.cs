@@ -88,11 +88,14 @@ public static class ExchangeWriteGate
     /// An administrator's mailbox receives password resets and sign-in codes, and its addresses are what people
     /// trust: it is changed in Exchange, by somebody who signs in there.
     /// </summary>
-    public static string? CheckMailboxAccount(EntraDirectoryWriter.AccountFacts? live)
+    public static string? CheckMailboxAccount(EntraDirectoryWriter.AccountFacts? live, bool eligibleForRole = false)
     {
         if (live is null) return NoDirectory;
         if (live.HoldsAdminRole)
             return "ApplyExchangeWrite: refused: this mailbox belongs to an account that holds an admin role. Change an administrator's mailbox in Exchange.";
+        // An administrator who switches the role on only when needed holds none at this moment, and is one all the same.
+        if (eligibleForRole)
+            return "ApplyExchangeWrite: refused: this mailbox belongs to an account that can switch an admin role on for itself. Change an administrator's mailbox in Exchange.";
         if (live.InAdminRoleGroup)
             return "ApplyExchangeWrite: refused: this mailbox belongs to an account in a group that can be given admin roles. Change it in Exchange.";
         if (live.SyncedFromOnPremises)
@@ -211,7 +214,8 @@ public static class ExchangeWriteGate
 }
 
 /// <summary>What Microsoft Entra says, now, about the mailbox's own account and about an account being given it.</summary>
-public sealed record ExchangeAccountLook(bool DirectoryFound, EntraDirectoryWriter.AccountFacts? Mailbox, EntraDirectoryWriter.OwnerFacts? Holder);
+/// <remarks><paramref name="EligibleForRole"/>: the account can switch an admin role on for itself, though it holds none right now.</remarks>
+public sealed record ExchangeAccountLook(bool DirectoryFound, EntraDirectoryWriter.AccountFacts? Mailbox, EntraDirectoryWriter.OwnerFacts? Holder, bool EligibleForRole = false);
 
 /// <summary>
 /// Whose mailbox it is. The Exchange Online app cannot read directory roles (it holds no such permission, on
@@ -240,16 +244,32 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
 
     public async Task<ExchangeAccountLook> LookAsync(string mailboxId, string? holderId, CancellationToken ct)
     {
+        Exception? unread = null;
         foreach (var tenant in await _tenants.GetAllAsync())
         {
             if (!tenant.IsActive || !string.Equals(tenant.SystemType, "EntraID", StringComparison.OrdinalIgnoreCase)) continue;
-            var directory = await EntraDirectoryWriter.CreateAsync(_protector, tenant.Id);
-            if (directory is null) continue;
-            var account = await directory.GetAccountFactsAsync(mailboxId, ct);
+            EntraDirectoryWriter? directory;
+            EntraDirectoryWriter.AccountFacts? account;
+            try
+            {
+                directory = await EntraDirectoryWriter.CreateAsync(_protector, tenant.Id);
+                if (directory is null) continue;
+                account = await directory.GetAccountFactsAsync(mailboxId, ct);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                // Another organisation's connection, or one whose secret ran out, must not stop the one that knows
+                // the account from answering. Remembered: if none answers, the caller is told Entra could not be read.
+                unread = ex;
+                continue;
+            }
             if (account is null) continue;
+            // From here on this IS the account's directory: any read that fails throws, and the caller refuses.
+            var removal = await directory.GetRemovalFactsAsync(mailboxId, ct);
             var holder = holderId is null ? null : await directory.GetOwnerFactsAsync(holderId, ct);
-            return new ExchangeAccountLook(true, account, holder);
+            return new ExchangeAccountLook(true, account, holder, removal.EligibleForRole);
         }
+        if (unread is not null) throw new InvalidOperationException("No Microsoft Entra connection of this job server could be read for the account.", unread);
         return new ExchangeAccountLook(false, null, null);
     }
 }
@@ -264,8 +284,8 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
 ///      by Entra object id, an address that is an address;
 ///   2  the credential comes from the connection the payload NAMES, resolved here; it must be an active Exchange
 ///      Online connection of this job server. Nothing in the payload carries or selects a credential;
-///   3  whose mailbox it is, read live in Microsoft Entra: an administrator's mailbox, and one in a group that can
-///      be given admin roles, is never changed from here; and a mailbox is given only to an enabled member user,
+///   3  whose mailbox it is, read live in Microsoft Entra: the mailbox of an account that holds an admin role, can
+///      switch one on for itself, or is in a group that can be given admin roles, is never changed from here; and a mailbox is given only to an enabled member user,
 ///      never a guest, a group or a switched-off account. No answer from Entra is a refusal;
 ///   4  an hourly ceiling on grants of access and forwards;
 ///   5  an address change is worked out by the one address-list rule both products use
@@ -347,7 +367,7 @@ public sealed class ExchangeAgentWriteExecutor
         try
         {
             var look = await _guard.LookAsync(mailbox, op == ExchangeWriteGate.GrantAccess ? payload.TrusteeObjectGuid : null, ct);
-            var accountRefusal = !look.DirectoryFound ? ExchangeWriteGate.NoDirectory : ExchangeWriteGate.CheckMailboxAccount(look.Mailbox)
+            var accountRefusal = !look.DirectoryFound ? ExchangeWriteGate.NoDirectory : ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)
                 ?? (op == ExchangeWriteGate.GrantAccess ? ExchangeWriteGate.CheckHolder(look.Holder) : null);
             if (accountRefusal is not null) return Refuse(commandId, op, mailbox, connection, asked, accountRefusal);
         }

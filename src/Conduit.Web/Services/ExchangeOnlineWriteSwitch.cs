@@ -70,6 +70,10 @@ public sealed class ExchangeOnlineWriteSwitch
 
     public async Task SetAsync(bool enabled, string changedBy)
     {
+        // The second switch goes off BEFORE the first moves: there is no moment at which the first is on beside a
+        // stored "on" for the second that nobody chose this time.
+        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccessKey)))
+            await SetAccessAsync(false, changedBy);
         await _configuration.SetAsync(Key, enabled ? "true" : "false", "Boolean",
             "Make the Exchange Online mailbox changes IdentityCenter asks for, with this job server's Exchange Online credential, when true.");
         await _configuration.SetAsync(LastChangeKey, ScriptRunSwitch.FormatLastChange(DateTime.UtcNow, changedBy), "String",
@@ -77,10 +81,7 @@ public sealed class ExchangeOnlineWriteSwitch
         _logger.LogWarning("Exchange Online mailbox changes from IdentityCenter switched {Position} on this job server by {User}.", enabled ? "ON" : "OFF", changedBy);
         // Switching the first off switches the second off with it, so switching the first back on never brings
         // mailbox access changes back without somebody choosing them again.
-        // Switching the first ON starts with the second off too: a stored "on" left behind by any other path
-        // never comes back by itself.
-        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccessKey)))
-            await SetAccessAsync(false, changedBy);
+
     }
 
     public async Task SetAccessAsync(bool enabled, string changedBy)

@@ -233,6 +233,8 @@ public class ExchangeWriteGateTests
     {
         Assert.Equal(ExchangeWriteGate.NoDirectory, ExchangeWriteGate.CheckMailboxAccount(null));
         Assert.Contains("holds an admin role", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", HoldsAdminRole: true, InAdminRoleGroup: false)));
+        // Eligible, not active: holds nothing at this moment and is refused all the same.
+        Assert.Contains("can switch an admin role on for itself", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, false), eligibleForRole: true));
         Assert.Contains("group that can be given admin roles", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, InAdminRoleGroup: true)));
         Assert.Contains("synced from on-premises", ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, false, SyncedFromOnPremises: true)));
         Assert.Null(ExchangeWriteGate.CheckMailboxAccount(new EntraDirectoryWriter.AccountFacts("Mary Jones", false, false)));
@@ -294,6 +296,9 @@ public class ExchangeWriteGateTests
         // Moving the first either way leaves the second off: it never comes back without being chosen again.
         Assert.Contains("        if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(AccessKey)))\n            await SetAccessAsync(false, changedBy);", source.Replace("\r\n", "\n"));
         Assert.DoesNotContain("if (!enabled && ScriptRunSwitch.IsOn", source);
+        // And it goes off before the first moves.
+        var set = source[source.IndexOf("public async Task SetAsync(bool enabled, string changedBy)", StringComparison.Ordinal)..];
+        Assert.True(set.IndexOf("await SetAccessAsync(false, changedBy);", StringComparison.Ordinal) < set.IndexOf("await _configuration.SetAsync(Key,", StringComparison.Ordinal));
         Assert.Equal("ExchangeOnlineWrites.Enabled", ExchangeOnlineWriteSwitch.Key);
         Assert.Equal("ExchangeOnlineWrites.Access.Enabled", ExchangeOnlineWriteSwitch.AccessKey);
     }
@@ -331,6 +336,14 @@ public class ExchangeWriteGateTests
         Assert.Contains("Switch open access off before switching Exchange Online mailbox changes on.", page);
         Assert.Contains("Exchange Online mailbox changes from IdentityCenter switched off for this job server, because open access was switched on.", page);
         Assert.Contains("resourceType: \"JobServerExchangeChanges\"", page);
+        Assert.Contains("Moving an address from one mailbox to another moves the mail sent to that address with it.", page);
+
+        // The guard asks about eligibility in the account's own directory, and one unreadable connection does not stop another.
+        var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs");
+        Assert.Contains("var removal = await directory.GetRemovalFactsAsync(mailboxId, ct);", executor);
+        Assert.Contains("return new ExchangeAccountLook(true, account, holder, removal.EligibleForRole);", executor);
+        Assert.Contains("ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)", executor);
+        Assert.Contains("if (unread is not null) throw new InvalidOperationException(", executor);
     }
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>

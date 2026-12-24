@@ -379,8 +379,9 @@
                                 IdentityCenter can ask this job server to change a mailbox, with the credential stored here for an
                                 Exchange Online connection. With this on, the job server adds, removes and sets the primary e-mail
                                 address of a mailbox, hides it from or shows it in address lists, and clears forwarding on it.
-                                It never changes the mailbox of an account that holds an admin role: it reads the account in Microsoft Entra
-                                first, through an Entra connection on this job server, and refuses when it cannot.
+                                It never changes the mailbox of an account that holds an admin role or can switch one on for itself: it
+                                reads the account in Microsoft Entra first, through an Entra connection on this job server, and refuses
+                                when it cannot.
                                 This stays off here until an administrator switches it on, and the setting is never changed from IdentityCenter.
                             </p>
 
@@ -400,7 +401,7 @@
                                     <i class="oi oi-warning" aria-hidden="true"></i>
                                     <div class="icb-notice-body">
                                         <strong>Exchange Online mailbox changes are ON.</strong>
-                                        Whoever may change mailboxes in IdentityCenter can change addresses and address list visibility, and clear a forward, in every Exchange Online organisation this job server holds a credential for.
+                                        Whoever may change mailboxes in IdentityCenter can change addresses and address list visibility, and clear a forward, in every Exchange Online organisation this job server holds a credential for. Moving an address from one mailbox to another moves the mail sent to that address with it.
                                     </div>
                                 </div>
                             }
