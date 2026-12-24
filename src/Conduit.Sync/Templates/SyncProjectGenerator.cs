@@ -163,6 +163,9 @@ namespace Conduit.Sync.Templates
         private static readonly string[] SqlDiscoveryClasses = { "computer" };
         // Azure Resource Graph: subscriptions + resources (same set Core/Full).
         private static readonly string[] AzureResourceGraphClasses = { "azuresubscription", "azureresource", "azureroleassignment", "azurecost" };
+        // Exchange Online (EXCHANGE-ONLINE-READ-01): accepted domains first, so a project reads the organisation's
+        // own domains before the mailboxes that are judged against them. Same set Core/Full.
+        private static readonly string[] ExchangeOnlineClasses = { "accepteddomain", "mailbox", "mailboxpermission", "distributionlist", "mailcontact" };
 
         // ── Fallback for connectors with no dedicated set (Emulator, Csv, IdentityCenter) ──
         private static readonly string[] GenericCore = { "user", "group" };
@@ -214,6 +217,8 @@ namespace Conduit.Sync.Templates
                     return SqlDiscoveryClasses;
                 case "AzureResourceGraph":
                     return AzureResourceGraphClasses;
+                case "ExchangeOnline":
+                    return ExchangeOnlineClasses;
                 default:
                     return mode == GenerationMode.Core ? GenericCore : GenericFull;
             }

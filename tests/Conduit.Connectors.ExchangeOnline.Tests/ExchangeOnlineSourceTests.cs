@@ -1,0 +1,588 @@
+using System.Net;
+using System.Text.Json;
+using Conduit.Connectors.ExchangeOnline;
+using Conduit.Core.SyncModels;
+using Conduit.Sync.Connectors;
+using Conduit.Sync.Templates;
+using Xunit;
+using static Conduit.Connectors.ExchangeOnline.Tests.RecordedExchange;
+
+namespace Conduit.Connectors.ExchangeOnline.Tests;
+
+/// <summary>
+/// EXCHANGE-ONLINE-READ-01. Every class is read through the real source against the recorded organisation, so
+/// the whole path (request, paging, mapping, links, completeness) runs with no organisation behind it.
+/// </summary>
+public class ExchangeOnlineSourceTests
+{
+    private static async Task<(List<ConnectorObject> Objects, bool Complete)> RunAsync(
+        RecordedExchange exchange, string objectClass, int? maxObjects = null, List<TimeSpan>? waits = null)
+    {
+        var source = Source(exchange, waits);
+        var result = await source.EnumerateAsync(objectClass, new SyncProjectScope { MaxObjects = maxObjects }, null, CancellationToken.None);
+        var objects = new List<ConnectorObject>();
+        await foreach (var obj in result.Objects) objects.Add(obj);
+        return (objects, result.WasCompleteRead());
+    }
+
+    private static ConnectorObject One(IEnumerable<ConnectorObject> objects, string sourceId) =>
+        Assert.Single(objects, o => o.SourceId == sourceId);
+
+    // ─── mailbox ──────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Mailboxes_arrive_from_every_page_with_their_type_and_their_Entra_link()
+    {
+        var exchange = new RecordedExchange();
+        var (objects, complete) = await RunAsync(exchange, "mailbox");
+
+        Assert.True(complete);
+        Assert.Equal(5, objects.Count);
+        Assert.All(objects, o => Assert.Equal("mailbox", o.ObjectClass));
+
+        var types = objects.ToDictionary(o => (string)o.Attributes["displayName"]!, o => (string)o.Attributes["mailboxType"]!);
+        Assert.Equal("User", types["John Smith"]);
+        Assert.Equal("User", types["Mary Jones"]);
+        Assert.Equal("Shared", types["Sales"]);
+        Assert.Equal("Room", types["Board Room"]);
+        Assert.Equal("Equipment", types["Pool Van"]);
+
+        var john = One(objects, $"mailbox/{JohnId}");
+        Assert.Equal(JohnId, john.Attributes["entraObjectId"]);
+        Assert.Equal($"mailbox/{JohnId}", john.Attributes["id"]);
+        Assert.Equal("john.smith@example.com", john.Attributes["userPrincipalName"]);
+        Assert.Equal("john.smith@example.com", john.Attributes["primarySmtpAddress"]);
+        Assert.Equal("SMTP:john.smith@example.com;smtp:jsmith@mail.example.com", john.Attributes["emailAddresses"]);
+        Assert.Equal("UserMailbox", john.Attributes["recipientTypeDetails"]);
+    }
+
+    [Fact]
+    public async Task A_mailbox_says_which_enabled_rules_forward_and_whether_any_goes_outside_the_organisation()
+    {
+        var (objects, _) = await RunAsync(new RecordedExchange(), "mailbox");
+        var john = One(objects, $"mailbox/{JohnId}");
+
+        Assert.Equal(true, john.Attributes["inboxRulesRead"]);
+        Assert.Equal(2, john.Attributes["forwardingRuleCount"]);
+        // The switched-off forward and the rule that only files mail are not kept.
+        Assert.Equal(new[] { "Copy to my other address", "To my assistant" }, (List<string>)john.Attributes["forwardingRuleNames"]!);
+        Assert.Equal(new[] { "john.personal@example.org", "mary.jones@example.com" }, (List<string>)john.Attributes["forwardingRuleTargets"]!);
+        Assert.Equal(true, john.Attributes["forwardsOutside"]);
+        Assert.Equal(new[] { "john.personal@example.org" }, (List<string>)john.Attributes["forwardsOutsideTo"]!);
+
+        // The mailbox-level forward, present because the recording carries the whole record.
+        Assert.Equal("john.personal@example.org", john.Attributes["forwardingSmtpAddress"]);
+        Assert.Equal(true, john.Attributes["deliverToMailboxAndForward"]);
+        Assert.Equal(false, john.Attributes["litigationHoldEnabled"]);
+
+        var mary = One(objects, $"mailbox/{MaryId}");
+        Assert.Equal(true, mary.Attributes["inboxRulesRead"]);
+        Assert.Equal(0, mary.Attributes["forwardingRuleCount"]);
+        Assert.Equal(false, mary.Attributes["forwardsOutside"]);
+        // The service did not send these for her, so nothing is claimed.
+        Assert.False(mary.Attributes.ContainsKey("litigationHoldEnabled"));
+        Assert.False(mary.Attributes.ContainsKey("forwardingSmtpAddress"));
+    }
+
+    [Fact]
+    public async Task A_mailbox_whose_rules_cannot_be_opened_says_so_and_claims_nothing_about_forwarding()
+    {
+        var (objects, complete) = await RunAsync(new RecordedExchange(), "mailbox");
+        var room = One(objects, $"mailbox/{RoomId}");
+
+        Assert.Equal(false, room.Attributes["inboxRulesRead"]);
+        Assert.False(room.Attributes.ContainsKey("forwardingRuleCount"));
+        Assert.False(room.Attributes.ContainsKey("forwardsOutside"));
+        Assert.True(complete);   // the mailbox LIST was complete; one unreadable rule list does not hide a mailbox
+    }
+
+    [Fact]
+    public async Task When_the_rules_permission_is_missing_mailboxes_still_arrive_and_the_service_is_asked_once()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/messageRules")
+                ? Json("{\"error\":{\"code\":\"ErrorAccessDenied\",\"message\":\"Access is denied.\"}}", HttpStatusCode.Forbidden)
+                : null
+        };
+        var (objects, complete) = await RunAsync(exchange, "mailbox");
+
+        Assert.Equal(5, objects.Count);
+        Assert.True(complete);
+        Assert.All(objects, o => Assert.Equal(false, o.Attributes["inboxRulesRead"]));
+        Assert.Single(exchange.Requests, r => r.Uri.AbsolutePath.EndsWith("/messageRules"));
+    }
+
+    [Fact]
+    public async Task Without_the_accepted_domains_nothing_is_said_about_outside()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain")
+                ? Json("{\"error\":{\"code\":\"Forbidden\"}}", HttpStatusCode.Forbidden)
+                : null
+        };
+        var (objects, _) = await RunAsync(exchange, "mailbox");
+        var john = One(objects, $"mailbox/{JohnId}");
+
+        Assert.Equal(2, john.Attributes["forwardingRuleCount"]);
+        Assert.False(john.Attributes.ContainsKey("forwardsOutside"));
+        Assert.False(john.Attributes.ContainsKey("forwardsOutsideTo"));
+    }
+
+    [Theory]
+    [InlineData("UserMailbox", "User")]
+    [InlineData("SharedMailbox", "Shared")]
+    [InlineData("RoomMailbox", "Room")]
+    [InlineData("EquipmentMailbox", "Equipment")]
+    [InlineData("SchedulingMailbox", "Other")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void The_mailbox_type_is_worded_from_the_recipient_type(string? details, string? expected) =>
+        Assert.Equal(expected, ExchangeOnlineMapping.MailboxTypeOf(details));
+
+    // ─── mailbox permission ───────────────────────────────────────────────
+
+    [Fact]
+    public async Task Send_on_behalf_rows_link_the_mailbox_and_the_holder_to_their_Entra_objects()
+    {
+        var (objects, complete) = await RunAsync(new RecordedExchange(), "mailboxpermission");
+
+        Assert.True(complete);
+        Assert.Equal(3, objects.Count);
+        Assert.All(objects, o =>
+        {
+            Assert.Equal("mailboxpermission", o.ObjectClass);
+            Assert.Equal("SendOnBehalf", o.Attributes["permissionKind"]);
+        });
+
+        var mary = One(objects, $"mailboxpermission/{SalesId}/sendonbehalf/{MaryId}");
+        Assert.Equal(SalesId, mary.Attributes["mailboxEntraObjectId"]);
+        Assert.Equal("Sales", mary.Attributes["mailboxDisplayName"]);
+        Assert.Equal(MaryId, mary.Attributes["trusteeEntraObjectId"]);
+        Assert.Equal("Mary Jones", mary.Attributes["trusteeDisplayName"]);
+        Assert.Equal(true, mary.Attributes["trusteeResolved"]);
+        Assert.Equal("Mary Jones: may send on behalf of Sales", mary.Attributes["displayName"]);
+
+        // A holder named by a secondary address is still linked to the account it is.
+        var john = One(objects, $"mailboxpermission/{RoomId}/sendonbehalf/{JohnId}");
+        Assert.Equal(JohnId, john.Attributes["trusteeEntraObjectId"]);
+
+        // A holder that is no mailbox of this organisation is kept as typed, not linked, and says so.
+        var stranger = One(objects, $"mailboxpermission/{SalesId}/sendonbehalf/former.agency@example.org");
+        Assert.Equal("former.agency@example.org", stranger.Attributes["trustee"]);
+        Assert.Equal(false, stranger.Attributes["trusteeResolved"]);
+        Assert.False(stranger.Attributes.ContainsKey("trusteeEntraObjectId"));
+    }
+
+    [Theory]
+    [InlineData(ExchangeOnlineMapping.FullAccess, "fullaccess", "full access to")]
+    [InlineData(ExchangeOnlineMapping.SendAs, "sendas", "may send as")]
+    [InlineData(ExchangeOnlineMapping.SendOnBehalf, "sendonbehalf", "may send on behalf of")]
+    public void The_permission_row_carries_all_three_kinds(string kind, string idPart, string words)
+    {
+        var mailbox = new MailboxRef(SalesId, SalesId, "Sales", "sales@example.com");
+        var holder = new MailboxRef(MaryId, MaryId, "Mary Jones", "mary.jones@example.com");
+
+        var row = ExchangeOnlineMapping.Permission(kind, mailbox, "mary.jones@example.com", holder);
+
+        Assert.Equal($"mailboxpermission/{SalesId}/{idPart}/{MaryId}", row.SourceId);
+        Assert.Equal(kind, row.Attributes["permissionKind"]);
+        Assert.Equal($"Mary Jones: {words} Sales", row.Attributes["displayName"]);
+        Assert.Equal(SalesId, row.Attributes["mailboxEntraObjectId"]);
+        Assert.Equal(MaryId, row.Attributes["trusteeEntraObjectId"]);
+    }
+
+    // ─── distribution list ────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Distribution_lists_arrive_with_their_kind_and_every_page_of_members_and_a_Microsoft_365_group_is_left_out()
+    {
+        var exchange = new RecordedExchange();
+        var (objects, complete) = await RunAsync(exchange, "distributionlist");
+
+        Assert.True(complete);
+        Assert.Equal(2, objects.Count);
+        Assert.DoesNotContain(objects, o => o.SourceId.Contains(ProjectTeamId));
+
+        var allStaff = One(objects, $"distributionlist/{AllStaffId}");
+        Assert.Equal("distributionlist", allStaff.ObjectClass);
+        Assert.Equal(AllStaffId, allStaff.Attributes["entraObjectId"]);
+        Assert.Equal("DistributionList", allStaff.Attributes["listKind"]);
+        Assert.Equal("all.staff@example.com", allStaff.Attributes["mail"]);
+        Assert.Equal(true, allStaff.Attributes["membersRead"]);
+        Assert.Equal(3, allStaff.Attributes["memberCount"]);
+        Assert.Equal(new[] { JohnId, MaryId, SalesId }, (List<string>)allStaff.Attributes["memberEntraObjectIds"]!);
+
+        var finance = One(objects, $"distributionlist/{FinanceId}");
+        Assert.Equal("MailEnabledSecurityGroup", finance.Attributes["listKind"]);
+        Assert.Equal(new[] { MaryId }, (List<string>)finance.Attributes["memberEntraObjectIds"]!);
+
+        // The list of mail-enabled groups is one of Graph's advanced queries; it is asked the way Graph requires.
+        var listRequest = Assert.Single(exchange.Requests, r => r.Uri.AbsolutePath.EndsWith("/v1.0/groups"));
+        Assert.Equal("eventual", listRequest.Consistency);
+        // No members were asked for the group that is not reported.
+        Assert.DoesNotContain(exchange.Requests, r => r.Uri.AbsolutePath.Contains(ProjectTeamId));
+    }
+
+    [Fact]
+    public async Task When_members_may_not_be_read_lists_still_arrive_and_claim_no_count()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/members")
+                ? Json("{\"error\":{\"code\":\"Authorization_RequestDenied\"}}", HttpStatusCode.Forbidden)
+                : null
+        };
+        var (objects, _) = await RunAsync(exchange, "distributionlist");
+
+        Assert.Equal(2, objects.Count);
+        Assert.All(objects, o =>
+        {
+            Assert.Equal(false, o.Attributes["membersRead"]);
+            Assert.False(o.Attributes.ContainsKey("memberCount"));
+        });
+        Assert.Single(exchange.Requests, r => r.Uri.AbsolutePath.EndsWith("/members"));
+    }
+
+    // ─── mail contact, accepted domain ────────────────────────────────────
+
+    [Fact]
+    public async Task Mail_contacts_arrive_with_their_address_and_who_they_are()
+    {
+        var (objects, complete) = await RunAsync(new RecordedExchange(), "mailcontact");
+
+        Assert.True(complete);
+        var contact = Assert.Single(objects);
+        Assert.Equal($"mailcontact/{ContactId}", contact.SourceId);
+        Assert.Equal("mailcontact", contact.ObjectClass);
+        Assert.Equal("Robert Brown (Supplier)", contact.Attributes["displayName"]);
+        Assert.Equal("robert.brown@example.org", contact.Attributes["mail"]);
+        Assert.Equal("SMTP:robert.brown@example.org", contact.Attributes["proxyAddresses"]);
+        Assert.Equal("A Supplier", contact.Attributes["companyName"]);
+        Assert.Equal("Account Manager", contact.Attributes["jobTitle"]);
+        Assert.False(contact.Attributes.ContainsKey("entraObjectId"));   // a contact is nobody's account
+    }
+
+    [Fact]
+    public async Task Accepted_domains_arrive_from_a_bare_list_answer()
+    {
+        var (objects, complete) = await RunAsync(new RecordedExchange(), "accepteddomain");
+
+        Assert.True(complete);
+        Assert.Equal(2, objects.Count);
+        var main = One(objects, "accepteddomain/example.com");
+        Assert.Equal("Authoritative", main.Attributes["domainType"]);
+        Assert.Equal(true, main.Attributes["isDefault"]);
+        Assert.Equal("InternalRelay", One(objects, "accepteddomain/mail.example.com").Attributes["domainType"]);
+    }
+
+    // ─── the template knows every attribute a record carries ──────────────
+
+    [Theory]
+    [InlineData("mailbox")]
+    [InlineData("mailboxpermission")]
+    [InlineData("distributionlist")]
+    [InlineData("mailcontact")]
+    [InlineData("accepteddomain")]
+    public async Task Every_attribute_a_record_carries_has_a_template_row(string objectClass)
+    {
+        var template = AttributeTemplateCatalog.Get(ExchangeOnlineAdapter.Type, objectClass);
+        Assert.NotNull(template);
+        var known = template!.Select(e => e.SourceAttribute).ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var (objects, _) = await RunAsync(new RecordedExchange(), objectClass);
+        Assert.NotEmpty(objects);
+        var carried = objects.SelectMany(o => o.Attributes.Keys)
+            .Where(k => k is not ("objectGuid" or "objectClass")).Distinct(StringComparer.OrdinalIgnoreCase);
+        Assert.Equal(Array.Empty<string>(), carried.Where(k => !known.Contains(k)).ToArray());
+        Assert.Contains("id", known);
+    }
+
+    [Fact]
+    public void The_generator_asks_only_for_classes_the_source_reads()
+    {
+        var generator = new SyncProjectGenerator(null!);
+        foreach (var mode in Enum.GetValues<GenerationMode>())
+        {
+            var classes = generator.GetObjectClasses(ExchangeOnlineAdapter.Type, mode);
+            Assert.Equal(5, classes.Count);
+            Assert.All(classes, c => Assert.True(ExchangeOnlineSource.IsSupportedClass(c), c));
+        }
+
+        var blueprint = Assert.Single(SyncProjectBlueprintCatalog.All, b => b.SourceSystemType == ExchangeOnlineAdapter.Type);
+        Assert.All(blueprint.ExplicitClasses!, c => Assert.True(ExchangeOnlineSource.IsSupportedClass(c), c));
+    }
+
+    [Fact]
+    public async Task A_class_the_source_does_not_read_is_refused_by_name()
+    {
+        var exchange = new RecordedExchange();
+        var ex = await Assert.ThrowsAsync<NotSupportedException>(() => RunAsync(exchange, "user"));
+        Assert.Contains("'user'", ex.Message);
+        Assert.Empty(exchange.Requests);
+    }
+
+    // ─── read-only, and where the sign-in goes ────────────────────────────
+
+    [Fact]
+    public async Task Every_request_of_every_class_is_a_read()
+    {
+        var exchange = new RecordedExchange();
+        foreach (var objectClass in ExchangeOnlineMapping.SupportedClasses)
+            await RunAsync(exchange, objectClass);
+
+        Assert.NotEmpty(exchange.Requests);
+        foreach (var request in exchange.Requests)
+        {
+            Assert.Equal($"Bearer {Token}", request.Authorization);
+            if (request.Uri.Host == "graph.microsoft.com")
+            {
+                Assert.Equal(HttpMethod.Get, request.Method);
+                Assert.Null(request.Body);
+            }
+            else
+            {
+                Assert.Equal("outlook.office365.com", request.Uri.Host);
+                Assert.Equal(HttpMethod.Post, request.Method);   // the service takes every cmdlet, reads included, as a POST
+                Assert.StartsWith("Get-", CmdletOf(request));
+                Assert.StartsWith($"/adminapi/v2.0/{Tenant}/", request.Uri.AbsolutePath);
+                Assert.Equal($"APP:SystemMailbox{{bb558c35-97f1-4cb9-8ff7-d53741dc928c}}@{Tenant}", request.Anchor);
+            }
+        }
+
+        var cmdlets = exchange.Requests.Where(r => r.Body is not null).Select(CmdletOf).Distinct().OrderBy(c => c).ToArray();
+        Assert.Equal(new[] { "Get-AcceptedDomain", "Get-Mailbox" }, cmdlets);
+    }
+
+    [Fact]
+    public async Task The_next_page_is_asked_with_the_same_cmdlet_and_every_mailbox_is_asked_for()
+    {
+        var exchange = new RecordedExchange();
+        await RunAsync(exchange, "mailboxpermission");
+
+        var pages = exchange.Requests.Where(r => r.Uri.AbsolutePath.EndsWith("/Mailbox")).ToList();
+        Assert.Equal(2, pages.Count);
+        Assert.Equal("?page=2", pages[1].Uri.Query);
+        Assert.Equal(pages[0].Body, pages[1].Body);
+        using var body = JsonDocument.Parse(pages[0].Body!);
+        Assert.Equal("Unlimited", body.RootElement.GetProperty("CmdletInput").GetProperty("Parameters").GetProperty("ResultSize").GetString());
+    }
+
+    [Fact]
+    public async Task A_next_page_link_to_another_host_is_refused_and_the_sign_in_never_goes_there()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/v1.0/contacts")
+                ? Json("{\"value\":[],\"@odata.nextLink\":\"https://graph.microsoft.com.example.net/v1.0/contacts?page=2\"}")
+                : null
+        };
+
+        var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => RunAsync(exchange, "mailcontact"));
+
+        Assert.Contains("graph.microsoft.com.example.net", ex.Message);
+        Assert.All(exchange.Requests, r => Assert.Equal("graph.microsoft.com", r.Uri.Host));
+    }
+
+    [Theory]
+    [InlineData("https://graph.microsoft.com/v1.0/contacts", true, false)]
+    [InlineData("https://outlook.office365.com/adminapi/v2.0/x/Mailbox", false, true)]
+    [InlineData("http://graph.microsoft.com/v1.0/contacts", false, false)]
+    [InlineData("https://evilgraph.microsoft.com/v1.0/contacts", false, false)]
+    [InlineData("https://outlook.office365.com.example.org/adminapi", false, false)]
+    public void The_sign_in_is_sent_only_to_the_two_services_over_https(string url, bool graph, bool exchangeHost)
+    {
+        Assert.Equal(graph, ExchangeOnlineSource.IsGraphHost(new Uri(url)));
+        Assert.Equal(exchangeHost, ExchangeOnlineSource.IsExchangeHost(new Uri(url)));
+    }
+
+    // ─── refusals, throttling, completeness ───────────────────────────────
+
+    [Fact]
+    public async Task A_refused_mailbox_read_fails_with_what_to_grant_and_no_address_or_message_text()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox")
+                ? Json("{\"error\":{\"code\":\"Forbidden\",\"message\":\"The role assigned to application 2222 is not supported at https://outlook.office365.com/adminapi\"}}", HttpStatusCode.Forbidden)
+                : null
+        };
+
+        var ex = await Assert.ThrowsAsync<ExchangeReadException>(() => RunAsync(exchange, "mailboxpermission"));
+
+        Assert.Equal(
+            "Exchange Online: mailboxes could not be read (403 Forbidden). The app registration needs the Exchange.AdminAPI.ManageAsApp application permission with admin consent, and membership of an Exchange role group that may view recipients and configuration.",
+            ex.Message);
+        Assert.DoesNotContain("https://", ex.Message);
+        Assert.DoesNotContain(Token, ex.Message);
+    }
+
+    [Fact]
+    public async Task A_failure_that_is_not_a_refusal_names_no_permission()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/v1.0/contacts") ? new HttpResponseMessage(HttpStatusCode.InternalServerError) : null
+        };
+        var ex = await Assert.ThrowsAsync<ExchangeReadException>(() => RunAsync(exchange, "mailcontact"));
+        Assert.Equal("Exchange Online: mail contacts could not be read (500).", ex.Message);
+    }
+
+    [Fact]
+    public async Task A_throttled_read_waits_as_long_as_it_is_told_and_then_finishes()
+    {
+        var throttledOnce = false;
+        var exchange = new RecordedExchange();
+        exchange.Override = sent =>
+        {
+            if (!sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") || throttledOnce) return null;
+            throttledOnce = true;
+            return Throttled(7);
+        };
+        var waits = new List<TimeSpan>();
+
+        var (objects, complete) = await RunAsync(exchange, "accepteddomain", waits: waits);
+
+        Assert.Equal(2, objects.Count);
+        Assert.True(complete);
+        Assert.Equal(new[] { TimeSpan.FromSeconds(7) }, waits);
+    }
+
+    [Fact]
+    public async Task A_service_that_never_stops_throttling_fails_the_read_after_five_retries()
+    {
+        var exchange = new RecordedExchange { Override = _ => Throttled(3600) };
+        var waits = new List<TimeSpan>();
+
+        await Assert.ThrowsAsync<HttpRequestException>(() => RunAsync(exchange, "accepteddomain", waits: waits));
+
+        Assert.Equal(5, waits.Count);
+        Assert.All(waits, w => Assert.Equal(TimeSpan.FromSeconds(60), w));   // an hour asked, a minute waited
+    }
+
+    [Fact]
+    public async Task A_read_cut_short_by_a_limit_is_not_a_complete_read()
+    {
+        var (objects, complete) = await RunAsync(new RecordedExchange(), "mailbox", maxObjects: 2);
+
+        Assert.Equal(2, objects.Count);
+        Assert.False(complete);
+    }
+
+    [Fact]
+    public async Task A_read_that_fails_part_way_is_not_a_complete_read()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.Query == "?page=2" && sent.Uri.AbsolutePath.EndsWith("/Mailbox")
+                ? new HttpResponseMessage(HttpStatusCode.BadGateway)
+                : null
+        };
+        var source = Source(exchange);
+        var result = await source.EnumerateAsync("mailbox", new SyncProjectScope(), null, CancellationToken.None);
+
+        var seen = 0;
+        await Assert.ThrowsAsync<ExchangeReadException>(async () =>
+        {
+            await foreach (var _ in result.Objects) seen++;
+        });
+
+        Assert.Equal(3, seen);
+        Assert.False(result.WasCompleteRead());
+    }
+
+    [Fact]
+    public async Task The_connection_test_reads_and_reports_each_service()
+    {
+        var ok = await Source(new RecordedExchange()).TestConnectionAsync(CancellationToken.None);
+        Assert.True(ok.IsSuccessful, ok.Message);
+        Assert.Contains("2 accepted domain(s)", ok.Message);
+
+        var refusing = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/v1.0/contacts")
+                ? Json("{\"error\":{\"code\":\"Authorization_RequestDenied\"}}", HttpStatusCode.Forbidden)
+                : null
+        };
+        var refused = await Source(refusing).TestConnectionAsync(CancellationToken.None);
+        Assert.False(refused.IsSuccessful);
+        Assert.Contains("OrgContact.Read.All", refused.Message);
+        Assert.All(refusing.Requests, r => Assert.True(r.Method == HttpMethod.Get || CmdletOf(r)!.StartsWith("Get-")));
+    }
+
+    // ─── nothing that looks like a secret is passed on ────────────────────
+
+    [Fact]
+    public async Task Nothing_under_a_name_that_suggests_a_secret_is_passed_on()
+    {
+        var (objects, _) = await RunAsync(new RecordedExchange(), "mailbox");
+
+        Assert.DoesNotContain(objects.SelectMany(o => o.Attributes.Keys), SecretFieldNames.LooksSecret);
+        Assert.DoesNotContain(objects.SelectMany(o => o.Attributes.Values).OfType<string>(), v => v.Contains("must-never-be-passed-on"));
+
+        var attrs = new Dictionary<string, object?>();
+        ExchangeOnlineMapping.Put(attrs, "clientSecret", "x");
+        ExchangeOnlineMapping.Put(attrs, "recoveryKey", "x");
+        ExchangeOnlineMapping.Put(attrs, "accessToken", "x");
+        ExchangeOnlineMapping.Put(attrs, "alias", "kept");
+        Assert.Equal(new[] { "alias" }, attrs.Keys);
+    }
+
+    // ─── the stored sign-in ───────────────────────────────────────────────
+
+    [Fact]
+    public void The_stored_sign_in_is_three_public_values_and_a_thumbprint_is_read_as_typed()
+    {
+        var creds = ExchangeOnlineCredentialReader.Parse(
+            "{\"TenantId\":\" 11111111-1111-1111-1111-111111111111 \",\"ClientId\":\"22222222-2222-2222-2222-222222222222\","
+            + "\"CertificateThumbprint\":\"\u200eab cd ef 01 23 45 67 89 ab cd ef 01 23 45 67 89 ab cd ef 01\"}");
+
+        Assert.NotNull(creds);
+        Assert.Equal(Tenant, creds!.TenantId);
+        Assert.Equal("ABCDEF0123456789ABCDEF0123456789ABCDEF01", creds.CertificateThumbprint);
+    }
+
+    [Theory]
+    [InlineData("{\"TenantId\":\"example.onmicrosoft.com/../x\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\"}")]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"not a thumbprint\"}")]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"c\",\"CertificateThumbprint\":\"ABCDEF\"}")]
+    [InlineData("{\"TenantId\":\"11111111-1111-1111-1111-111111111111\",\"ClientId\":\"\",\"CertificateThumbprint\":\"ABCDEF0123456789ABCDEF0123456789ABCDEF01\"}")]
+    [InlineData("not json")]
+    [InlineData("")]
+    public void An_incomplete_or_malformed_sign_in_is_no_sign_in(string stored) =>
+        Assert.Null(ExchangeOnlineCredentialReader.Parse(stored));
+
+    [Fact]
+    public void The_connection_asks_for_no_secret()
+    {
+        var adapter = new ExchangeOnlineAdapter(null!, null!);
+        var fields = Assert.Single(adapter.CredentialTypes).Fields;
+
+        Assert.Equal(new[] { "TenantId", "ClientId", "CertificateThumbprint" }, fields.Select(f => f.Key));
+        Assert.DoesNotContain(fields, f => f.IsSecret);
+        Assert.True(adapter.SupportsSource);
+        Assert.False(adapter.SupportsSink);
+        Assert.Null(adapter.CreateSink(Guid.NewGuid()));
+    }
+
+    // ─── the shared HTTPS call ────────────────────────────────────────────
+
+    [Theory]
+    [InlineData("{\"error\":{\"code\":\"ErrorAccessDenied\",\"message\":\"text with user@example.com\"}}", "ErrorAccessDenied")]
+    [InlineData("{\"error\":\"invalid_client\",\"error_description\":\"long text\"}", "invalid_client")]
+    [InlineData("{\"error\":{\"code\":\"Bad code <script> https://x\"}}", "Badcodescripthttpsx")]
+    [InlineData("{\"message\":\"no code here\"}", null)]
+    [InlineData("<html>gateway</html>", null)]
+    [InlineData("", null)]
+    public void Only_the_short_code_of_a_failed_answer_is_kept(string body, string? expected) =>
+        Assert.Equal(expected, BearerJsonHttp.ErrorCodeOf(body));
+
+    [Fact]
+    public void The_wait_a_service_asks_for_is_kept_between_one_second_and_one_minute()
+    {
+        Assert.Equal(TimeSpan.FromSeconds(60), BearerJsonHttp.RetryAfterOf(Throttled(86400)));
+        Assert.Equal(TimeSpan.FromSeconds(12), BearerJsonHttp.RetryAfterOf(Throttled(12)));
+        Assert.Equal(TimeSpan.FromSeconds(5), BearerJsonHttp.RetryAfterOf(new HttpResponseMessage((HttpStatusCode)429)));
+    }
+}

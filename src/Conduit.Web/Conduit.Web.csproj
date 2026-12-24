@@ -20,6 +20,7 @@
     <ProjectReference Include="..\Conduit.Connectors.SqlDiscovery\Conduit.Connectors.SqlDiscovery.csproj" />
     <ProjectReference Include="..\Conduit.Connectors.ActiveRoles\Conduit.Connectors.ActiveRoles.csproj" />
     <ProjectReference Include="..\Conduit.Connectors.AzureResourceGraph\Conduit.Connectors.AzureResourceGraph.csproj" />
+    <ProjectReference Include="..\Conduit.Connectors.ExchangeOnline\Conduit.Connectors.ExchangeOnline.csproj" />
     <ProjectReference Include="../../../IdentityCenter.Brand/src/IdentityCenter.Brand/IdentityCenter.Brand.csproj" />
   </ItemGroup>
 

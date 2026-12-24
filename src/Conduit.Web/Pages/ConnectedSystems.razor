@@ -443,6 +443,7 @@
                             <option value="ActiveDirectory">Active Directory</option>
                             <option value="ActiveRoles">Active Roles</option>
                             <option value="EntraID">Entra ID (Microsoft 365)</option>
+                            <option value="ExchangeOnline">Exchange Online</option>
                             <option value="AzureResourceGraph">Azure Resource Graph</option>
                             <option value="Okta">Okta</option>
                             <option value="GoogleWorkspace">Google Workspace</option>
@@ -662,6 +663,22 @@
                         </div>
                     </div>
                     }
+                }
+                else if (form.SystemType == "ExchangeOnline")
+                {
+                    <div class="icb-notice icb-notice-info mb-3">
+                        <i class="oi oi-info" aria-hidden="true"></i>
+                        <div class="icb-notice-body">
+                            <span class="icb-notice-title">What this connection needs</span>
+                            <p class="mb-2">An <strong>app registration made for this connection alone</strong>, signing in with a <strong>certificate</strong> kept in this job server's certificate store. The connection reads only and stores no secret.</p>
+                            <ul class="mb-0 ps-3"><small>
+                                <li><strong>Microsoft Graph, application permissions:</strong> <code>MailboxSettings.Read</code>, <code>GroupMember.Read.All</code>, <code>OrgContact.Read.All</code>, with admin consent.</li>
+                                <li><strong>Office 365 Exchange Online, application permission:</strong> <code>Exchange.AdminAPI.ManageAsApp</code>, with admin consent.</li>
+                                <li><strong>Exchange role:</strong> add the app, as a service principal, to a role group that may view recipients and configuration.</li>
+                                <li><strong>Certificate:</strong> its private key stays in this server's Personal store; upload the public half to the app registration and type its thumbprint below.</li>
+                            </small></ul>
+                        </div>
+                    </div>
                 }
                 else if (form.SystemType == "AWS" || form.SystemType == "AWSIdentityCenter")
                 {
@@ -1842,6 +1859,7 @@
         "ActiveDirectory" => "Active Directory",
         "ActiveRoles" => "Active Roles",
         "EntraID" => "Entra ID (Microsoft 365)",
+        "ExchangeOnline" => "Exchange Online",
         "AzureResourceGraph" => "Azure Resource Graph",
         "Okta" => "Okta",
         "GoogleWorkspace" => "Google Workspace",
@@ -1884,6 +1902,7 @@
     {
         "ActiveDirectory" or "GenericLdap" or "Real" => "fas fa-sitemap",
         "EntraID" => "fab fa-microsoft",
+        "ExchangeOnline" => "fas fa-envelope",
         "Okta" => "fas fa-circle-nodes",
         "GoogleWorkspace" => "fab fa-google",
         "Scim" => "fas fa-arrows-rotate",
@@ -1963,6 +1982,7 @@
         "activedirectory" => "fas fa-server",
         "entraid" or "azuread" => "fas fa-cloud",
         "azureresourcegraph" => "fas fa-diagram-project",
+        "exchangeonline" => "fas fa-envelope",
         "sharepoint" => "fas fa-share-nodes",
         "identitycenter" => "fas fa-id-badge",
         "okta" => "fas fa-circle-nodes",

@@ -29,6 +29,7 @@
       "container",
       "domainDNS",
       "groupPolicyContainer",
+      "msDS-PasswordSettings",
       "msDS-GroupManagedServiceAccount",
       "msDS-ManagedServiceAccount",
       "foreignSecurityPrincipal",
@@ -83,7 +84,7 @@
         "fieldName": "Domain",
         "required": true,
         "helpText": "LDAP server host. Format: \u0027dc01.demo.local\u0027 or \u0027dc01.demo.local:636\u0027 for LDAPS.",
-        "placeholder": "dc01.demo.local or dc01.demo.local:636"
+        "placeholder": "dc01.example.com or dc01.example.com:636"
       }
     ],
     "knownLimitations": [],
@@ -120,6 +121,7 @@
       "container",
       "domainDNS",
       "groupPolicyContainer",
+      "msDS-PasswordSettings",
       "msDS-GroupManagedServiceAccount",
       "msDS-ManagedServiceAccount",
       "foreignSecurityPrincipal",
@@ -186,7 +188,7 @@
         "fieldName": "Domain",
         "required": false,
         "helpText": "Optional Active Roles Administration Service host (EDMS:// target). Leave blank to use the AR ADSI provider\u0027s default service.",
-        "placeholder": "ars01.domain.local"
+        "placeholder": "ars01.example.com"
       }
     ],
     "knownLimitations": [
@@ -350,7 +352,9 @@
     "incrementalSupport": false,
     "supportedObjectClasses": [
       "azuresubscription",
-      "azureresource"
+      "azureresource",
+      "azureroleassignment",
+      "azurecost"
     ],
     "requiredCredentials": [
       {
@@ -631,7 +635,10 @@
       "m365usage",
       "signinlog",
       "license",
-      "approleassignment"
+      "approleassignment",
+      "mfaregistration",
+      "riskyuser",
+      "directoryaudit"
     ],
     "requiredCredentials": [
       {
@@ -663,6 +670,67 @@
     "knownLimitations": [],
     "testStatus": "Tested",
     "docsPath": "/docs/connectors/EntraID"
+  },
+  {
+    "systemType": "ExchangeOnline",
+    "displayName": "Exchange Online",
+    "status": "Preview",
+    "customerFacing": true,
+    "supportsSource": true,
+    "writesDuringSync": false,
+    "provisioningPrimitives": {
+      "create": false,
+      "update": false,
+      "delete": false,
+      "move": false,
+      "resetPassword": false
+    },
+    "deleteDuringSync": false,
+    "membershipSupport": false,
+    "licenseIngest": false,
+    "usageIngest": false,
+    "signInIngest": false,
+    "appRoleIngest": false,
+    "incrementalSupport": false,
+    "supportedObjectClasses": [
+      "accepteddomain",
+      "mailbox",
+      "mailboxpermission",
+      "distributionlist",
+      "mailcontact"
+    ],
+    "requiredCredentials": [
+      {
+        "name": "exchangeonline",
+        "displayName": "Exchange Online App Registration (certificate)",
+        "fields": [
+          {
+            "key": "TenantId",
+            "label": "Directory (tenant) ID",
+            "required": true,
+            "secret": false
+          },
+          {
+            "key": "ClientId",
+            "label": "Application (client) ID",
+            "required": true,
+            "secret": false
+          },
+          {
+            "key": "CertificateThumbprint",
+            "label": "Certificate thumbprint",
+            "required": true,
+            "secret": false
+          }
+        ]
+      }
+    ],
+    "tenantFieldRequirements": [],
+    "knownLimitations": [
+      "Read-only. Full access, send-as, litigation hold, archive detail and distribution list owners are not read yet."
+    ],
+    "testStatus": "Tested",
+    "docsPath": "/docs/connectors/ExchangeOnline"
   },
   {
     "systemType": "GenericLdap",

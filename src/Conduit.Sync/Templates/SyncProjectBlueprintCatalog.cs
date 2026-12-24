@@ -388,6 +388,37 @@ public static class SyncProjectBlueprintCatalog
         },
         new SyncProjectBlueprint
         {
+            Id = "exchange-online-mailboxes",
+            Name = "Exchange Online Mailboxes and Access",
+            Description =
+                "Every mailbox with its type (user, shared, room, equipment), who may send on its behalf, "
+                + "inbox rules that forward and whether they forward outside the organisation, distribution "
+                + "lists with their members, mail contacts and accepted domains. Read-only.",
+            SourceSystemType = "ExchangeOnline",
+            ExplicitClasses = new[] { "accepteddomain", "mailbox", "mailboxpermission", "distributionlist", "mailcontact" },
+            DefaultCronSchedule = DailyCron,
+            Notes = new[]
+            {
+                "Use an app registration made for this connection alone, signing in with a certificate. "
+                    + "It needs the Microsoft Graph application permissions MailboxSettings.Read, "
+                    + "GroupMember.Read.All and OrgContact.Read.All, the Exchange application permission "
+                    + "Exchange.AdminAPI.ManageAsApp, and an Exchange role group that may view recipients "
+                    + "and configuration.",
+                "Each record names its Microsoft Entra user or group by object id; run an Entra ID project "
+                    + "too so the mailbox and the person appear together.",
+                "Not read yet: full access, send-as, litigation hold, archive detail and distribution list "
+                    + "owners. Microsoft offers those only through Exchange PowerShell.",
+                "Mailbox size and quota come from the Microsoft 365 usage project, not from this one."
+            },
+            ClassAdvisories = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["mailbox"] = "Forwarding rules need MailboxSettings.Read; without it mailboxes still arrive, marked as rules not read.",
+                ["mailboxpermission"] = "Send on behalf only, for now.",
+                ["distributionlist"] = "Members need GroupMember.Read.All; without it lists still arrive, marked as members not read."
+            }
+        },
+        new SyncProjectBlueprint
+        {
             Id = "aws-iam-governance",
             Name = "AWS Cloud Estate",
             Description =

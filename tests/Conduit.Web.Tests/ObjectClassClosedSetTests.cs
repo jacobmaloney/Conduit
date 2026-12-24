@@ -69,7 +69,7 @@ public class ObjectClassClosedSetTests
     {
         "ActiveDirectory", "ActiveRoles", "EntraID", "SharePoint", "Scim", "Okta",
         "GoogleWorkspace", "AWS", "AWSIdentityCenter", "GenericLdap", "Database",
-        "SqlDiscovery", "AzureResourceGraph", "IdentityCenter"
+        "SqlDiscovery", "AzureResourceGraph", "ExchangeOnline", "IdentityCenter"
     };
 
     [Fact]

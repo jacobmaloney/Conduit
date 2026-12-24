@@ -9,12 +9,12 @@ namespace Conduit.Web.Connectors;
 
 /// <summary>
 /// The single authority for the connector-adapter registration list, shared by the
-/// capability EXPORT tool and the capability TESTS so both exercise the real 18
+/// capability EXPORT tool and the capability TESTS so both exercise the real 19
 /// adapters populated exactly as the app does.
 ///
-/// DRIFT NOTE: Program.cs currently registers the same 18 adapters inline (it is
+/// DRIFT NOTE: Program.cs currently registers the same 19 adapters inline (it is
 /// off-limits for this change), so there are, for now, TWO registration sites. The
-/// <c>ConnectorRegistry_HasExpectedEighteen</c> test pins the count + SystemTypes so a
+/// <c>ConnectorRegistry_HasExpectedNineteen</c> test pins the count + SystemTypes so a
 /// divergence fails the build.
 /// future refinement — Program.cs should call <see cref="AddConduitConnectors"/> so the
 /// runtime container and the export/tests share ONE list.
@@ -22,7 +22,7 @@ namespace Conduit.Web.Connectors;
 public static class ConnectorRegistrationExtensions
 {
     /// <summary>
-    /// Registers all 18 connector adapters + the <see cref="ConnectorRegistry"/>.
+    /// Registers all 19 connector adapters + the <see cref="ConnectorRegistry"/>.
     /// Mirrors Program.cs's inline block byte-for-byte (same types, same Scoped lifetime).
     /// </summary>
     public static IServiceCollection AddConduitConnectors(this IServiceCollection services)
@@ -45,6 +45,7 @@ public static class ConnectorRegistrationExtensions
         services.AddScoped<IConnectorAdapter, Conduit.Connectors.SqlDiscovery.SqlDiscoveryAdapter>();
         services.AddScoped<IConnectorAdapter, Conduit.Connectors.ActiveRoles.ActiveRolesAdapter>();
         services.AddScoped<IConnectorAdapter, Conduit.Connectors.AzureResourceGraph.AzureResourceGraphAdapter>();
+        services.AddScoped<IConnectorAdapter, Conduit.Connectors.ExchangeOnline.ExchangeOnlineAdapter>();
         services.AddScoped<ConnectorRegistry>();
         return services;
     }

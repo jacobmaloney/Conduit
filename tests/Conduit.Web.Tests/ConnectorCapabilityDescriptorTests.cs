@@ -9,7 +9,7 @@ using Xunit;
 namespace Conduit.Web.Tests;
 
 /// <summary>
-/// Pins the marketing-truthful capability mapper. Builds the REAL 18-adapter registry
+/// Pins the marketing-truthful capability mapper. Builds the REAL 19-adapter registry
 /// via the same AddConduitConnectors registration the app and the export tool use, then
 /// asserts the two-axis write rendering and the honesty-gated provisioning primitives.
 /// </summary>
@@ -19,7 +19,7 @@ public class ConnectorCapabilityDescriptorTests
     {
         "ActiveDirectory", "ActiveRoles", "AWS", "AWSIdentityCenter", "AzureResourceGraph",
         "CertificationCenterSaaS", "CSV", "Database", "Emulator", "EntraID", "GenericLdap",
-        "GoogleWorkspace", "IdentityCenter", "LocalDirectory", "Okta", "Scim",
+        "ExchangeOnline", "GoogleWorkspace", "IdentityCenter", "LocalDirectory", "Okta", "Scim",
         "SharePoint", "SqlDiscovery",
     };
 
@@ -122,7 +122,7 @@ public class ConnectorCapabilityDescriptorTests
     }
 
     [Fact]
-    public void ConnectorRegistry_HasExpectedEighteen()
+    public void ConnectorRegistry_HasExpectedNineteen()
     {
         var descriptors = BuildDescriptors();
         Assert.Equal(

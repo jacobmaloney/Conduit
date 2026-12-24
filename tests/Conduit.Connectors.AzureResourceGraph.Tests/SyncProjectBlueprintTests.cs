@@ -84,14 +84,14 @@ public class SyncProjectBlueprintTests
         StepsOf(p).Where(s => s.Step.StepType == WorkflowStepTypes.Mapping).ToList();
 
     [Fact]
-    public void Catalog_ShipsThe20CuratedBlueprints_WithUniqueIdsAndNames()
+    public void Catalog_ShipsThe21CuratedBlueprints_WithUniqueIdsAndNames()
     {
-        Assert.Equal(20, SyncProjectBlueprintCatalog.All.Count);   // GRAPH-COLLECTION-01: + Entra ID 7
+        Assert.Equal(21, SyncProjectBlueprintCatalog.All.Count);   // EXCHANGE-ONLINE-READ-01: + Exchange Online
         foreach (var id in new[]
         {
             "entra-standard", "m365-license-usage", "entra-devices-roles",
             "entra-enterprise-apps", "entra-directory-governance", "entra-intune-devices",
-            "sharepoint-collaboration-governance", "azure-resource-inventory",
+            "sharepoint-collaboration-governance", "azure-resource-inventory", "exchange-online-mailboxes",
             "aws-iam-governance", "aws-identity-center-governance",
             "gws-directory-governance", "active-directory-governance",
             "active-directory-full-estate", "active-roles-governance",

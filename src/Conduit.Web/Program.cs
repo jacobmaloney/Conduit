@@ -480,6 +480,9 @@ builder.Services.AddScoped<Conduit.Sync.Connectors.IConnectorAdapter, Conduit.Co
 // Azure Resource Graph — source-only cloud-inventory reader (subscriptions + resources
 // via the ARG KQL endpoint over raw HTTP; surfaces Azure Hybrid Benefit markers).
 builder.Services.AddScoped<Conduit.Sync.Connectors.IConnectorAdapter, Conduit.Connectors.AzureResourceGraph.AzureResourceGraphAdapter>();
+// Exchange Online: source-only, read-only reader of mailboxes, send-on-behalf, forwarding rules, distribution lists,
+// mail contacts and accepted domains (EXCHANGE-ONLINE-READ-01). Certificate sign-in; stores no secret.
+builder.Services.AddScoped<Conduit.Sync.Connectors.IConnectorAdapter, Conduit.Connectors.ExchangeOnline.ExchangeOnlineAdapter>();
 builder.Services.AddScoped<Conduit.Sync.Connectors.ConnectorRegistry>();
 builder.Services.AddScoped<Conduit.Web.Services.ISourceBrowseStore, Conduit.Web.Services.SourceBrowseStore>();
 builder.Services.AddScoped<Conduit.Web.Services.SourceBrowseService>();

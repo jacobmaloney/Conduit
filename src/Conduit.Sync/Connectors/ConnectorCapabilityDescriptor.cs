@@ -164,7 +164,7 @@ public sealed class ConnectorCapabilityDescriptor
     // renders from, so the two cannot drift.
     private static readonly HashSet<string> CustomerFacingTypes = new(StringComparer.OrdinalIgnoreCase)
     {
-        "ActiveDirectory", "ActiveRoles", "EntraID", "AzureResourceGraph", "Okta",
+        "ActiveDirectory", "ActiveRoles", "EntraID", "ExchangeOnline", "AzureResourceGraph", "Okta",
         "GoogleWorkspace", "GenericLdap", "Scim", "Database", "SqlDiscovery", "CSV",
         "AWS", "AWSIdentityCenter", "SharePoint", "IdentityCenter", "CertificationCenterSaaS",
     };
@@ -219,7 +219,7 @@ public sealed class ConnectorCapabilityDescriptor
     private static readonly HashSet<string> GaTypes = new(StringComparer.OrdinalIgnoreCase)
     { "ActiveDirectory", "EntraID", "IdentityCenter" };
     private static readonly HashSet<string> PreviewTypes = new(StringComparer.OrdinalIgnoreCase)
-    { "CertificationCenterSaaS", "Database", "SqlDiscovery", "AzureResourceGraph", "SharePoint", "Okta", "AWS" };
+    { "CertificationCenterSaaS", "Database", "SqlDiscovery", "AzureResourceGraph", "ExchangeOnline", "SharePoint", "Okta", "AWS" };
     private static readonly HashSet<string> PilotTypes = new(StringComparer.OrdinalIgnoreCase)
     { "AWSIdentityCenter", "GoogleWorkspace", "Scim", "GenericLdap", "ActiveRoles", "CSV" };
     // Planned: Emulator, LocalDirectory (the default arm below).
@@ -248,6 +248,7 @@ public sealed class ConnectorCapabilityDescriptor
         "Scim" => new[] { "Sink is declarative; no write service today — do not imply provisioning works." },
         "GenericLdap" => new[] { "Write path stubbed at the provisioning layer; treat as a read connector." },
         "ActiveRoles" => new[] { "No Conduit-side test coverage yet." },
+        "ExchangeOnline" => new[] { "Read-only. Full access, send-as, litigation hold, archive detail and distribution list owners are not read yet." },
         "Emulator" => new[] { "Internal fixture — not a customer product." },
         "LocalDirectory" => new[] { "Internal fixture — not a customer product." },
         _ => Array.Empty<string>(),

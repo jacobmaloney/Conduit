@@ -69,6 +69,7 @@ public static class AttributeTemplateCatalog
         public const string ActiveRoles = "ActiveRoles";
         public const string EntraID = "EntraID";
         public const string AzureResourceGraph = "AzureResourceGraph";
+        public const string ExchangeOnline = "ExchangeOnline";
         public const string Okta = "Okta";
         public const string GoogleWorkspace = "GoogleWorkspace";
         public const string Scim = "Scim";
@@ -1318,6 +1319,92 @@ public static class AttributeTemplateCatalog
             E("period", "period"),
             E("cost", "cost"),   // invariant-culture number, two decimals
             E("currency", "currency"),
+        };
+        // ────────────────────────── Exchange Online ────────────────────────────
+        // EXCHANGE-ONLINE-READ-01. Source-only, read-only. No class here is a person: each row passes through under
+        // its own names. A row that belongs to a Microsoft Entra user or group carries that object's id as
+        // entraObjectId (a permission row: mailboxEntraObjectId and trusteeEntraObjectId), the same value as that
+        // object's SourceUniqueId under the Entra connection, so IdentityCenter shows them on the same person.
+        c[(Systems.ExchangeOnline, "mailbox")] = new[]
+        {
+            E("id", "SourceUniqueId", true, sourceOnly: true),
+            E("displayName", "DisplayName", true, sourceOnly: true),
+            E("entraObjectId", "entraObjectId", sourceOnly: true),
+            E("userPrincipalName", "UserPrincipalName", sourceOnly: true),
+            E("primarySmtpAddress", "Mail", sourceOnly: true),
+            E("emailAddresses", "ProxyAddresses", sourceOnly: true),
+            E("alias", "alias", sourceOnly: true),
+            E("mailboxType", "mailboxType", sourceOnly: true),               // User, Shared, Room, Equipment, Other
+            E("recipientTypeDetails", "recipientTypeDetails", sourceOnly: true),
+            E("recipientType", "recipientType", sourceOnly: true),
+            E("maxSendSize", "maxSendSize", sourceOnly: true),
+            E("sendOnBehalfCount", "sendOnBehalfCount", false, "Integer", sourceOnly: true),
+            E("inboxRulesRead", "inboxRulesRead", false, "Boolean", sourceOnly: true),
+            E("forwardingRuleCount", "forwardingRuleCount", false, "Integer", sourceOnly: true),
+            E("forwardingRuleNames", "forwardingRuleNames", sourceOnly: true),
+            E("forwardingRuleTargets", "forwardingRuleTargets", sourceOnly: true),
+            E("forwardsOutside", "forwardsOutside", false, "Boolean", sourceOnly: true),
+            E("forwardsOutsideTo", "forwardsOutsideTo", sourceOnly: true),
+            // Present only while the service answers with the whole record; absent otherwise, never guessed.
+            E("forwardingSmtpAddress", "forwardingSmtpAddress", sourceOnly: true),
+            E("forwardingAddress", "forwardingAddress", sourceOnly: true),
+            E("deliverToMailboxAndForward", "deliverToMailboxAndForward", false, "Boolean", sourceOnly: true),
+            E("litigationHoldEnabled", "litigationHoldEnabled", false, "Boolean", sourceOnly: true),
+            E("archiveStatus", "archiveStatus", sourceOnly: true),
+            E("hiddenFromAddressListsEnabled", "hiddenFromAddressListsEnabled", false, "Boolean", sourceOnly: true),
+        };
+        // One row per (mailbox, kind, holder). permissionKind is SendOnBehalf today; FullAccess and SendAs use the
+        // same row when a reader for them exists.
+        c[(Systems.ExchangeOnline, "mailboxpermission")] = new[]
+        {
+            E("id", "SourceUniqueId", true, sourceOnly: true),
+            E("displayName", "DisplayName", true, sourceOnly: true),
+            E("permissionKind", "permissionKind", sourceOnly: true),
+            E("mailboxEntraObjectId", "mailboxEntraObjectId", sourceOnly: true),
+            E("mailboxDisplayName", "mailboxDisplayName", sourceOnly: true),
+            E("mailboxPrimarySmtpAddress", "mailboxPrimarySmtpAddress", sourceOnly: true),
+            E("trustee", "trustee", sourceOnly: true),
+            E("trusteeEntraObjectId", "trusteeEntraObjectId", sourceOnly: true),
+            E("trusteeDisplayName", "trusteeDisplayName", sourceOnly: true),
+            E("trusteePrimarySmtpAddress", "trusteePrimarySmtpAddress", sourceOnly: true),
+            E("trusteeResolved", "trusteeResolved", false, "Boolean", sourceOnly: true),
+        };
+        c[(Systems.ExchangeOnline, "distributionlist")] = new[]
+        {
+            E("id", "SourceUniqueId", true, sourceOnly: true),
+            E("displayName", "DisplayName", true, sourceOnly: true),
+            E("entraObjectId", "entraObjectId", sourceOnly: true),
+            E("mail", "Mail", sourceOnly: true),
+            E("mailNickname", "mailNickname", sourceOnly: true),
+            E("proxyAddresses", "ProxyAddresses", sourceOnly: true),
+            E("description", "Description", sourceOnly: true),
+            E("listKind", "listKind", sourceOnly: true),                     // DistributionList or MailEnabledSecurityGroup
+            E("onPremisesSyncEnabled", "onPremisesSyncEnabled", false, "Boolean", sourceOnly: true),
+            E("membersRead", "membersRead", false, "Boolean", sourceOnly: true),
+            E("memberCount", "memberCount", false, "Integer", sourceOnly: true),
+            E("memberEntraObjectIds", "memberEntraObjectIds", sourceOnly: true),
+        };
+        c[(Systems.ExchangeOnline, "mailcontact")] = new[]
+        {
+            E("id", "SourceUniqueId", true, sourceOnly: true),
+            E("displayName", "DisplayName", true, sourceOnly: true),
+            E("mail", "Mail", sourceOnly: true),
+            E("mailNickname", "mailNickname", sourceOnly: true),
+            E("proxyAddresses", "ProxyAddresses", sourceOnly: true),
+            E("givenName", "givenName", sourceOnly: true),
+            E("surname", "surname", sourceOnly: true),
+            E("companyName", "companyName", sourceOnly: true),
+            E("department", "department", sourceOnly: true),
+            E("jobTitle", "jobTitle", sourceOnly: true),
+            E("onPremisesSyncEnabled", "onPremisesSyncEnabled", false, "Boolean", sourceOnly: true),
+        };
+        c[(Systems.ExchangeOnline, "accepteddomain")] = new[]
+        {
+            E("id", "SourceUniqueId", true, sourceOnly: true),
+            E("displayName", "DisplayName", true, sourceOnly: true),
+            E("domainName", "domainName", sourceOnly: true),
+            E("domainType", "domainType", sourceOnly: true),
+            E("isDefault", "isDefault", false, "Boolean", sourceOnly: true),
         };
         c[(Systems.AzureResourceGraph, "azureroleassignment")] = new[]
         {
