@@ -50,7 +50,10 @@ public static class IcHeartbeatBody
             capabilities,
             name,
             machineName,
-            connectedSystems = connectedSystems.Select(s => new { name = s.Name, systemType = s.SystemType, domain = s.Domain }).ToArray(),
+            // ANNOUNCE-SOURCE-NAME-01: a system is announced under the name its objects arrive under (the sink's source
+            // name), so IdentityCenter keeps one connection for it. Announced as typed, "Exchange Online" made a second,
+            // empty connection beside "Exchange-Online", the one that holds the objects.
+            connectedSystems = connectedSystems.Select(s => new { name = Conduit.Sync.Security.IdentityCenterSourceName.Sanitize(s.Name), systemType = s.SystemType, domain = s.Domain }).ToArray(),
             scriptKey = scriptKey is null ? null : new { id = scriptKey.Id, spki = scriptKey.Spki },
         });
 

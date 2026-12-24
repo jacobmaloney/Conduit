@@ -321,6 +321,13 @@ public class IcProjectMirrorTests
         Assert.Equal("WIN-V4C0OU9VE03", body.GetProperty("machineName").GetString());
         var announced = body.GetProperty("connectedSystems").EnumerateArray().ToList();
         Assert.Equal(3, announced.Count);
+        // ANNOUNCE-SOURCE-NAME-01: the name is the one the system's objects arrive under, so a name with a space does
+        // not make a second connection in IdentityCenter.
+        Assert.Equal(new[] { "Default", "Domain.local", "Granite-HR" }, announced.Select(a => a.GetProperty("name").GetString()));
+        Assert.Equal(Conduit.Sync.Security.IdentityCenterSourceName.Sanitize("Exchange Online"),
+            System.Text.Json.JsonDocument.Parse(IcHeartbeatBody.Build("1", Array.Empty<string>(), "n", "m",
+                IcHeartbeatBody.Announceable(new[] { new Tenant { Name = "Exchange Online", SystemType = "ExchangeOnline", IsActive = true } })))
+                .RootElement.GetProperty("connectedSystems")[0].GetProperty("name").GetString());
         Assert.Equal("ActiveDirectory", announced[1].GetProperty("systemType").GetString());
         Assert.Equal("192.168.1.60:636", announced[1].GetProperty("domain").GetString());
         // Only name, kind and domain hint travel: nothing else is a property of an announced system.
