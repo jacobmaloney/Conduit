@@ -484,10 +484,14 @@ public class EntraWriteGateTests
     [InlineData("user")]
     [InlineData("oauth2permissiongrant")]
     [InlineData("")]
-    public void Owners_and_secrets_are_changed_on_an_app_only(string cls)
+    public void Secrets_are_changed_on_an_app_only_and_owners_on_an_app_or_a_group(string cls)
     {
-        Assert.Contains("applies to an application or a service principal",
-            Refusal(Privileged("AddOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\"")));
+        // ENTRA-GROUP-OWNERS-01: a group has owners too; nothing else does from here, and only an app has a secret.
+        if (cls == "group")
+            Assert.NotNull(EntraWriteGate.Parse(Privileged("AddOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\"")).Payload);
+        else
+            Assert.Contains("applies to an application, a service principal or a group",
+                Refusal(Privileged("AddOwner", cls, GroupId, "\"ownerObjectGuid\":\"" + UserId + "\"")));
         Assert.Contains("applies to an application or a service principal",
             Refusal(Privileged("RemoveCredential", cls, GroupId, "\"keyId\":\"" + UserId + "\"")));
     }

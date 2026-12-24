@@ -309,6 +309,34 @@ public class EntraUserLifecycleGateTests
         Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(writer, "ForceChangePasswordNextSignIn = true").Count);
     }
 
+
+    // ── ENTRA-GROUP-OWNERS-01 ──
+
+    [Fact]
+    public void A_groups_owners_are_changed_behind_the_second_switch_and_never_on_a_group_that_can_hold_admin_roles()
+    {
+        var (add, _) = EntraWriteGate.Parse(Payload("AddOwner", cls: "group", extra: "\"ownerObjectGuid\":\"" + ManagerId + "\""));
+        Assert.NotNull(add);
+        Assert.True(EntraWriteGate.IsPrivileged(add!.Operation!));
+        Assert.Contains("cannot own itself", Refusal(Payload("AddOwner", cls: "group", extra: "\"ownerObjectGuid\":\"" + UserId + "\"")));
+        Assert.Contains("ownerObjectGuid is not a valid id", Refusal(Payload("RemoveOwner", cls: "group")));
+        // A group has no client secret, and a device has no owners to change from here.
+        Assert.Contains("applies to an application or a service principal", Refusal(Payload("RemoveCredential", cls: "group", extra: "\"keyId\":\"" + ManagerId + "\"")));
+        Assert.Contains("applies to an application, a service principal or a group", Refusal(Payload("AddOwner", cls: "device", extra: "\"ownerObjectGuid\":\"" + ManagerId + "\"")));
+
+        Assert.Null(EntraWriteGate.CheckGroupOwnerChange(new EntraDirectoryWriter.GroupFacts("Sales", null, false, false)));
+        Assert.Null(EntraWriteGate.CheckGroupOwnerChange(new EntraDirectoryWriter.GroupFacts("Sales", false, true, false)));   // a group filled by rule still has owners
+        Assert.Contains("was not found", EntraWriteGate.CheckGroupOwnerChange(null));
+        Assert.Contains("can be given admin roles", EntraWriteGate.CheckGroupOwnerChange(new EntraDirectoryWriter.GroupFacts("Admins", true, false, false)));
+        Assert.Contains("synced from on-premises", EntraWriteGate.CheckGroupOwnerChange(new EntraDirectoryWriter.GroupFacts("Sales", null, false, true)));
+
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        // The group is read, and the new owner is read, before anything is sent.
+        var check = executor.IndexOf("EntraWriteGate.CheckGroupOwnerChange(group)", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < executor.IndexOf("await writer.AddGroupOwnerAsync(target, groupOwner, ct)", StringComparison.Ordinal));
+        Assert.Contains("EntraWriteGate.CheckOwner(await writer.GetOwnerFactsAsync(groupOwner, ct))", executor);
+    }
+
     private static string Root([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
 }

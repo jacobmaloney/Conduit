@@ -333,6 +333,36 @@ public sealed class EntraAgentWriteExecutor
                     finally { password = null!; }
                     return (true, $"Created the Entra account [{account.DisplayName}] ({account.UserPrincipalName}), switched off. Its first password is sealed to recipient key {payload.RecipientKeyFp}.");
                 }
+                case EntraWriteGate.OpAddOwner when EntraWriteGate.IsGroupClass(payload.ObjectClass):
+                case EntraWriteGate.OpRemoveOwner when EntraWriteGate.IsGroupClass(payload.ObjectClass):
+                {
+                    // (P) ENTRA-GROUP-OWNERS-01: read the group live. An owner decides who is in the group, so a group
+                    //     that can hold admin roles is never given one from here, and a synced group is owned in its directory.
+                    var group = await writer.GetGroupFactsAsync(target, ct);
+                    var groupOwner = payload.OwnerObjectGuid!;
+                    var groupRefusal = EntraWriteGate.CheckGroupOwnerChange(group);
+                    if (groupRefusal is null && op == EntraWriteGate.OpAddOwner)
+                        groupRefusal = EntraWriteGate.CheckOwner(await writer.GetOwnerFactsAsync(groupOwner, ct))?.Replace("of an app", "of a group");
+                    if (groupRefusal is not null)
+                    {
+                        Audit(commandId, op, target, groupOwner, tenantId.Value, "refused: " + groupRefusal);
+                        return (false, groupRefusal);
+                    }
+                    Audit(commandId, op, target, groupOwner, tenantId.Value, "sending");
+                    if (op == EntraWriteGate.OpAddOwner)
+                    {
+                        var addedOwner = await writer.AddGroupOwnerAsync(target, groupOwner, ct);
+                        Audit(commandId, op, target, groupOwner, tenantId.Value, addedOwner ? "accepted by Entra" : "already an owner");
+                        return (true, addedOwner
+                            ? $"Added [{groupOwner}] as an owner of the Entra group [{group!.DisplayName}]."
+                            : $"[{groupOwner}] was already an owner of the Entra group [{group!.DisplayName}].");
+                    }
+                    var removedOwner = await writer.RemoveGroupOwnerAsync(target, groupOwner, ct);
+                    Audit(commandId, op, target, groupOwner, tenantId.Value, removedOwner ? "accepted by Entra" : "was not an owner");
+                    return (true, removedOwner
+                        ? $"Removed [{groupOwner}] as an owner of the Entra group [{group!.DisplayName}]."
+                        : $"[{groupOwner}] was not an owner of the Entra group [{group!.DisplayName}].");
+                }
                 case EntraWriteGate.OpAddOwner:
                 case EntraWriteGate.OpRemoveOwner:
                 case EntraWriteGate.OpRemoveCredential:
@@ -694,6 +724,23 @@ public static class EntraWriteGate
         return null;
     }
 
+    public static bool IsGroupClass(string? objectClass) => string.Equals(objectClass?.Trim(), "group", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// ENTRA-GROUP-OWNERS-01: the live group check before an owner is added or removed. An owner can change who is in
+    /// the group, so the rule is the membership rule's, without its refusal of a group Entra fills by rule (such a
+    /// group still has owners). Null when the change may proceed.
+    /// </summary>
+    public static string? CheckGroupOwnerChange(EntraDirectoryWriter.GroupFacts? live)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the group was not found in Entra.";
+        if (live.IsAssignableToRole == true)
+            return "ApplyEntraWrite: refused: this group can be given admin roles, so its owners are not changed from here.";
+        if (live.SyncedFromOnPremises)
+            return "ApplyEntraWrite: refused: this group is synced from on-premises Active Directory; it is owned there.";
+        return null;
+    }
+
     /// <summary>The live consent check. Null when it may be revoked or narrowed; otherwise the refusal.</summary>
     public static string? CheckGrant(EntraDirectoryWriter.GrantFacts? live)
     {
@@ -906,9 +953,15 @@ public static class EntraWriteGate
             return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
         if (op is OpAddOwner or OpRemoveOwner or OpRemoveCredential)
         {
-            if (!string.Equals(cls, "application", StringComparison.OrdinalIgnoreCase)
+            // ENTRA-GROUP-OWNERS-01: a group has owners too; it has no client secret.
+            var ownedGroup = op != OpRemoveCredential && IsGroupClass(cls);
+            if (!ownedGroup && !string.Equals(cls, "application", StringComparison.OrdinalIgnoreCase)
                 && !string.Equals(cls, "serviceprincipal", StringComparison.OrdinalIgnoreCase))
-                return (null, $"ApplyEntraWrite: {op} applies to an application or a service principal, not to '{p.ObjectClass}'.");
+                return (null, op == OpRemoveCredential
+                    ? $"ApplyEntraWrite: {op} applies to an application or a service principal, not to '{p.ObjectClass}'."
+                    : $"ApplyEntraWrite: {op} applies to an application, a service principal or a group, not to '{p.ObjectClass}'.");
+            if (ownedGroup && string.Equals(p.OwnerObjectGuid, p.ObjectGuid, StringComparison.OrdinalIgnoreCase))
+                return (null, "ApplyEntraWrite: a group cannot own itself.");
             if (op == OpRemoveCredential)
             {
                 if (!EntraDirectoryWriter.IsValidId(p.KeyId)) return (null, "ApplyEntraWrite: keyId is not a valid id.");

@@ -207,6 +207,47 @@ public sealed class EntraDirectoryWriter
     }
 
     /// <summary>True when the owner was removed; false when it was not an owner.</summary>
+    /// <summary>ENTRA-GROUP-OWNERS-01: makes an account an owner of a group. False when it already was one.</summary>
+    public async Task<bool> AddGroupOwnerAsync(string groupId, string ownerId, CancellationToken ct)
+    {
+        Require(groupId, "group"); Require(ownerId, "owner");
+        var body = new ReferenceCreate { OdataId = "https://graph.microsoft.com/v1.0/directoryObjects/" + ownerId };
+        try
+        {
+            await _client.Groups[groupId].Owners.Ref.PostAsync(body, cancellationToken: ct);
+            return true;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 400
+            && (e.Error?.Message?.Contains("already exist", StringComparison.OrdinalIgnoreCase) ?? false))
+        {
+            return false;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            throw new EntraWriteRejectedException("the owner was not found in Entra.");
+        }
+    }
+
+    /// <summary>Takes an account off a group's owners. False when it was not one.</summary>
+    public async Task<bool> RemoveGroupOwnerAsync(string groupId, string ownerId, CancellationToken ct)
+    {
+        Require(groupId, "group"); Require(ownerId, "owner");
+        try
+        {
+            await _client.Groups[groupId].Owners[ownerId].Ref.DeleteAsync(cancellationToken: ct);
+            return true;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return false;
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 400)
+        {
+            // Microsoft Entra keeps the last owner of a Microsoft 365 group.
+            throw new EntraWriteRejectedException("Microsoft Entra refused it: a group keeps at least one owner. Add another owner first.");
+        }
+    }
+
     public async Task<bool> RemoveOwnerAsync(bool isApplication, string id, string ownerId, CancellationToken ct)
     {
         Require(id, "app"); Require(ownerId, "owner");
