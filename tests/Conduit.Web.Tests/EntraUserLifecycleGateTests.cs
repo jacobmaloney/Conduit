@@ -83,6 +83,9 @@ public class EntraUserLifecycleGateTests
         // The account check now sees a role held at any scope, for every account change.
         var writer = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
         Assert.Equal(2, writer.Split("_client.RoleManagement.Directory.RoleAssignments.GetAsync").Length - 1);
+        // ROLE-PAGE-SIZE-01: the role addresses refuse a page under 50, and a refused read stops every account change.
+        Assert.DoesNotContain("QueryParameters.Top = 1", writer);
+        Assert.Contains("internal const int RolePageSize = 50;", writer);
     }
 
     [Fact]

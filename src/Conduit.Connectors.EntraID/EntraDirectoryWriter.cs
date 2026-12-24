@@ -132,7 +132,7 @@ public sealed class EntraDirectoryWriter
             var assignments = await _client.RoleManagement.Directory.RoleAssignments.GetAsync(r =>
             {
                 r.QueryParameters.Filter = $"principalId eq '{principalId}'";
-                r.QueryParameters.Top = 1;
+                r.QueryParameters.Top = RolePageSize;
             }, ct);
             if (assignments?.Value is { Count: > 0 }) role = true;
 
@@ -382,11 +382,17 @@ public sealed class EntraDirectoryWriter
         var assignments = await _client.RoleManagement.Directory.RoleAssignments.GetAsync(r =>
         {
             r.QueryParameters.Filter = $"principalId eq '{userId}'";
-            r.QueryParameters.Top = 1;
+            r.QueryParameters.Top = RolePageSize;
         }, ct);
         if (assignments?.Value is { Count: > 0 }) role = true;
         return new AccountFacts(name, role, roleGroup, synced, enabled);
     }
+
+    /// <summary>
+    /// ROLE-PAGE-SIZE-01 (first live manager change, 2026-12-24: "This resource requires a minimum page size of 50"):
+    /// the role addresses refuse a smaller page. Only whether there is one row is read, so the smallest they take is asked for.
+    /// </summary>
+    internal const int RolePageSize = 50;
 
     /// <summary>What only a delete needs to know: a role the account could switch on for itself, and what it owns.</summary>
     public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething);
@@ -402,9 +408,9 @@ public sealed class EntraDirectoryWriter
         var eligible = await _client.RoleManagement.Directory.RoleEligibilityScheduleInstances.GetAsync(r =>
         {
             r.QueryParameters.Filter = $"principalId eq '{userId}'";
-            r.QueryParameters.Top = 1;
+            r.QueryParameters.Top = RolePageSize;
         }, ct);
-        var owned = await _client.Users[userId].OwnedObjects.GetAsync(r => r.QueryParameters.Top = 1, ct);
+        var owned = await _client.Users[userId].OwnedObjects.GetAsync(cancellationToken: ct);
         return new RemovalFacts(eligible?.Value is { Count: > 0 }, owned?.Value is { Count: > 0 });
     }
 
