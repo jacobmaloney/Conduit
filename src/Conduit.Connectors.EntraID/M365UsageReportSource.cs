@@ -266,7 +266,8 @@ internal sealed class M365UsageReportSource
     /// <summary>
     /// Fetches a usage report as JSON (period D30) and returns its rows. Pages via
     /// @odata.nextLink. Returns null on a 403 (caller decides whether that's fatal).
-    /// Any other non-success status throws.
+    /// A throttled or briefly unavailable answer (429, 502, 503, 504) is asked again
+    /// (<see cref="GetWithRetryAsync"/>); any other non-success status throws.
     /// </summary>
     private async Task<List<Dictionary<string, JsonElement>>?> FetchReportAsync(
         HttpClient http, string reportFunction, string scopeHint, CancellationToken cancellationToken)
@@ -276,7 +277,17 @@ internal sealed class M365UsageReportSource
 
         while (!string.IsNullOrEmpty(url))
         {
-            using var resp = await http.GetAsync(url, cancellationToken);
+            var pageUrl = url;
+            using var resp = await GetWithRetryAsync(
+                ct => http.GetAsync(pageUrl, ct), cancellationToken,
+                onRetry: (attempt, status, wait) =>
+                {
+                    _logger.LogWarning(
+                        "EntraID m365usage: report {Report} answered {Status}; asking again in {Seconds}s (retry {Attempt} of {Max})",
+                        reportFunction, status, (int)wait.TotalSeconds, attempt, MaxTransientRetries);
+                    return Conduit.Sync.Orchestration.SourceRunLogContext.LogAsync(
+                        "Warning", $"EntraID: usage report {reportFunction} answered {status}, which Microsoft sends when the report service is briefly unavailable. Asking again in {(int)wait.TotalSeconds} s (retry {attempt} of {MaxTransientRetries}).");
+                });
             if (resp.StatusCode == System.Net.HttpStatusCode.Forbidden)
             {
                 _logger.LogWarning(
@@ -317,6 +328,45 @@ internal sealed class M365UsageReportSource
 
         return rows;
     }
+
+    /// <summary>How many times one report page is asked again after a throttled or briefly unavailable answer.</summary>
+    public const int MaxTransientRetries = 5;
+
+    /// <summary>
+    /// M365-USAGE-RETRY-01. The usage report service answers 502 or 503 now and then with nothing wrong on our side
+    /// (27 failed steps in two weeks on the lab, at all hours), and one such answer used to fail the whole step and
+    /// mark the run as finished with problems. A report read is a GET that changes nothing, so it is safe to ask
+    /// again: a 429, 502, 503 or 504 is retried up to <see cref="MaxTransientRetries"/> times. The wait is the one
+    /// the answer names (clamped by <see cref="Conduit.Sync.Connectors.BearerJsonHttp.RetryAfterOf"/>), or 5 seconds
+    /// times the retry number when it names none, never over a minute. Every other answer, and the last transient
+    /// one, is returned for the caller to judge. Static so it is tested without a tenant.
+    /// </summary>
+    public static async Task<HttpResponseMessage> GetWithRetryAsync(
+        Func<CancellationToken, Task<HttpResponseMessage>> send,
+        CancellationToken cancellationToken,
+        Func<int, int, TimeSpan, Task>? onRetry = null,
+        Func<TimeSpan, CancellationToken, Task>? delay = null)
+    {
+        delay ??= Task.Delay;
+        for (var attempt = 1; ; attempt++)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var response = await send(cancellationToken);
+            if (!IsTransient(response.StatusCode) || attempt > MaxTransientRetries) return response;
+
+            var wait = response.Headers.RetryAfter is null
+                ? TimeSpan.FromSeconds(Math.Min(60, 5 * attempt))
+                : Conduit.Sync.Connectors.BearerJsonHttp.RetryAfterOf(response);
+            var status = (int)response.StatusCode;
+            response.Dispose();
+            if (onRetry is not null) await onRetry(attempt, status, wait);
+            await delay(wait, cancellationToken);
+        }
+    }
+
+    /// <summary>An answer that says "not now" and nothing about the request itself.</summary>
+    public static bool IsTransient(System.Net.HttpStatusCode status) =>
+        (int)status is 429 or 502 or 503 or 504;
 
     /// <summary>
     /// True only when <paramref name="url"/> is an absolute HTTPS URL whose host is
