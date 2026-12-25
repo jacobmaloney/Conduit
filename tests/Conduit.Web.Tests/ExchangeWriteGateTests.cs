@@ -382,6 +382,36 @@ public class ExchangeWriteGateTests
         Assert.True(eligibility > 0 && eligibility < excuse && excuse < holder);
     }
 
+    [Theory]
+    [InlineData(0, true)]
+    [InlineData(502, true)]
+    [InlineData(503, true)]
+    [InlineData(504, true)]
+    [InlineData(200, false)]
+    [InlineData(400, false)]
+    [InlineData(401, false)]
+    [InlineData(404, false)]
+    [InlineData(409, false)]
+    [InlineData(500, false)]
+    public void A_finished_commands_outcome_is_reported_again_only_while_nobody_answers(int status, bool again) =>
+        Assert.Equal(again, CompletionReport.IsNoAnswer(status));
+
+    [Fact]
+    public void The_outcome_is_reported_again_for_longer_than_a_restart_takes_and_never_runs_the_change_again()
+    {
+        Assert.InRange(CompletionReport.RetryDelays.Sum(d => d.TotalSeconds), 240, 600);
+        Assert.All(CompletionReport.RetryDelays, d => Assert.True(d > TimeSpan.Zero));
+
+        var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs").Replace("\r\n", "\n");
+        var report = poller[poller.IndexOf("var completeUrl = ", StringComparison.Ordinal)..];
+        report = report[..report.IndexOf("complete callback refused", StringComparison.Ordinal)];
+        // The same body to the same address: the loop holds no call that carries out a command.
+        Assert.Contains("for (var attempt = 0; CompletionReport.IsNoAnswer(status) && attempt < CompletionReport.RetryDelays.Count; attempt++)", report);
+        Assert.Contains("await Task.Delay(CompletionReport.RetryDelays[attempt], ct);\n            (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);", report);
+        Assert.DoesNotContain("Async(command", report);
+        Assert.DoesNotContain("PayloadJson", report);
+    }
+
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
         File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative));
 }

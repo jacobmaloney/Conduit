@@ -635,6 +635,16 @@ public sealed class IcAgentCommandPollerService : BackgroundService
             : JsonSerializer.Serialize(new { success, message, resultJson });
         var completeUrl = $"{baseUrl}/api/agent/commands/{command.Id}/complete";
         var (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);
+        // First live run (2026-12-25): IdentityCenter's API restarted one second before a finished mailbox change was
+        // reported, the one report was refused at the socket, and the outcome was lost. The work is done either
+        // way, so the same report is sent again while nobody answers. An answer that IS a refusal is not retried.
+        for (var attempt = 0; CompletionReport.IsNoAnswer(status) && attempt < CompletionReport.RetryDelays.Count; attempt++)
+        {
+            _logger.LogWarning("IC agent command {Id} ({Type}): the outcome could not be reported (HTTP {Status}: {Reason}); trying again in {Seconds} s.",
+                command.Id, command.CommandType, status, reason, (int)CompletionReport.RetryDelays[attempt].TotalSeconds);
+            await Task.Delay(CompletionReport.RetryDelays[attempt], ct);
+            (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);
+        }
         if (status is >= 200 and < 300)
         {
             _logger.LogInformation("IC agent command {Id} ({Type}) completed: {Success} — {Message}", command.Id, command.CommandType, success, message);
@@ -905,4 +915,21 @@ public sealed class IcAgentCommandPollerService : BackgroundService
             return false;
         }
     }
+}
+
+/// <summary>When a finished command's outcome is reported again, and how long this job server keeps trying.</summary>
+public static class CompletionReport
+{
+    /// <summary>The waits between tries: about five minutes in all, longer than a restart of IdentityCenter's API takes.</summary>
+    public static readonly IReadOnlyList<TimeSpan> RetryDelays = new[]
+    {
+        TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30),
+        TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(90), TimeSpan.FromSeconds(120)
+    };
+
+    /// <summary>
+    /// True when nobody answered for IdentityCenter: no response at all (0), or a gateway in front of it saying it
+    /// is not there (502, 503, 504). Any other status is IdentityCenter's own answer and is not asked again.
+    /// </summary>
+    public static bool IsNoAnswer(int status) => status is 0 or 502 or 503 or 504;
 }
