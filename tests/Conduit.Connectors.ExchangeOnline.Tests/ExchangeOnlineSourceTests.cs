@@ -284,6 +284,51 @@ public class ExchangeOnlineSourceTests
         Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") ? Json(AcceptedDomainsWithSignInDomain) : null
     };
 
+    // ─── an empty read of access ──────────────────────────────────────────
+
+    private static async Task<(int Objects, bool Complete, bool EmptyIsTheAnswer)> DrainAsync(RecordedExchange exchange, string objectClass)
+    {
+        var result = await Source(exchange).EnumerateAsync(objectClass, new SyncProjectScope(), null, CancellationToken.None);
+        var count = 0;
+        await foreach (var _ in result.Objects) count++;
+        return (count, result.WasCompleteRead(), result.EmptyIsTheAnswer());
+    }
+
+    private static string NobodyDelegated(string page) =>
+        System.Text.RegularExpressions.Regex.Replace(page, "\"GrantSendOnBehalfTo\": \\[[^\\]]*\\]", "\"GrantSendOnBehalfTo\": []");
+
+    [Fact]
+    public async Task With_every_mailbox_read_and_nobody_given_access_an_empty_read_of_access_is_the_answer()
+    {
+        var exchange = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox")
+                ? Json(NobodyDelegated(Uri.UnescapeDataString(sent.Uri.Query).Contains("page=2") ? MailboxesPageTwo : MailboxesPageOne))
+                : null
+        };
+        Assert.Equal((0, true, true), await DrainAsync(exchange, "mailboxpermission"));
+    }
+
+    [Fact]
+    public async Task An_empty_read_proves_nothing_where_no_mailbox_was_read_or_the_class_is_read_on_its_own()
+    {
+        // No mailbox came back at all: a broken sign-in or filter looks exactly like this.
+        var none = new RecordedExchange { Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox") ? Json("{\"value\":[]}") : null };
+        var (objects, _, emptyIsTheAnswer) = await DrainAsync(none, "mailboxpermission");
+        Assert.Equal(0, objects);
+        Assert.False(emptyIsTheAnswer);
+
+        // The mailbox read failed: not complete, so not an answer either.
+        var failing = new RecordedExchange { Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox") ? Json("{}", HttpStatusCode.InternalServerError) : null };
+        var failed = await Source(failing).EnumerateAsync("mailboxpermission", new SyncProjectScope(), null, CancellationToken.None);
+        try { await foreach (var _ in failed.Objects) { } } catch (Exception) { }
+        Assert.False(failed.WasCompleteRead() && failed.EmptyIsTheAnswer());
+
+        // Classes read on their own never claim it, however the read went.
+        foreach (var objectClass in new[] { "mailbox", "accepteddomain", "distributionlist", "mailcontact" })
+            Assert.False((await DrainAsync(new RecordedExchange(), objectClass)).EmptyIsTheAnswer);
+    }
+
     private static async Task<(List<ConnectorObject> Objects, bool Complete)> RunPermissionsAsync(
         RecordedExchange exchange, RecordedShell? shell, bool readAccess)
     {

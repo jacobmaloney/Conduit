@@ -1060,6 +1060,19 @@ public sealed class SyncEnumerationResult
     public Func<bool> WasCompleteRead { get; init; } = () => false;
 
     /// <summary>
+    /// SAFETY-CRITICAL, beside <see cref="WasCompleteRead"/> and resolved at the same moment. A complete read that
+    /// saw nothing while records were seen before is treated as a suspect read, and nothing is removed: for most
+    /// classes an empty answer means a broken sign-in or filter. A source returns TRUE here only when it has PROVED
+    /// that nothing is the real answer: the records of this class hang off others, it read those others (at least
+    /// one), and none of them carried any. First live run (2026-12-25): the one delegated mailbox access in an
+    /// organisation was removed, the read of access was rightly empty, and the catalog kept the access for good.
+    ///
+    /// DEFAULT IS FALSE, and it means nothing unless the read was also complete. Never true for a class read on
+    /// its own (users, groups, mailboxes): there an empty read proves nothing.
+    /// </summary>
+    public Func<bool> EmptyIsTheAnswer { get; init; } = () => false;
+
+    /// <summary>
     /// Subordinate naming contexts a complete read referred to but did not enter (Active Directory:
     /// DomainDnsZones, ForestDnsZones, Configuration, child domains). Empty for every other source.
     /// Read after the enumeration drains; a host shows it beside "complete" so the word stays honest.

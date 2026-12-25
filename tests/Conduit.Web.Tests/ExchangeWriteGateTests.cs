@@ -422,6 +422,33 @@ public class ExchangeWriteGateTests
         Assert.DoesNotContain("PayloadJson", poller[poller.IndexOf("private sealed record UnreportedCompletion", StringComparison.Ordinal)..poller.IndexOf("private readonly List<UnreportedCompletion>", StringComparison.Ordinal)]);
     }
 
+    [Fact]
+    public void A_read_that_saw_nothing_removes_records_only_on_the_sources_own_proof_and_only_when_complete()
+    {
+        var engine = Source("src/Conduit.Sync/Orchestration/SyncProjectOrchestrator.cs").Replace("\r\n", "\n");
+        // The proof is worth nothing without a complete read, and a source that throws has proved nothing.
+        Assert.Contains("try { emptyIsTheAnswer = readWasComplete && enumeration.EmptyIsTheAnswer(); }\n        catch { emptyIsTheAnswer = false; }", engine);
+        // The refusal of an empty read stands for every source that does not give it.
+        Assert.Contains("else if ((read == 0 || seenSourceIds.Count == 0) && !emptyIsTheAnswer)", engine);
+        Assert.Contains("Tombstoning REFUSED: read reported complete but saw 0 objects", engine);
+        // It comes after the complete-read, cancellation and first-run checks, never before them.
+        var gate = engine[engine.IndexOf("var complete = readWasComplete;", StringComparison.Ordinal)..];
+        Assert.True(gate.IndexOf("if (!complete)", StringComparison.Ordinal) < gate.IndexOf("!emptyIsTheAnswer", StringComparison.Ordinal));
+        Assert.True(gate.IndexOf("priorIdsForDelete.Count == 0", StringComparison.Ordinal) < gate.IndexOf("!emptyIsTheAnswer", StringComparison.Ordinal));
+
+        var contract = Source("src/Conduit.Sync/Connectors/IConnectorAdapter.cs");
+        Assert.Contains("public Func<bool> EmptyIsTheAnswer { get; init; } = () => false;", contract);
+        // Only the Exchange Online read of access gives it, and only with at least one mailbox read.
+        var givers = Directory.GetFiles(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Where(f => File.ReadAllText(f).Contains("EmptyIsTheAnswer = "))
+            .Select(Path.GetFileName).ToList();
+        Assert.Equal(new[] { "ExchangeOnlineSource.cs" }, givers);
+        Assert.Contains("EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesReadForAccess > 0", Source("src/Conduit.Connectors.ExchangeOnline/ExchangeOnlineSource.cs"));
+    }
+
+    private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
+
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
         File.ReadAllText(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative));
 }

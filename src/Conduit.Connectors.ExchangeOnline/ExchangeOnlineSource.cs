@@ -105,7 +105,10 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             Objects = ReadCoreAsync(objectClass, scope, tracker, cancellationToken),
             ResolveNewCursor = () => null,
             IsIncremental = false,
-            WasCompleteRead = () => tracker.Complete
+            WasCompleteRead = () => tracker.Complete,
+            // Access hangs off mailboxes: with every mailbox read and at least one of them there, no access rows
+            // means nobody has been given any. For every other class an empty read proves nothing.
+            EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesReadForAccess > 0
         });
     }
 
@@ -115,6 +118,8 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         public bool Ended { get; set; }
         public bool CutShort { get; set; }
         public bool Complete => Ended && !CutShort;
+        /// <summary>The mailboxes read to find who has access to them; set only by the read of access, and only once all of them are in.</summary>
+        public int MailboxesReadForAccess { get; set; }
     }
 
     private async IAsyncEnumerable<ConnectorObject> ReadCoreAsync(
@@ -231,6 +236,7 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         await foreach (var mailbox in MailboxRowsAsync(session, tracker, cancellationToken))
             mailboxes.Add(mailbox);
 
+        tracker.MailboxesReadForAccess = mailboxes.Count;
         var index = ExchangeOnlineMapping.TrusteeIndex(mailboxes);
         foreach (var mailbox in mailboxes)
             foreach (var permission in ExchangeOnlineMapping.SendOnBehalfPermissions(mailbox, index))

@@ -1608,6 +1608,10 @@ public sealed class SyncProjectOrchestrator
         bool readWasComplete;
         try { readWasComplete = enumeration.WasCompleteRead(); }
         catch { readWasComplete = false; }
+        // The source's proof that an empty read is the real answer; worth nothing without a complete read.
+        bool emptyIsTheAnswer;
+        try { emptyIsTheAnswer = readWasComplete && enumeration.EmptyIsTheAnswer(); }
+        catch { emptyIsTheAnswer = false; }
 
         // ── Phase 2.2 delete-detection + tombstone emission ─────────────────────
         // SAFETY GATE: the linchpin. We emit tombstones ONLY when EVERY one of these
@@ -1683,7 +1687,7 @@ public sealed class SyncProjectOrchestrator
             {
                 await Log(run, "Info", "    Tombstoning: no prior id set (first run for this sink) — nothing to delete-detect.");
             }
-            else if (read == 0 || seenSourceIds.Count == 0)
+            else if ((read == 0 || seenSourceIds.Count == 0) && !emptyIsTheAnswer)
             {
                 // Suspicious: a "complete" read that saw nothing, yet we have prior
                 // records. Refuse to wipe the population on a likely-empty bind.
@@ -1692,6 +1696,9 @@ public sealed class SyncProjectOrchestrator
             }
             else
             {
+                if (seenSourceIds.Count == 0)
+                    await Log(run, "Warning",
+                        $"    Tombstoning (class '{objectClass}'): the read saw nothing, and the source has shown that nothing is the answer (it read what these records hang off and found none). The {priorIdsForDelete.Count} prior record(s) are treated as gone.");
                 // The delta: prior-synced ids NOT seen in this complete read = leavers.
                 var disappeared = new List<string>();
                 foreach (var priorId in priorIdsForDelete)
