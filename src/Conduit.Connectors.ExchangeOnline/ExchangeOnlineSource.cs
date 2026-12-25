@@ -110,7 +110,12 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             // PowerShell was really asked, about at least one mailbox, and answered for every one of them. With
             // that read switched off, or with no mailbox to ask about, an empty read proves nothing: the rows of
             // an earlier run with it on would be reported gone while Exchange still holds them (review, 2026-12-25).
-            EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesAnsweredForAccess > 0
+            EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesAnsweredForAccess > 0,
+            // Send on behalf comes with the mailboxes on every run. Full access and send-as come only from Exchange
+            // PowerShell: a run that did not get its answer for every mailbox speaks for send on behalf alone.
+            SpeaksFor = id => !string.Equals(objectClass?.Trim(), ExchangeOnlineMapping.MailboxPermissionClass, StringComparison.OrdinalIgnoreCase)
+                              || tracker.MailboxesAnsweredForAccess > 0
+                              || ExchangeOnlineMapping.IsSendOnBehalfId(id)
         });
     }
 

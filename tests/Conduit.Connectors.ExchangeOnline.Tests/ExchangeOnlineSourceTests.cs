@@ -354,6 +354,68 @@ public class ExchangeOnlineSourceTests
             Assert.False((await DrainAsync(new RecordedExchange(), objectClass)).EmptyIsTheAnswer);
     }
 
+    // ─── which earlier records a read of access speaks for ────────────────
+
+    private static async Task<SyncEnumerationResult> DrainedAsync(RecordedExchange exchange, string objectClass, RecordedShell? shell, bool readAccess)
+    {
+        var result = await Source(exchange, shell: shell, readAccess: readAccess).EnumerateAsync(objectClass, new SyncProjectScope(), null, CancellationToken.None);
+        await foreach (var _ in result.Objects) { }
+        return result;
+    }
+
+    [Fact]
+    public async Task A_run_that_did_not_read_full_access_and_send_as_speaks_for_send_on_behalf_alone()
+    {
+        var onBehalf = $"mailboxpermission/{SalesId}/sendonbehalf/{MaryId}";
+        var full = $"mailboxpermission/{SalesId}/fullaccess/{MaryId}";
+        var sendAs = $"mailboxpermission/{SalesId}/sendas/{JohnId}";
+
+        // The connection does not ask for them: the read is complete, a send-on-behalf row no longer there is
+        // gone, and the rows of an earlier run that did ask are left exactly as they are.
+        var off = await DrainedAsync(WithSignInDomain(), "mailboxpermission", new RecordedShell(AccessOutput), readAccess: false);
+        Assert.True(off.WasCompleteRead());
+        Assert.True(off.SpeaksFor(onBehalf));
+        Assert.False(off.SpeaksFor(full));
+        Assert.False(off.SpeaksFor(sendAs));
+        Assert.False(off.SpeaksFor("mailboxpermission/not-an-id"));
+
+        // It asked and Exchange PowerShell answered for every mailbox: it speaks for all of them.
+        var on = await DrainedAsync(WithSignInDomain(), "mailboxpermission", new RecordedShell(AccessOutput), readAccess: true);
+        Assert.True(on.WasCompleteRead());
+        Assert.All(new[] { onBehalf, full, sendAs }, id => Assert.True(on.SpeaksFor(id)));
+
+        // It asked and got no answer: not complete, and it would speak for send on behalf alone in any case.
+        var unanswered = await DrainedAsync(WithSignInDomain(), "mailboxpermission", new RecordedShell("{\"ok\":false,\"error\":\"UnAuthorized\"}"), readAccess: true);
+        Assert.False(unanswered.WasCompleteRead());
+        Assert.False(unanswered.SpeaksFor(full));
+
+        // A class read whole speaks for every record of it.
+        var mailboxes = await DrainedAsync(new RecordedExchange(), "mailbox", null, readAccess: false);
+        Assert.True(mailboxes.SpeaksFor($"mailbox/{JohnId}"));
+    }
+
+    [Theory]
+    [InlineData("mailboxpermission/aaaaaaaa-0000-0000-0000-000000000003/sendonbehalf/aaaaaaaa-0000-0000-0000-000000000002", true)]
+    [InlineData("mailboxpermission/aaaaaaaa-0000-0000-0000-000000000003/sendonbehalf/former.agency@example.org", true)]
+    [InlineData("mailboxpermission/aaaaaaaa-0000-0000-0000-000000000003/fullaccess/aaaaaaaa-0000-0000-0000-000000000002", false)]
+    [InlineData("mailboxpermission/aaaaaaaa-0000-0000-0000-000000000003/sendas/aaaaaaaa-0000-0000-0000-000000000002", false)]
+    [InlineData("mailboxpermission/aaaaaaaa-0000-0000-0000-000000000003/fullaccess/sendonbehalf", false)]
+    [InlineData("mailbox/sendonbehalf/sendonbehalf/x", false)]
+    [InlineData("mailboxpermission/sendonbehalf", false)]
+    [InlineData("", false)]
+    [InlineData(null, false)]
+    public void Only_a_send_on_behalf_rows_own_id_reads_as_one(string? id, bool expected) =>
+        Assert.Equal(expected, ExchangeOnlineMapping.IsSendOnBehalfId(id));
+
+    [Fact]
+    public async Task The_ids_the_read_writes_are_the_ids_it_recognises()
+    {
+        var (objects, _) = await RunPermissionsAsync(WithSignInDomain(), new RecordedShell(AccessOutput), readAccess: true);
+        Assert.All(objects, o => Assert.Equal((string)o.Attributes["permissionKind"]! == "SendOnBehalf", ExchangeOnlineMapping.IsSendOnBehalfId(o.SourceId)));
+        Assert.Contains(objects, o => ExchangeOnlineMapping.IsSendOnBehalfId(o.SourceId));
+        Assert.Contains(objects, o => !ExchangeOnlineMapping.IsSendOnBehalfId(o.SourceId));
+    }
+
     private static async Task<(List<ConnectorObject> Objects, bool Complete)> RunPermissionsAsync(
         RecordedExchange exchange, RecordedShell? shell, bool readAccess)
     {

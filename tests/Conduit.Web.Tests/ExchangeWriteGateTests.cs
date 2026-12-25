@@ -451,6 +451,23 @@ public class ExchangeWriteGateTests
         Assert.Contains("        else\n        {\n            tracker.MailboxesAnsweredForAccess = ids.Count;\n        }\n        return read.Grants;", exchange);
     }
 
+    [Fact]
+    public void A_record_not_seen_is_reported_gone_only_if_the_read_speaks_for_it()
+    {
+        var engine = Source("src/Conduit.Sync/Orchestration/SyncProjectOrchestrator.cs").Replace("\r\n", "\n");
+        // Asked per record, after "not seen"; a source that throws has spoken for nothing; it can only take records out.
+        Assert.Contains("if (seenSourceIds.Contains(priorId)) continue;", engine);
+        Assert.Contains("try { spokenFor = enumeration.SpeaksFor(priorId); }\n                    catch { spokenFor = false; }\n                    if (spokenFor) disappeared.Add(priorId);\n                    else notSpokenFor++;", engine);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(engine, "disappeared\\.Add\\("));
+        Assert.Contains("public Func<string, bool> SpeaksFor { get; init; } = _ => true;", Source("src/Conduit.Sync/Connectors/IConnectorAdapter.cs"));
+        // Only the Exchange Online source narrows it.
+        var narrowers = Directory.GetFiles(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src"), "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Where(f => File.ReadAllText(f).Contains("SpeaksFor = "))
+            .Select(Path.GetFileName).ToList();
+        Assert.Equal(new[] { "ExchangeOnlineSource.cs" }, narrowers);
+    }
+
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>

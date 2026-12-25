@@ -1073,6 +1073,17 @@ public sealed class SyncEnumerationResult
     public Func<bool> EmptyIsTheAnswer { get; init; } = () => false;
 
     /// <summary>
+    /// SAFETY-CRITICAL, resolved after the read like the two above. Which earlier records this read can speak for:
+    /// a record seen before and not seen now is reported gone only if the read would have returned it had it still
+    /// been there. A source narrows this when part of a class was not asked for on this run (Exchange Online: full
+    /// access and send-as are read only when the connection asks for them; a run without them must not report
+    /// those records gone). It can only ever take records OUT of what is removed, never add any.
+    ///
+    /// DEFAULT: every record of the class, which is what a complete read means for a source that reads a class whole.
+    /// </summary>
+    public Func<string, bool> SpeaksFor { get; init; } = _ => true;
+
+    /// <summary>
     /// Subordinate naming contexts a complete read referred to but did not enter (Active Directory:
     /// DomainDnsZones, ForestDnsZones, Configuration, child domains). Empty for every other source.
     /// Read after the enumeration drains; a host shows it beside "complete" so the word stays honest.

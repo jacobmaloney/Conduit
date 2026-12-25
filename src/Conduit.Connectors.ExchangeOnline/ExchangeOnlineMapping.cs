@@ -249,6 +249,19 @@ internal static class ExchangeOnlineMapping
         return new ConnectorObject { SourceId = SourceIdFor(MailboxPermissionClass, key), ObjectClass = MailboxPermissionClass, Attributes = attrs };
     }
 
+    /// <summary>
+    /// True when a permission row's source id is a send-on-behalf row's: the kind is the third part of
+    /// <c>mailboxpermission/{mailbox}/{kind}/{other account}</c>, as <see cref="Permission"/> writes it.
+    /// Anything else, an id of another shape included, is not.
+    /// </summary>
+    public static bool IsSendOnBehalfId(string? sourceId)
+    {
+        var parts = sourceId?.Split('/');
+        return parts is { Length: >= 4 }
+               && string.Equals(parts[0], MailboxPermissionClass, StringComparison.Ordinal)
+               && string.Equals(parts[2], SendOnBehalf.ToLowerInvariant(), StringComparison.Ordinal);
+    }
+
     private static string KindWords(string kind) => kind switch
     {
         FullAccess => "full access to",

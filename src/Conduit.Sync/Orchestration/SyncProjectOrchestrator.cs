@@ -1703,9 +1703,21 @@ public sealed class SyncProjectOrchestrator
                         $"    Tombstoning (class '{objectClass}'): the read saw nothing, and the source has shown that nothing is the answer (it read what these records hang off and found none). The {priorIdsForDelete.Count} prior record(s) are treated as gone.");
                 // The delta: prior-synced ids NOT seen in this complete read = leavers.
                 var disappeared = new List<string>();
+                var notSpokenFor = 0;
                 foreach (var priorId in priorIdsForDelete)
-                    if (!seenSourceIds.Contains(priorId))
-                        disappeared.Add(priorId);
+                {
+                    if (seenSourceIds.Contains(priorId)) continue;
+                    // The source says which earlier records this read could have returned. One it could not is
+                    // left exactly as it is; a source that throws here has spoken for nothing.
+                    bool spokenFor;
+                    try { spokenFor = enumeration.SpeaksFor(priorId); }
+                    catch { spokenFor = false; }
+                    if (spokenFor) disappeared.Add(priorId);
+                    else notSpokenFor++;
+                }
+                if (notSpokenFor > 0)
+                    await Log(run, "Info",
+                        $"    Tombstoning (class '{objectClass}'): {notSpokenFor} earlier record(s) were not seen and are left as they are: this read did not ask for that part of the class.");
 
                 if (disappeared.Count == 0)
                 {
