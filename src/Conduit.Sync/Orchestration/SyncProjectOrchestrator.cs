@@ -1687,7 +1687,9 @@ public sealed class SyncProjectOrchestrator
             {
                 await Log(run, "Info", "    Tombstoning: no prior id set (first run for this sink) — nothing to delete-detect.");
             }
-            else if ((read == 0 || seenSourceIds.Count == 0) && !emptyIsTheAnswer)
+            // The source's proof is about a read that returned nothing. Rows that came back and were not counted
+            // as seen (no usable id) are a different fault, and are refused as before.
+            else if ((read == 0 || seenSourceIds.Count == 0) && !(emptyIsTheAnswer && read == 0))
             {
                 // Suspicious: a "complete" read that saw nothing, yet we have prior
                 // records. Refuse to wipe the population on a likely-empty bind.

@@ -429,12 +429,12 @@ public class ExchangeWriteGateTests
         // The proof is worth nothing without a complete read, and a source that throws has proved nothing.
         Assert.Contains("try { emptyIsTheAnswer = readWasComplete && enumeration.EmptyIsTheAnswer(); }\n        catch { emptyIsTheAnswer = false; }", engine);
         // The refusal of an empty read stands for every source that does not give it.
-        Assert.Contains("else if ((read == 0 || seenSourceIds.Count == 0) && !emptyIsTheAnswer)", engine);
+        Assert.Contains("else if ((read == 0 || seenSourceIds.Count == 0) && !(emptyIsTheAnswer && read == 0))", engine);
         Assert.Contains("Tombstoning REFUSED: read reported complete but saw 0 objects", engine);
         // It comes after the complete-read, cancellation and first-run checks, never before them.
         var gate = engine[engine.IndexOf("var complete = readWasComplete;", StringComparison.Ordinal)..];
-        Assert.True(gate.IndexOf("if (!complete)", StringComparison.Ordinal) < gate.IndexOf("!emptyIsTheAnswer", StringComparison.Ordinal));
-        Assert.True(gate.IndexOf("priorIdsForDelete.Count == 0", StringComparison.Ordinal) < gate.IndexOf("!emptyIsTheAnswer", StringComparison.Ordinal));
+        Assert.True(gate.IndexOf("if (!complete)", StringComparison.Ordinal) < gate.IndexOf("!(emptyIsTheAnswer", StringComparison.Ordinal));
+        Assert.True(gate.IndexOf("priorIdsForDelete.Count == 0", StringComparison.Ordinal) < gate.IndexOf("!(emptyIsTheAnswer", StringComparison.Ordinal));
 
         var contract = Source("src/Conduit.Sync/Connectors/IConnectorAdapter.cs");
         Assert.Contains("public Func<bool> EmptyIsTheAnswer { get; init; } = () => false;", contract);
@@ -444,7 +444,11 @@ public class ExchangeWriteGateTests
             .Where(f => File.ReadAllText(f).Contains("EmptyIsTheAnswer = "))
             .Select(Path.GetFileName).ToList();
         Assert.Equal(new[] { "ExchangeOnlineSource.cs" }, givers);
-        Assert.Contains("EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesReadForAccess > 0", Source("src/Conduit.Connectors.ExchangeOnline/ExchangeOnlineSource.cs"));
+        var exchange = Source("src/Conduit.Connectors.ExchangeOnline/ExchangeOnlineSource.cs").Replace("\r\n", "\n");
+        Assert.Contains("EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesAnsweredForAccess > 0", exchange);
+        // The count is set in one place only: after Exchange PowerShell answered for every mailbox it was asked about.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(exchange, "MailboxesAnsweredForAccess = "));
+        Assert.Contains("        else\n        {\n            tracker.MailboxesAnsweredForAccess = ids.Count;\n        }\n        return read.Grants;", exchange);
     }
 
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;

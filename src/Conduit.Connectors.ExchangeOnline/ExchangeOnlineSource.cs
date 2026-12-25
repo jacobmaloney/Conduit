@@ -106,9 +106,11 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             ResolveNewCursor = () => null,
             IsIncremental = false,
             WasCompleteRead = () => tracker.Complete,
-            // Access hangs off mailboxes: with every mailbox read and at least one of them there, no access rows
-            // means nobody has been given any. For every other class an empty read proves nothing.
-            EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesReadForAccess > 0
+            // Access hangs off mailboxes. No access rows means nobody has been given any ONLY when Exchange
+            // PowerShell was really asked, about at least one mailbox, and answered for every one of them. With
+            // that read switched off, or with no mailbox to ask about, an empty read proves nothing: the rows of
+            // an earlier run with it on would be reported gone while Exchange still holds them (review, 2026-12-25).
+            EmptyIsTheAnswer = () => tracker.Complete && tracker.MailboxesAnsweredForAccess > 0
         });
     }
 
@@ -118,8 +120,8 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         public bool Ended { get; set; }
         public bool CutShort { get; set; }
         public bool Complete => Ended && !CutShort;
-        /// <summary>The mailboxes read to find who has access to them; set only by the read of access, and only once all of them are in.</summary>
-        public int MailboxesReadForAccess { get; set; }
+        /// <summary>The mailboxes Exchange PowerShell was asked about for full access and send-as, set only once it has answered for every one of them.</summary>
+        public int MailboxesAnsweredForAccess { get; set; }
     }
 
     private async IAsyncEnumerable<ConnectorObject> ReadCoreAsync(
@@ -236,7 +238,6 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         await foreach (var mailbox in MailboxRowsAsync(session, tracker, cancellationToken))
             mailboxes.Add(mailbox);
 
-        tracker.MailboxesReadForAccess = mailboxes.Count;
         var index = ExchangeOnlineMapping.TrusteeIndex(mailboxes);
         foreach (var mailbox in mailboxes)
             foreach (var permission in ExchangeOnlineMapping.SendOnBehalfPermissions(mailbox, index))
@@ -349,6 +350,10 @@ public sealed class ExchangeOnlineSource : IConnectorSource
         {
             tracker.CutShort = true;
             await WarnAsync($"Exchange Online: full access and send-as could not be read for {read.MailboxesFailed} of {ids.Count} mailbox(es); nothing is removed on this run.");
+        }
+        else
+        {
+            tracker.MailboxesAnsweredForAccess = ids.Count;
         }
         return read.Grants;
     }

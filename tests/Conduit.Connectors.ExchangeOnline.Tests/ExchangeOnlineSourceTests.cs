@@ -286,9 +286,10 @@ public class ExchangeOnlineSourceTests
 
     // ─── an empty read of access ──────────────────────────────────────────
 
-    private static async Task<(int Objects, bool Complete, bool EmptyIsTheAnswer)> DrainAsync(RecordedExchange exchange, string objectClass)
+    private static async Task<(int Objects, bool Complete, bool EmptyIsTheAnswer)> DrainAsync(
+        RecordedExchange exchange, string objectClass, RecordedShell? shell = null, bool readAccess = false)
     {
-        var result = await Source(exchange).EnumerateAsync(objectClass, new SyncProjectScope(), null, CancellationToken.None);
+        var result = await Source(exchange, shell: shell, readAccess: readAccess).EnumerateAsync(objectClass, new SyncProjectScope(), null, CancellationToken.None);
         var count = 0;
         await foreach (var _ in result.Objects) count++;
         return (count, result.WasCompleteRead(), result.EmptyIsTheAnswer());
@@ -297,30 +298,54 @@ public class ExchangeOnlineSourceTests
     private static string NobodyDelegated(string page) =>
         System.Text.RegularExpressions.Regex.Replace(page, "\"GrantSendOnBehalfTo\": \\[[^\\]]*\\]", "\"GrantSendOnBehalfTo\": []");
 
-    [Fact]
-    public async Task With_every_mailbox_read_and_nobody_given_access_an_empty_read_of_access_is_the_answer()
+    /// <summary>The recorded organisation with a sign-in domain and no mailbox that has a send-on-behalf delegate.</summary>
+    private static RecordedExchange NobodyOnBehalf() => new()
     {
-        var exchange = new RecordedExchange
-        {
-            Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox")
+        Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") ? Json(AcceptedDomainsWithSignInDomain)
+            : sent.Uri.AbsolutePath.EndsWith("/Mailbox")
                 ? Json(NobodyDelegated(Uri.UnescapeDataString(sent.Uri.Query).Contains("page=2") ? MailboxesPageTwo : MailboxesPageOne))
                 : null
-        };
-        Assert.Equal((0, true, true), await DrainAsync(exchange, "mailboxpermission"));
+    };
+
+    private const string NoGrants = "{\"ok\":true,\"failed\":0,\"rows\":[]}\n";
+
+    [Fact]
+    public async Task With_Exchange_PowerShell_asked_about_every_mailbox_and_nobody_given_access_an_empty_read_is_the_answer() =>
+        Assert.Equal((0, true, true), await DrainAsync(NobodyOnBehalf(), "mailboxpermission", new RecordedShell(NoGrants), readAccess: true));
+
+    [Fact]
+    public async Task With_the_read_of_full_access_switched_off_an_empty_read_is_not_the_answer()
+    {
+        // Review, 2026-12-25: rows synced while that read was on would all be reported gone the day it is switched
+        // off, though Exchange still holds them. The read is complete (send on behalf was read); it proves nothing.
+        var shell = new RecordedShell(NoGrants);
+        Assert.Equal((0, true, false), await DrainAsync(NobodyOnBehalf(), "mailboxpermission", shell, readAccess: false));
+        Assert.Empty(shell.Runs);
     }
 
     [Fact]
-    public async Task An_empty_read_proves_nothing_where_no_mailbox_was_read_or_the_class_is_read_on_its_own()
+    public async Task An_empty_read_proves_nothing_where_PowerShell_did_not_answer_for_every_mailbox_or_no_mailbox_was_read()
     {
-        // No mailbox came back at all: a broken sign-in or filter looks exactly like this.
-        var none = new RecordedExchange { Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox") ? Json("{\"value\":[]}") : null };
-        var (objects, _, emptyIsTheAnswer) = await DrainAsync(none, "mailboxpermission");
-        Assert.Equal(0, objects);
-        Assert.False(emptyIsTheAnswer);
+        // One mailbox could not be read: not complete, and not an answer.
+        var partly = await DrainAsync(NobodyOnBehalf(), "mailboxpermission", new RecordedShell("{\"ok\":true,\"failed\":1,\"rows\":[]}\n"), readAccess: true);
+        Assert.False(partly.Complete);
+        Assert.False(partly.EmptyIsTheAnswer);
+        // PowerShell could not answer at all.
+        Assert.False((await DrainAsync(NobodyOnBehalf(), "mailboxpermission", new RecordedShell("{\"ok\":false,\"error\":\"UnAuthorized\"}"), readAccess: true)).EmptyIsTheAnswer);
+
+        // No mailbox came back at all: a broken sign-in or filter looks exactly like this, and nothing was asked.
+        var none = new RecordedExchange
+        {
+            Override = sent => sent.Uri.AbsolutePath.EndsWith("/AcceptedDomain") ? Json(AcceptedDomainsWithSignInDomain)
+                : sent.Uri.AbsolutePath.EndsWith("/Mailbox") ? Json("{\"value\":[]}") : null
+        };
+        var nothing = await DrainAsync(none, "mailboxpermission", new RecordedShell(NoGrants), readAccess: true);
+        Assert.Equal(0, nothing.Objects);
+        Assert.False(nothing.EmptyIsTheAnswer);
 
         // The mailbox read failed: not complete, so not an answer either.
         var failing = new RecordedExchange { Override = sent => sent.Uri.AbsolutePath.EndsWith("/Mailbox") ? Json("{}", HttpStatusCode.InternalServerError) : null };
-        var failed = await Source(failing).EnumerateAsync("mailboxpermission", new SyncProjectScope(), null, CancellationToken.None);
+        var failed = await Source(failing, shell: new RecordedShell(NoGrants), readAccess: true).EnumerateAsync("mailboxpermission", new SyncProjectScope(), null, CancellationToken.None);
         try { await foreach (var _ in failed.Objects) { } } catch (Exception) { }
         Assert.False(failed.WasCompleteRead() && failed.EmptyIsTheAnswer());
 
