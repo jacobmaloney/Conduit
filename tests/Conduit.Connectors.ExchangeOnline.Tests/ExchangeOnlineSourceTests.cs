@@ -314,6 +314,29 @@ public class ExchangeOnlineSourceTests
         Assert.Equal((0, true, true), await DrainAsync(NobodyOnBehalf(), "mailboxpermission", new RecordedShell(NoGrants), readAccess: true));
 
     [Fact]
+    public async Task An_empty_read_is_the_answer_only_when_the_script_counted_every_mailbox_it_was_asked_about()
+    {
+        // Security review 2026-12-25: the proof was the number this side asked about. It is now the script's own count.
+        var shortCount = new RecordedShell("{\"ok\":true,\"failed\":0,\"answered\":1,\"rows\":[]}\n");
+        var counted = await DrainAsync(NobodyOnBehalf(), "mailboxpermission", shortCount, readAccess: true);
+        Assert.False(counted.Complete);
+        Assert.False(counted.EmptyIsTheAnswer);
+        // A script that does not say how many it answered for proves nothing either.
+        var unsaid = new RecordedShell(input => new ExchangeShellRun(true, null, false, "{\"ok\":true,\"rows\":[]}\n", ""));
+        Assert.False((await DrainAsync(NobodyOnBehalf(), "mailboxpermission", unsaid, readAccess: true)).EmptyIsTheAnswer);
+    }
+
+    [Fact]
+    public void The_script_counts_a_mailbox_only_after_both_of_its_reads_answered()
+    {
+        var script = ExchangeOnlineShellReads.Script;
+        var access = script[script.IndexOf("'access' {", StringComparison.Ordinal)..script.IndexOf("'mailboxes' {", StringComparison.Ordinal)];
+        Assert.True(access.IndexOf("Get-RecipientPermission", StringComparison.Ordinal) < access.IndexOf("$answered++", StringComparison.Ordinal));
+        Assert.True(access.IndexOf("$answered++", StringComparison.Ordinal) < access.IndexOf("catch { $failed++ }", StringComparison.Ordinal));
+        Assert.Contains("ok = $true; failed = $failed; answered = $answered; rows = $rows.ToArray()", script);
+    }
+
+    [Fact]
     public async Task With_the_read_of_full_access_switched_off_an_empty_read_is_not_the_answer()
     {
         // Review, 2026-12-25: rows synced while that read was on would all be reported gone the day it is switched

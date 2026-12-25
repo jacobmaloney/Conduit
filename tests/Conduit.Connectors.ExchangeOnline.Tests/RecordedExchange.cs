@@ -46,7 +46,31 @@ internal sealed class RecordedExchange : HttpMessageHandler
     public sealed class RecordedShell : IExchangeOnlineShell
     {
         private readonly Func<string, ExchangeShellRun> _answer;
-        public RecordedShell(string stdout) : this(_ => new ExchangeShellRun(true, null, false, stdout, "")) { }
+        public RecordedShell(string stdout) : this(input => new ExchangeShellRun(true, null, false, AsTheScriptCounts(input, stdout), "")) { }
+
+        /// <summary>
+        /// EMPTY-PROOF-COUNTED-01: the access script reports how many mailboxes Exchange answered for. A recording made
+        /// before it did is given that count as the script would: the mailboxes asked about, less those that failed.
+        /// A recording that already says, or says nothing about failures, is left as it is.
+        /// </summary>
+        private static string AsTheScriptCounts(string input, string stdout)
+        {
+            var at = stdout.IndexOf("\"ok\":true,\"failed\":", StringComparison.Ordinal);
+            if (at < 0 || stdout.Contains("\"answered\"", StringComparison.Ordinal)) return stdout;
+            int asked;
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(input);
+                asked = doc.RootElement.TryGetProperty("mailboxes", out var m) && m.ValueKind == System.Text.Json.JsonValueKind.Array ? m.GetArrayLength() : -1;
+            }
+            catch (System.Text.Json.JsonException) { return stdout; }
+            if (asked < 0) return stdout;
+            var start = at + "\"ok\":true,\"failed\":".Length;
+            var end = start;
+            while (end < stdout.Length && char.IsDigit(stdout[end])) end++;
+            var failed = int.Parse(stdout[start..end], System.Globalization.CultureInfo.InvariantCulture);
+            return string.Concat(stdout[..end], ",\"answered\":", Math.Max(0, asked - failed).ToString(System.Globalization.CultureInfo.InvariantCulture), stdout[end..]);
+        }
         public RecordedShell(Func<string, ExchangeShellRun> answer) => _answer = answer;
 
         public List<(string Input, TimeSpan Timeout)> Runs { get; } = new();

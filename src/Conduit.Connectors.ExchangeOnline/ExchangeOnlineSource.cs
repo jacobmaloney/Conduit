@@ -356,6 +356,15 @@ public sealed class ExchangeOnlineSource : IConnectorSource
             tracker.CutShort = true;
             await WarnAsync($"Exchange Online: full access and send-as could not be read for {read.MailboxesFailed} of {ids.Count} mailbox(es); nothing is removed on this run.");
         }
+        else if (read.MailboxesAnswered != ids.Count)
+        {
+            // EMPTY-PROOF-COUNTED-01 (security review 2026-12-25): the proof that an empty answer is complete is the
+            // script's own count of mailboxes Exchange answered for, not the number this side asked about.
+            tracker.CutShort = true;
+            await WarnAsync(read.MailboxesAnswered is { } answered
+                ? $"Exchange Online: Exchange PowerShell answered for full access and send-as on {answered} of {ids.Count} mailbox(es); nothing is removed on this run."
+                : "Exchange Online: Exchange PowerShell did not say how many mailboxes it answered for full access and send-as; nothing is removed on this run.");
+        }
         else
         {
             tracker.MailboxesAnsweredForAccess = ids.Count;

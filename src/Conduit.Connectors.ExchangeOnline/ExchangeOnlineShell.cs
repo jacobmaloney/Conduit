@@ -30,7 +30,9 @@ public sealed record ExchangeShellRun(bool Started, string? StartError, bool Tim
 internal sealed record AccessGrant(string Kind, string MailboxId, string Trustee);
 
 /// <summary>What a run came to: the grants, or the reason there are none; and how many mailboxes could not be asked.</summary>
-internal sealed record AccessRead(IReadOnlyList<AccessGrant>? Grants, string? Failure, int MailboxesFailed);
+/// <param name="MailboxesAnswered">EMPTY-PROOF-COUNTED-01: how many mailboxes Exchange answered for, as the script
+/// counted them; null when the script did not say.</param>
+internal sealed record AccessRead(IReadOnlyList<AccessGrant>? Grants, string? Failure, int MailboxesFailed, int? MailboxesAnswered = null);
 
 /// <summary>
 /// What only Exchange PowerShell says about one mailbox: litigation hold, the archive, and forwarding set on the
@@ -45,7 +47,7 @@ internal sealed record MailboxFacts(
 internal sealed record ListOwner(string? EntraObjectId, string Name, string? Address);
 
 /// <summary>The rows of one run, or why there are none.</summary>
-internal sealed record ShellRows(IReadOnlyList<JsonElement>? Rows, string? Failure, int Failed);
+internal sealed record ShellRows(IReadOnlyList<JsonElement>? Rows, string? Failure, int Failed, int? Answered = null);
 
 /// <summary>
 /// The facts Microsoft offers only through Exchange Online PowerShell (EXCHANGE-ONLINE-READ-01): full access and
@@ -135,7 +137,7 @@ internal static class ExchangeOnlineShellReads
             if (string.Equals(trustee, SelfTrustee, StringComparison.OrdinalIgnoreCase)) continue;
             grants.Add(new AccessGrant(kind, mailbox, trustee));
         }
-        return new AccessRead(grants, null, read.Failed);
+        return new AccessRead(grants, null, read.Failed, read.Answered);
     }
 
     // ─── litigation hold, archive, mailbox-level forwarding ───────────────
@@ -227,7 +229,8 @@ internal static class ExchangeOnlineShellReads
                 else if (rows.ValueKind == JsonValueKind.Object) items.Add(rows.Clone());
             }
             var failed = root.TryGetProperty("failed", out var f) && f.ValueKind == JsonValueKind.Number && f.TryGetInt32(out var n) ? n : 0;
-            return new ShellRows(items, null, failed);
+            int? answered = root.TryGetProperty("answered", out var a) && a.ValueKind == JsonValueKind.Number && a.TryGetInt32(out var m) ? m : null;
+            return new ShellRows(items, null, failed, answered);
         }
         catch (JsonException)
         {
@@ -296,6 +299,7 @@ try {
     $connected = $true
     $rows = New-Object System.Collections.Generic.List[object]
     $failed = 0
+    $answered = 0
     switch ($operation) {
         'access' {
             foreach ($id in @($in.mailboxes)) {
@@ -311,6 +315,7 @@ try {
                             $rows.Add([pscustomobject]@{ k = 'SendAs'; m = $mailbox; t = [string]$p.Trustee })
                         }
                     }
+                    $answered++
                 }
                 catch { $failed++ }
             }
@@ -355,7 +360,7 @@ try {
     }
     Disconnect-ExchangeOnline -Confirm:$false
     $connected = $false
-    [pscustomobject]@{ ok = $true; failed = $failed; rows = $rows.ToArray() } | ConvertTo-Json -Compress -Depth 6
+    [pscustomobject]@{ ok = $true; failed = $failed; answered = $answered; rows = $rows.ToArray() } | ConvertTo-Json -Compress -Depth 6
 }
 catch {
     $said = [string]$_.Exception.Message
