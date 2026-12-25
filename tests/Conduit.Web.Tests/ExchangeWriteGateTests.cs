@@ -405,9 +405,9 @@ public class ExchangeWriteGateTests
         var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs").Replace("\r\n", "\n");
         // Set aside, never waited for where commands are handled: the others claimed with it are not held up.
         var handle = poller[poller.IndexOf("var completeUrl = ", StringComparison.Ordinal)..];
-        handle = handle[..handle.IndexOf("private sealed record UnreportedCompletion", StringComparison.Ordinal)];
+        handle = handle[..handle.IndexOf("private sealed class UnreportedCompletion", StringComparison.Ordinal)];
         Assert.Contains("if (CompletionReport.IsNoAnswer(status))", handle);
-        Assert.Contains("Park(new UnreportedCompletion(", handle);
+        Assert.Contains("await ParkAsync(new UnreportedCompletion", handle);
         Assert.DoesNotContain("Task.Delay", handle);
         // Sent again at the start of a pass, before anything new is claimed.
         Assert.True(poller.IndexOf("await ReportParkedAsync(ct);\n        foreach (var endpoint in await _endpoints.DiscoverAsync())", StringComparison.Ordinal) > 0);
@@ -419,7 +419,7 @@ public class ExchangeWriteGateTests
         Assert.Contains("is no longer sent; run outcome", parked);
         Assert.DoesNotContain("PayloadJson", parked);
         Assert.DoesNotContain("HandleCommandAsync", parked);
-        Assert.DoesNotContain("PayloadJson", poller[poller.IndexOf("private sealed record UnreportedCompletion", StringComparison.Ordinal)..poller.IndexOf("private readonly List<UnreportedCompletion>", StringComparison.Ordinal)]);
+        Assert.DoesNotContain("PayloadJson", poller[poller.IndexOf("private sealed class UnreportedCompletion", StringComparison.Ordinal)..poller.IndexOf("private readonly List<UnreportedCompletion>", StringComparison.Ordinal)]);
     }
 
     [Fact]

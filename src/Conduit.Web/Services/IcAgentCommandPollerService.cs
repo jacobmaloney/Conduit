@@ -643,40 +643,130 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         // for here: the commands claimed with this one must not sit behind it until IdentityCenter gives them up.
         if (CompletionReport.IsNoAnswer(status))
         {
-            Park(new UnreportedCompletion(command.Id, command.CommandType, completeUrl, completeBody,
-                resultJson is null ? null : JsonSerializer.Serialize(new { success, message }),
-                client.DefaultRequestHeaders.TryGetValues("X-API-Key", out var keys) ? keys.FirstOrDefault() ?? "" : "", success, message), status, reason);
+            await ParkAsync(new UnreportedCompletion
+            {
+                Id = command.Id, CommandType = command.CommandType, Url = completeUrl, Body = completeBody,
+                BodyWithoutResult = resultJson is null ? null : JsonSerializer.Serialize(new { success, message }),
+                ApiKey = client.DefaultRequestHeaders.TryGetValues("X-API-Key", out var keys) ? keys.FirstOrDefault() ?? "" : "",
+                Success = success, Message = message, ParkedAtUtc = DateTime.UtcNow,
+            }, status, reason);
             return;
         }
         await ConcludeReportAsync(client, command.Id, command.CommandType, completeUrl, resultJson is null ? null : JsonSerializer.Serialize(new { success, message }),
             status, reason, success, message, ct);
     }
 
-    /// <summary>A finished command whose outcome IdentityCenter has not taken yet. Nothing here can carry a command out again.</summary>
-    private sealed record UnreportedCompletion(Guid Id, string CommandType, string Url, string Body, string? BodyWithoutResult, string ApiKey, bool Success, string Message)
+    /// <summary>
+    /// A finished command whose outcome IdentityCenter has not taken yet. Nothing here can carry a command out again.
+    /// A class, not a record: a record's generated text would print <see cref="ApiKey"/> (security review 2026-12-25).
+    /// </summary>
+    private sealed class UnreportedCompletion
     {
+        public Guid Id { get; init; }
+        public string CommandType { get; init; } = string.Empty;
+        public string Url { get; init; } = string.Empty;
+        public string Body { get; init; } = string.Empty;
+        public string? BodyWithoutResult { get; init; }
+        /// <summary>Held in memory only; never written down. Looked up again from the endpoint after a restart.</summary>
+        public string ApiKey { get; set; } = string.Empty;
+        public bool Success { get; init; }
+        public string Message { get; init; } = string.Empty;
+        public DateTime ParkedAtUtc { get; init; }
+        /// <summary>Which of its endpoint's two keys the report goes with: the shared one (the older command path) or the per-agent one.</summary>
+        public bool SharedKey { get; set; }
         public int Attempt { get; set; }
         public DateTime NextTryUtc { get; set; }
+        public override string ToString() => string.Concat(Id.ToString(), " (", CommandType, ")");
     }
 
     private readonly List<UnreportedCompletion> _unreported = new();
+    private bool _parkedLoaded;
 
-    private void Park(UnreportedCompletion report, int status, string reason)
+    private async Task ParkAsync(UnreportedCompletion report, int status, string reason)
     {
         report.NextTryUtc = DateTime.UtcNow + CompletionReport.RetryDelays[0];
+        try
+        {
+            var endpoint = (await _endpoints.DiscoverAsync()).FirstOrDefault(e => ParkedOutcomes.BelongsTo(report.Url, e.BaseUrl));
+            report.SharedKey = endpoint is not null && report.ApiKey == endpoint.ApiKey && report.ApiKey != endpoint.ChannelKey;
+        }
+        catch (Exception ex) { _logger.LogDebug(ex, "The endpoint of a set-aside outcome could not be looked up; its per-agent key is assumed after a restart."); }
         _unreported.Add(report);
         _logger.LogWarning("IC agent command {Id} ({Type}): the outcome could not be reported (HTTP {Status}: {Reason}); trying again in {Seconds} s.",
             report.Id, report.CommandType, status, reason, (int)CompletionReport.RetryDelays[0].TotalSeconds);
+        await SaveParkedAsync();
+    }
+
+    /// <summary>
+    /// PARKED-OUTCOMES-KEPT-01 (security review 2026-12-25): the set-aside outcomes are written to this job server's
+    /// settings, without any key, so a restart while IdentityCenter is away does not lose work already done. Never
+    /// throws: a failure to write leaves them in memory, as before.
+    /// </summary>
+    private async Task SaveParkedAsync()
+    {
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            await scope.ServiceProvider.GetRequiredService<SystemConfigurationService>().SetAsync(ParkedOutcomes.Key,
+                ParkedOutcomes.Serialize(_unreported.Select(r => new ParkedOutcomes.Entry(r.Id, r.CommandType, r.Url, r.Body, r.BodyWithoutResult,
+                    r.Success, r.Message, r.Attempt, r.ParkedAtUtc, r.SharedKey))),
+                "String", "Outcomes of finished commands that IdentityCenter has not taken yet. Sent again until it answers.");
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The outcomes not yet reported could not be written down; they are kept in memory only.");
+        }
+    }
+
+    /// <summary>Once, before the first pass: the outcomes a previous run of this job server set aside, each with its endpoint's key again.</summary>
+    private async Task LoadParkedAsync()
+    {
+        if (_parkedLoaded) return;
+        _parkedLoaded = true;
+        try
+        {
+            using var scope = _scopeFactory.CreateScope();
+            var stored = ParkedOutcomes.Parse(await scope.ServiceProvider.GetRequiredService<SystemConfigurationService>().GetAsync(ParkedOutcomes.Key));
+            if (stored.Count == 0) return;
+            var endpoints = await _endpoints.DiscoverAsync();
+            foreach (var entry in stored)
+            {
+                if (DateTime.UtcNow - entry.ParkedAtUtc > ParkedOutcomes.KeptFor || _unreported.Any(r => r.Id == entry.Id)) continue;
+                // The key the report goes with is the endpoint's: the per-agent key when it has one.
+                var endpoint = endpoints.FirstOrDefault(e => ParkedOutcomes.BelongsTo(entry.Url, e.BaseUrl));
+                if (endpoint is null)
+                {
+                    _logger.LogWarning("IC agent command {Id} ({Type}): its outcome was set aside before a restart, but no IdentityCenter endpoint now matches it; it is not sent.", entry.Id, entry.CommandType);
+                    continue;
+                }
+                _unreported.Add(new UnreportedCompletion
+                {
+                    Id = entry.Id, CommandType = entry.CommandType, Url = entry.Url, Body = entry.Body, BodyWithoutResult = entry.BodyWithoutResult,
+                    ApiKey = entry.SharedKey ? endpoint.ApiKey : endpoint.ChannelKey, SharedKey = entry.SharedKey, Success = entry.Success, Message = entry.Message, ParkedAtUtc = entry.ParkedAtUtc,
+                    Attempt = entry.Attempt, NextTryUtc = DateTime.UtcNow,
+                });
+            }
+            if (_unreported.Count > 0)
+                _logger.LogInformation("{Count} outcome(s) set aside before this job server restarted will be reported again.", _unreported.Count);
+            await SaveParkedAsync();
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The outcomes set aside before a restart could not be read.");
+        }
     }
 
     /// <summary>Sends each set-aside outcome that is due, once. Called at the start of a pass, before anything new is claimed.</summary>
     private async Task ReportParkedAsync(CancellationToken ct)
     {
+        await LoadParkedAsync();
+        var changed = false;
         foreach (var report in _unreported.Where(r => r.NextTryUtc <= DateTime.UtcNow).ToList())
         {
             ct.ThrowIfCancellationRequested();
             var client = CreateClient(report.ApiKey);
             var (status, reason) = await PostForStatusAsync(client, report.Url, report.Body, ct);
+            changed = true;
             if (CompletionReport.IsNoAnswer(status))
             {
                 report.Attempt++;
@@ -693,6 +783,7 @@ public sealed class IcAgentCommandPollerService : BackgroundService
             _unreported.Remove(report);
             await ConcludeReportAsync(client, report.Id, report.CommandType, report.Url, report.BodyWithoutResult, status, reason, report.Success, report.Message, ct);
         }
+        if (changed) await SaveParkedAsync();
     }
 
     /// <summary>What an ANSWER to a report means: taken, or refused (and, for a refusal of the structured result, sent once more without it).</summary>
@@ -972,6 +1063,33 @@ public sealed class IcAgentCommandPollerService : BackgroundService
 }
 
 /// <summary>When a finished command's outcome is reported again, and how long this job server keeps trying.</summary>
+/// <summary>
+/// PARKED-OUTCOMES-KEPT-01: the stored form of the outcomes the job server has not reported yet. No key is kept: the
+/// report goes with its endpoint's key, looked up again after a restart.
+/// </summary>
+public static class ParkedOutcomes
+{
+    public const string Key = "AgentCommands.UnreportedOutcomes";
+    /// <summary>Older than this an outcome is not sent: IdentityCenter has failed its command long before.</summary>
+    public static readonly TimeSpan KeptFor = TimeSpan.FromDays(1);
+
+    public sealed record Entry(Guid Id, string CommandType, string Url, string Body, string? BodyWithoutResult,
+        bool Success, string Message, int Attempt, DateTime ParkedAtUtc, bool SharedKey = false);
+
+    /// <summary>True when the report address is under this endpoint's address.</summary>
+    public static bool BelongsTo(string url, string baseUrl) =>
+        url.StartsWith(string.Concat(baseUrl.TrimEnd('/'), "/"), StringComparison.OrdinalIgnoreCase);
+
+    public static string Serialize(IEnumerable<Entry> entries) => JsonSerializer.Serialize(entries.ToList());
+
+    public static IReadOnlyList<Entry> Parse(string? stored)
+    {
+        if (string.IsNullOrWhiteSpace(stored)) return Array.Empty<Entry>();
+        try { return JsonSerializer.Deserialize<List<Entry>>(stored)?.Where(e => e.Id != Guid.Empty && e.Url.Length > 0).ToList() ?? (IReadOnlyList<Entry>)Array.Empty<Entry>(); }
+        catch (JsonException) { return Array.Empty<Entry>(); }
+    }
+}
+
 public static class CompletionReport
 {
     /// <summary>The waits between tries: about five minutes in all, longer than a restart of IdentityCenter's API takes.</summary>
