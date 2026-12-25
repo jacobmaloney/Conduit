@@ -781,6 +781,15 @@ public sealed class IcAgentCommandPollerService : BackgroundService
                 continue;
             }
             _unreported.Remove(report);
+            if (CompletionReport.AlreadyTaken(status))
+            {
+                // Review, 2026-12-25: IdentityCenter answers a second report of a finished command 404, as it does an
+                // unknown one. This outcome was set aside because an earlier send got no answer, so the likely reading
+                // is that the earlier send was taken and its answer lost. Said as that, not as a refusal.
+                _logger.LogInformation("IC agent command {Id} ({Type}): IdentityCenter no longer waits for this outcome (HTTP {Status}); an earlier report that got no answer was most likely taken. Run outcome {Success} — {Message}",
+                    report.Id, report.CommandType, status, report.Success, report.Message);
+                continue;
+            }
             await ConcludeReportAsync(client, report.Id, report.CommandType, report.Url, report.BodyWithoutResult, status, reason, report.Success, report.Message, ct);
         }
         if (changed) await SaveParkedAsync();
@@ -1104,4 +1113,10 @@ public static class CompletionReport
     /// is not there (502, 503, 504). Any other status is IdentityCenter's own answer and is not asked again.
     /// </summary>
     public static bool IsNoAnswer(int status) => status is 0 or 502 or 503 or 504;
+
+    /// <summary>
+    /// For an outcome sent AGAIN after a send that got no answer: IdentityCenter's 404 ("Unknown command id") is also
+    /// what it says to a second report of a command it has finished, so the earlier send was most likely taken.
+    /// </summary>
+    public static bool AlreadyTaken(int status) => status == 404;
 }

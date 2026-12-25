@@ -497,6 +497,22 @@ public class ExchangeWriteGateTests
         Assert.Contains("could not be marked. A full sync of the connection re-sends it.", executor);
     }
 
+    [Fact]
+    public void A_404_on_an_outcome_sent_again_reads_as_taken_and_only_there()
+    {
+        // Review, 2026-12-25: a second report of a finished command is answered 404, as an unknown one is.
+        Assert.True(CompletionReport.AlreadyTaken(404));
+        Assert.False(CompletionReport.AlreadyTaken(400));
+        Assert.False(CompletionReport.AlreadyTaken(200));
+        var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs").Replace("\r\n", "\n");
+        var parked = poller[poller.IndexOf("private async Task ReportParkedAsync(", StringComparison.Ordinal)..];
+        parked = parked[..parked.IndexOf("private async Task ConcludeReportAsync(", StringComparison.Ordinal)];
+        var taken = parked.IndexOf("if (CompletionReport.AlreadyTaken(status))", StringComparison.Ordinal);
+        Assert.True(taken > 0 && taken < parked.IndexOf("await ConcludeReportAsync(", StringComparison.Ordinal));
+        // The first send's 404 is still a refusal: only the set-aside path reads it as taken.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(poller, "CompletionReport\\.AlreadyTaken\\("));
+    }
+
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
