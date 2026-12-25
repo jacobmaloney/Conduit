@@ -444,8 +444,9 @@ public class AdAgentDynamicGroupExecutorTests
     {
         var poller = File.ReadAllText(Path.Combine(TestsDirectory(), "..", "..", "src", "Conduit.Web", "Services", "IcAgentCommandPollerService.cs"));
         Assert.Contains("complete callback refused (HTTP {Status}: {Reason})", poller);
-        Assert.Contains("if (status == 400 && resultJson is not null)", poller);
-        Assert.Contains("JsonSerializer.Serialize(new { success, message }), ct);", poller);
+        Assert.Contains("if (status == 400 && bodyWithoutResult is not null)", poller);
+        Assert.Contains("resultJson is null ? null : JsonSerializer.Serialize(new { success, message })", poller);
+        Assert.Contains("await PostForStatusAsync(client, completeUrl, bodyWithoutResult, ct);", poller);
         Assert.DoesNotContain("complete callback failed (run outcome", poller);
     }
 

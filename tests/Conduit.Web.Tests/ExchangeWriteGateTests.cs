@@ -403,13 +403,23 @@ public class ExchangeWriteGateTests
         Assert.All(CompletionReport.RetryDelays, d => Assert.True(d > TimeSpan.Zero));
 
         var poller = Source("src/Conduit.Web/Services/IcAgentCommandPollerService.cs").Replace("\r\n", "\n");
-        var report = poller[poller.IndexOf("var completeUrl = ", StringComparison.Ordinal)..];
-        report = report[..report.IndexOf("complete callback refused", StringComparison.Ordinal)];
-        // The same body to the same address: the loop holds no call that carries out a command.
-        Assert.Contains("for (var attempt = 0; CompletionReport.IsNoAnswer(status) && attempt < CompletionReport.RetryDelays.Count; attempt++)", report);
-        Assert.Contains("await Task.Delay(CompletionReport.RetryDelays[attempt], ct);\n            (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);", report);
-        Assert.DoesNotContain("Async(command", report);
-        Assert.DoesNotContain("PayloadJson", report);
+        // Set aside, never waited for where commands are handled: the others claimed with it are not held up.
+        var handle = poller[poller.IndexOf("var completeUrl = ", StringComparison.Ordinal)..];
+        handle = handle[..handle.IndexOf("private sealed record UnreportedCompletion", StringComparison.Ordinal)];
+        Assert.Contains("if (CompletionReport.IsNoAnswer(status))", handle);
+        Assert.Contains("Park(new UnreportedCompletion(", handle);
+        Assert.DoesNotContain("Task.Delay", handle);
+        // Sent again at the start of a pass, before anything new is claimed.
+        Assert.True(poller.IndexOf("await ReportParkedAsync(ct);\n        foreach (var endpoint in await _endpoints.DiscoverAsync())", StringComparison.Ordinal) > 0);
+        // The sender holds the report and nothing else: it cannot carry a command out again.
+        var parked = poller[poller.IndexOf("private async Task ReportParkedAsync(", StringComparison.Ordinal)..];
+        parked = parked[..parked.IndexOf("private async Task ConcludeReportAsync(", StringComparison.Ordinal)];
+        Assert.Contains("await PostForStatusAsync(client, report.Url, report.Body, ct);", parked);
+        Assert.Contains("if (report.Attempt < CompletionReport.RetryDelays.Count)", parked);
+        Assert.Contains("is no longer sent; run outcome", parked);
+        Assert.DoesNotContain("PayloadJson", parked);
+        Assert.DoesNotContain("HandleCommandAsync", parked);
+        Assert.DoesNotContain("PayloadJson", poller[poller.IndexOf("private sealed record UnreportedCompletion", StringComparison.Ordinal)..poller.IndexOf("private readonly List<UnreportedCompletion>", StringComparison.Ordinal)]);
     }
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>

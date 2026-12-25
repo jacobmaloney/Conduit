@@ -184,6 +184,8 @@ public sealed class IcAgentCommandPollerService : BackgroundService
     {
         // Endpoint discovery and key selection live in IcEndpointDirectory, shared with
         // the job-queue executor (SYNC-SERVICE-06); this service consumes the result.
+        // Outcomes IdentityCenter has not taken yet go first: they are work already done.
+        await ReportParkedAsync(ct);
         foreach (var endpoint in await _endpoints.DiscoverAsync())
         {
             ct.ThrowIfCancellationRequested();
@@ -637,17 +639,69 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         var (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);
         // First live run (2026-12-25): IdentityCenter's API restarted one second before a finished mailbox change was
         // reported, the one report was refused at the socket, and the outcome was lost. The work is done either
-        // way, so the same report is sent again while nobody answers. An answer that IS a refusal is not retried.
-        for (var attempt = 0; CompletionReport.IsNoAnswer(status) && attempt < CompletionReport.RetryDelays.Count; attempt++)
+        // way, so while nobody answers the report is set aside and sent again on later passes. It is never waited
+        // for here: the commands claimed with this one must not sit behind it until IdentityCenter gives them up.
+        if (CompletionReport.IsNoAnswer(status))
         {
-            _logger.LogWarning("IC agent command {Id} ({Type}): the outcome could not be reported (HTTP {Status}: {Reason}); trying again in {Seconds} s.",
-                command.Id, command.CommandType, status, reason, (int)CompletionReport.RetryDelays[attempt].TotalSeconds);
-            await Task.Delay(CompletionReport.RetryDelays[attempt], ct);
-            (status, reason) = await PostForStatusAsync(client, completeUrl, completeBody, ct);
+            Park(new UnreportedCompletion(command.Id, command.CommandType, completeUrl, completeBody,
+                resultJson is null ? null : JsonSerializer.Serialize(new { success, message }),
+                client.DefaultRequestHeaders.TryGetValues("X-API-Key", out var keys) ? keys.FirstOrDefault() ?? "" : "", success, message), status, reason);
+            return;
         }
+        await ConcludeReportAsync(client, command.Id, command.CommandType, completeUrl, resultJson is null ? null : JsonSerializer.Serialize(new { success, message }),
+            status, reason, success, message, ct);
+    }
+
+    /// <summary>A finished command whose outcome IdentityCenter has not taken yet. Nothing here can carry a command out again.</summary>
+    private sealed record UnreportedCompletion(Guid Id, string CommandType, string Url, string Body, string? BodyWithoutResult, string ApiKey, bool Success, string Message)
+    {
+        public int Attempt { get; set; }
+        public DateTime NextTryUtc { get; set; }
+    }
+
+    private readonly List<UnreportedCompletion> _unreported = new();
+
+    private void Park(UnreportedCompletion report, int status, string reason)
+    {
+        report.NextTryUtc = DateTime.UtcNow + CompletionReport.RetryDelays[0];
+        _unreported.Add(report);
+        _logger.LogWarning("IC agent command {Id} ({Type}): the outcome could not be reported (HTTP {Status}: {Reason}); trying again in {Seconds} s.",
+            report.Id, report.CommandType, status, reason, (int)CompletionReport.RetryDelays[0].TotalSeconds);
+    }
+
+    /// <summary>Sends each set-aside outcome that is due, once. Called at the start of a pass, before anything new is claimed.</summary>
+    private async Task ReportParkedAsync(CancellationToken ct)
+    {
+        foreach (var report in _unreported.Where(r => r.NextTryUtc <= DateTime.UtcNow).ToList())
+        {
+            ct.ThrowIfCancellationRequested();
+            var client = CreateClient(report.ApiKey);
+            var (status, reason) = await PostForStatusAsync(client, report.Url, report.Body, ct);
+            if (CompletionReport.IsNoAnswer(status))
+            {
+                report.Attempt++;
+                if (report.Attempt < CompletionReport.RetryDelays.Count)
+                {
+                    report.NextTryUtc = DateTime.UtcNow + CompletionReport.RetryDelays[report.Attempt];
+                    continue;
+                }
+                _unreported.Remove(report);
+                _logger.LogWarning("IC agent command {Id} ({Type}): the outcome was never taken by IdentityCenter (HTTP {Status}: {Reason}) and is no longer sent; run outcome {Success} — {Message}",
+                    report.Id, report.CommandType, status, reason, report.Success, report.Message);
+                continue;
+            }
+            _unreported.Remove(report);
+            await ConcludeReportAsync(client, report.Id, report.CommandType, report.Url, report.BodyWithoutResult, status, reason, report.Success, report.Message, ct);
+        }
+    }
+
+    /// <summary>What an ANSWER to a report means: taken, or refused (and, for a refusal of the structured result, sent once more without it).</summary>
+    private async Task ConcludeReportAsync(HttpClient client, Guid id, string commandType, string completeUrl, string? bodyWithoutResult,
+        int status, string reason, bool success, string message, CancellationToken ct)
+    {
         if (status is >= 200 and < 300)
         {
-            _logger.LogInformation("IC agent command {Id} ({Type}) completed: {Success} — {Message}", command.Id, command.CommandType, success, message);
+            _logger.LogInformation("IC agent command {Id} ({Type}) completed: {Success} — {Message}", id, commandType, success, message);
             return;
         }
 
@@ -656,14 +710,14 @@ public sealed class IcAgentCommandPollerService : BackgroundService
         // When the refusal is about the structured result (HTTP 400: the server bounds it), report the outcome
         // once more without it, so the command at least reaches Completed or Failed with its message.
         _logger.LogWarning("IC agent command {Id} ({Type}): complete callback refused (HTTP {Status}: {Reason}); run outcome {Success} — {Message}",
-            command.Id, command.CommandType, status, reason, success, message);
-        if (status == 400 && resultJson is not null)
+            id, commandType, status, reason, success, message);
+        if (status == 400 && bodyWithoutResult is not null)
         {
-            var (retryStatus, retryReason) = await PostForStatusAsync(client, completeUrl, JsonSerializer.Serialize(new { success, message }), ct);
+            var (retryStatus, retryReason) = await PostForStatusAsync(client, completeUrl, bodyWithoutResult, ct);
             if (retryStatus is >= 200 and < 300)
-                _logger.LogWarning("IC agent command {Id}: completed without its structured result; the portal shows the message only.", command.Id);
+                _logger.LogWarning("IC agent command {Id}: completed without its structured result; the portal shows the message only.", id);
             else
-                _logger.LogWarning("IC agent command {Id}: the retry without the structured result was refused too (HTTP {Status}: {Reason}).", command.Id, retryStatus, retryReason);
+                _logger.LogWarning("IC agent command {Id}: the retry without the structured result was refused too (HTTP {Status}: {Reason}).", id, retryStatus, retryReason);
         }
     }
 
