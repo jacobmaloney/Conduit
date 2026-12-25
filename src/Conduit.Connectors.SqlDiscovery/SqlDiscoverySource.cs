@@ -59,13 +59,16 @@ public sealed class SqlDiscoverySource : IConnectorSource
     private readonly TenantRepository _tenantRepo;
     private readonly CredentialProtector _protector;
     private readonly ILogger<SqlDiscoverySource> _logger;
+    private readonly ISqlScannedHostStore? _scannedHosts;
 
     public SqlDiscoverySource(
         Guid tenantId,
         TenantRepository tenantRepo,
         CredentialProtector protector,
-        ILogger<SqlDiscoverySource> logger)
+        ILogger<SqlDiscoverySource> logger,
+        ISqlScannedHostStore? scannedHosts = null)
     {
+        _scannedHosts = scannedHosts;
         _tenantId = tenantId;
         _tenantRepo = tenantRepo;
         _protector = protector;
@@ -174,6 +177,7 @@ public sealed class SqlDiscoverySource : IConnectorSource
             TaskScheduler.Default);
 
         int ok = 0, failedFindings = 0;
+        var reached = new List<string>();
         await foreach (var result in channel.Reader.ReadAllAsync(cancellationToken))
         {
             var target = result.Target;
@@ -184,7 +188,11 @@ public sealed class SqlDiscoverySource : IConnectorSource
                 ok++;
                 await SourceRunLogContext.LogAsync("Info",
                     $"SQL Discovery: {target.Label} → Success ({outcome.Message}) [{outcome.DurationMs} ms]");
-                yield return await ToConnectorObjectAsync(target, outcome, adComputerMap, adConnectionName, cancellationToken);
+                var found = await ToConnectorObjectAsync(target, outcome, adComputerMap, adConnectionName, cancellationToken);
+                // SQL-HOST-SCANNED-01: the names IdentityCenter will send back for this server (dNSHostName, else CN).
+                foreach (var name in new[] { "dNSHostName", "CN" })
+                    if (found.Attributes.TryGetValue(name, out var v) && v is string s && s.Length > 0) reached.Add(s);
+                yield return found;
             }
             else
             {
@@ -199,8 +207,24 @@ public sealed class SqlDiscoverySource : IConnectorSource
             }
         }
 
+        await RecordReachedAsync(reached);
+
         await SourceRunLogContext.LogAsync("Info",
             $"SQL Discovery: sweep finished. {ok} scanned, {failedFindings} unreachable/failed finding(s) of {targets.Count} target(s). Failed scans are findings, never deletions.");
+    }
+
+    /// <summary>SQL-HOST-SCANNED-01: adds the servers this sweep reached to the job server's record. Never fails the sweep.</summary>
+    private async Task RecordReachedAsync(IReadOnlyList<string> reached)
+    {
+        if (_scannedHosts is null) return;
+        try
+        {
+            await _scannedHosts.WriteAsync(SqlScannedHosts.Merge(await _scannedHosts.ReadAsync(), _tenantId, reached, DateTime.UtcNow));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "SQL Discovery: the record of scanned servers could not be updated; changes to servers not already on it are refused.");
+        }
     }
 
     // EnumerateAsync deliberately NOT overridden: the IConnectorSource default

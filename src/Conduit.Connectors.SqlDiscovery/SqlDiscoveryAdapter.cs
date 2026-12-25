@@ -116,15 +116,19 @@ public sealed class SqlDiscoveryAdapter : IConnectorAdapter
     public SqlDiscoveryAdapter(
         TenantRepository tenantRepo,
         CredentialProtector protector,
-        ILoggerFactory loggerFactory)
+        ILoggerFactory loggerFactory,
+        ISqlScannedHostStore? scannedHosts = null)
     {
+        _scannedHosts = scannedHosts;
         _tenantRepo = tenantRepo;
         _protector = protector;
         _loggerFactory = loggerFactory;
     }
 
     public IConnectorSource? CreateSource(Guid tenantId) =>
-        new SqlDiscoverySource(tenantId, _tenantRepo, _protector, _loggerFactory.CreateLogger<SqlDiscoverySource>());
+        new SqlDiscoverySource(tenantId, _tenantRepo, _protector, _loggerFactory.CreateLogger<SqlDiscoverySource>(), _scannedHosts);
+
+    private readonly ISqlScannedHostStore? _scannedHosts;
 
     public IConnectorSink? CreateSink(Guid tenantId) => null;
 }

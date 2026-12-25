@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Conduit.Connectors.SqlDiscovery;
 using Microsoft.Extensions.Logging;
 
 namespace Conduit.Web.Services;
@@ -48,7 +49,13 @@ public sealed class SqlServiceAgentExecutor
 
     private readonly ILogger<SqlServiceAgentExecutor> _logger;
 
-    public SqlServiceAgentExecutor(ILogger<SqlServiceAgentExecutor> logger) => _logger = logger;
+    private readonly ISqlScannedHostStore? _scannedHosts;
+
+    public SqlServiceAgentExecutor(ILogger<SqlServiceAgentExecutor> logger, ISqlScannedHostStore? scannedHosts = null)
+    {
+        _logger = logger;
+        _scannedHosts = scannedHosts;
+    }
 
     private sealed class StopSqlServicePayload
     {
@@ -75,6 +82,13 @@ public sealed class SqlServiceAgentExecutor
         var host = p.ServerName?.Trim();
         if (string.IsNullOrEmpty(host) || !HostShape.IsMatch(host))
             return (false, "StopSqlService: serverName is missing or not a valid hostname/FQDN.");
+
+        // SQL-HOST-SCANNED-01: the stop runs on the host as this job server's own account, so it is run only on a
+        // server this job server's SQL discovery reached. The command names no connection: any scan of this job
+        // server counts. No record (none kept, or unreadable) is no server.
+        var scanned = SqlScannedHosts.Parse(_scannedHosts is null ? null : await _scannedHosts.ReadAsync());
+        if (SqlScannedHosts.WhyNotScanned(host, null, scanned, DateTime.UtcNow) is { } notScanned)
+            return (false, string.Concat("StopSqlService: refused: ", notScanned));
 
         // ── (3) resolve + allow-list the service name ───────────────────────
         var instance = p.InstanceName?.Trim();

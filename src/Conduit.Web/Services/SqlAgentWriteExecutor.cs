@@ -90,6 +90,7 @@ public sealed class SqlAgentWriteExecutor
     };
 
     private readonly CredentialProtector _protector;
+    private readonly ISqlScannedHostStore? _scannedHosts;
     private readonly SinkConnectionCredentialMapRepository _credentialMap;
     private readonly TenantRepository _tenants;
     private readonly ILogger<SqlAgentWriteExecutor> _logger;
@@ -98,8 +99,10 @@ public sealed class SqlAgentWriteExecutor
         CredentialProtector protector,
         SinkConnectionCredentialMapRepository credentialMap,
         TenantRepository tenants,
-        ILogger<SqlAgentWriteExecutor> logger)
+        ILogger<SqlAgentWriteExecutor> logger,
+        ISqlScannedHostStore? scannedHosts = null)
     {
+        _scannedHosts = scannedHosts;
         _protector = protector;
         _credentialMap = credentialMap;
         _tenants = tenants;
@@ -160,6 +163,12 @@ public sealed class SqlAgentWriteExecutor
         var resolvedTenantId = await _credentialMap.GetTenantIdByNameAsync(sourceConnectionName);
         if (resolvedTenantId is null || resolvedTenantId.Value == Guid.Empty)
             return (false, $"ApplySqlWrite: No Conduit credential mapping for source connection '{sourceConnectionName}'. Run a sync from this connection to register it.");
+
+        // SQL-HOST-SCANNED-01: only a server this job server's own scan reached through this connection. No record
+        // (none kept, or unreadable) is no server.
+        var scanned = SqlScannedHosts.Parse(_scannedHosts is null ? null : await _scannedHosts.ReadAsync());
+        if (SqlScannedHosts.WhyNotScanned(serverName, resolvedTenantId.Value, scanned, DateTime.UtcNow) is { } notScanned)
+            return (false, string.Concat("ApplySqlWrite: refused: ", notScanned));
 
         var tenant = await _tenants.GetByIdAsync(resolvedTenantId.Value);
         if (tenant is null || !tenant.IsActive)
