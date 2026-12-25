@@ -39,6 +39,9 @@ public static class DirectoryAttributeWriteRule
         "isCriticalSystemObject", "showInAdvancedViewOnly", "adminCount", "nTSecurityDescriptor", "displayNamePrintable",
         // Membership, ownership and reporting lines: each has its own guarded change.
         "member", "memberOf", "managedBy", "managedObjects", "manager", "directReports", "secretary", "assistant",
+        // Security review 2026-12-25: what a Unix or storage host reads as a group's members, a netgroup or a host's
+        // address, and the forest's sign-in name suffixes. None is a membership the directory itself guards.
+        "memberUid", "memberNisNetgroup", "nisNetgroupTriple", "ipHostNumber", "macAddress", "bootFile", "bootParameter", "uPNSuffixes",
         // Signing in, and how.
         "userAccountControl", "accountExpires", "lockoutTime", "lockoutDuration", "pwdLastSet", "logonHours", "userWorkstations",
         "logonWorkstation", "badPwdCount", "badPasswordTime", "lastLogon", "lastLogonTimestamp", "lastLogoff", "logonCount", "userParameters",

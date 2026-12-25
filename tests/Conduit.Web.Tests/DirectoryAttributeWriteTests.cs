@@ -40,6 +40,9 @@ public class DirectoryAttributeWriteTests
     [InlineData("dLMemDefault")] [InlineData("mAPIRecipient")] [InlineData("pOPContentFormat")] [InlineData("enabledProtocols")] [InlineData("maxStorage")]
     [InlineData("USNIntersite")] [InlineData("uSNSource")] [InlineData("objectVersion")] [InlineData("revision")] [InlineData("codePage")] [InlineData("countryCode")]
     [InlineData("desktopProfile")] [InlineData("userSharedFolder")] [InlineData("aCSPolicyName")] [InlineData("gecos")] [InlineData("msOrg-IsOrganizational")]
+    // Security review 2026-12-25: a Unix host reads these as who is in a group, a netgroup, or where a host is.
+    [InlineData("memberUid")] [InlineData("memberNisNetgroup")] [InlineData("nisNetgroupTriple")] [InlineData("ipHostNumber")]
+    [InlineData("macAddress")] [InlineData("bootFile")] [InlineData("bootParameter")] [InlineData("uPNSuffixes")]
     // A family, by an attribute this list has never heard of, in any casing.
     [InlineData("msDS-SomethingNewNextYear")] [InlineData("MSDS-somethingElse")] [InlineData("msExchAnythingAtAll")] [InlineData("msPKI-Whatever")]
     public void An_attribute_that_is_more_than_a_fact_about_the_object_is_blocked(string name) =>

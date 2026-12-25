@@ -248,6 +248,9 @@ public sealed class SqlAgentWriteExecutor
 
         await using var conn = await OpenAsync(serverName, config, db, ct);
 
+        if (await IsConnectionsOwnDatabaseUserAsync(conn, principal, ct))
+            return (false, "DropDbUser: refusing to drop the database user the scan credential itself acts as.");
+
         const string sql =
             "DECLARE @s nvarchar(max) = N'DROP USER ' + QUOTENAME(@principal); EXEC sp_executesql @s;";
         await using var cmd = new SqlCommand(sql, conn);
@@ -289,6 +292,11 @@ public sealed class SqlAgentWriteExecutor
 
         await using var conn = await OpenAsync(serverName, config, databaseName: null, ct);
 
+        // SQL-DROP-GUARD-01: the check above knows the scan's login only for SQL sign-in. With Windows sign-in the
+        // scan runs as this service's own account, so the server is asked who the connection is.
+        if (await IsConnectionsOwnLoginAsync(conn, login, ct))
+            return (false, "DropLogin: refusing to drop the connection's own scan credential login.");
+
         // Refuse to drop a sysadmin member (defense in depth; IC gates too).
         if (await IsSysadminMemberAsync(conn, login, ct))
             return (false, $"DropLogin: refusing to drop sysadmin member '{login}'.");
@@ -315,6 +323,9 @@ public sealed class SqlAgentWriteExecutor
             return (false, $"{verb}: database role '{role}' is not in the allow-list.");
 
         await using var conn = await OpenAsync(serverName, config, db, ct);
+
+        if (!add && await IsConnectionsOwnDatabaseUserAsync(conn, principal, ct))
+            return (false, $"{verb}: refusing to take a database role from the user the scan credential itself acts as.");
 
         var action = add ? "ADD" : "DROP";
         var sql =
@@ -344,6 +355,10 @@ public sealed class SqlAgentWriteExecutor
             return (false, $"{verb}: server role '{role}' is not in the allow-list.");
 
         await using var conn = await OpenAsync(serverName, config, databaseName: null, ct);
+
+        // SQL-DROP-GUARD-01: taking a server role from the scan's own login ends later scans as surely as a drop.
+        if (!add && await IsConnectionsOwnLoginAsync(conn, principal, ct))
+            return (false, $"{verb}: refusing to take a server role from the connection's own scan credential login.");
 
         var action = add ? "ADD" : "DROP";
         var sql =
@@ -409,6 +424,30 @@ public sealed class SqlAgentWriteExecutor
             "SELECT 1 FROM sys.server_principals WHERE name = @login;", conn);
         cmd.Parameters.AddWithValue("@login", login);
         return await cmd.ExecuteScalarAsync(ct) is not null;
+    }
+
+    private static async Task<bool> IsConnectionsOwnLoginAsync(SqlConnection conn, string login, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(
+            "SELECT CASE WHEN SUSER_SNAME() = @login OR ORIGINAL_LOGIN() = @login " +
+            "OR EXISTS (SELECT 1 FROM sys.login_token WHERE name = @login AND type <> 'SERVER ROLE') THEN 1 ELSE 0 END;", conn);
+        cmd.Parameters.AddWithValue("@login", login);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is int i && i == 1;
+    }
+
+    /// <summary>
+    /// SQL-DROP-GUARD-01: true when the named database user is the one this connection acts as in the open database,
+    /// or a group user it acts through.
+    /// </summary>
+    private static async Task<bool> IsConnectionsOwnDatabaseUserAsync(SqlConnection conn, string principal, CancellationToken ct)
+    {
+        await using var cmd = new SqlCommand(
+            "SELECT CASE WHEN USER_NAME() = @principal " +
+            "OR EXISTS (SELECT 1 FROM sys.user_token WHERE name = @principal AND type <> 'ROLE') THEN 1 ELSE 0 END;", conn);
+        cmd.Parameters.AddWithValue("@principal", principal);
+        var result = await cmd.ExecuteScalarAsync(ct);
+        return result is int i && i == 1;
     }
 
     private static async Task<bool> IsSysadminMemberAsync(SqlConnection conn, string login, CancellationToken ct)
