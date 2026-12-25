@@ -711,7 +711,6 @@ public sealed class SqlDiscoverySource : IConnectorSource
             ["sqlServerPort"] = port.ToString(CultureInfo.InvariantCulture),
             ["operatingSystem"] = facts.OperatingSystem,
             ["dNSHostName"] = fqdn,
-            ["sqlDatabasesJson"] = facts.DatabasesJson,
             // sqlLastScannedAt updates ONLY on success — "when did we last get
             // good data". sqlLastScanAttemptAt updates on EVERY attempt.
             ["sqlLastScannedAt"] = nowUtc,
@@ -755,6 +754,9 @@ public sealed class SqlDiscoverySource : IConnectorSource
             attrs["sqlLastUserActivity"] = lastAct.ToString("o", CultureInfo.InvariantCulture);
         if (facts.ActiveUserSessions is { } sess)
             attrs["sqlActiveUserSessions"] = sess.ToString(CultureInfo.InvariantCulture);
+        // SCAN-DATABASES-NOT-READ-01: a list that was not read is left as the last scan stored it, never sent empty.
+        if (facts.DatabasesJson is not null)
+            attrs["sqlDatabasesJson"] = facts.DatabasesJson;
         if (facts.LoginsJson is not null)
             attrs["sqlLoginsJson"] = facts.LoginsJson;
         if (facts.PrincipalsJson is not null)

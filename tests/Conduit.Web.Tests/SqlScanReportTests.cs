@@ -86,6 +86,24 @@ public class SqlScanReportTests
     }
 
     [Fact]
+    public void A_list_of_databases_that_was_not_read_is_never_sent_as_an_empty_list()
+    {
+        // SCAN-DATABASES-NOT-READ-01. Seen on the lab: the database query timed out behind other work on the server and
+        // the scan reported "0 database(s)" as a success.
+        var scanner = Read("src/Conduit.Connectors.SqlDiscovery/SqlServerScanner.cs");
+        Assert.Contains("DatabasesJson = databasesRead ? SqlScanReport.DatabasesJson(databases) : null,", scanner);
+        Assert.Contains("\"the list of databases was NOT read\"", scanner);
+        var source = Read("src/Conduit.Connectors.SqlDiscovery/SqlDiscoverySource.cs");
+        Assert.Contains("if (facts.DatabasesJson is not null)", source);
+        Assert.DoesNotContain("[\"sqlDatabasesJson\"] = facts.DatabasesJson,", source);   // not unconditionally, in the initialiser
+
+        var json = JsonSerializer.Serialize(SqlScanReport.VisibilityJsonObject(
+            new ScanVisibility("EXAMPLE\\scan", false, false, SizesRead: false, BackupsRead: false, DatabasesOpened: 0, Array.Empty<string>()) { DatabasesRead = false }));
+        using var doc = JsonDocument.Parse(json);
+        Assert.False(doc.RootElement.GetProperty("databasesRead").GetBoolean());
+    }
+
+    [Fact]
     public void The_scanner_never_writes_an_unread_size_as_zero_and_always_sends_the_principals_report()
     {
         var scanner = Read("src/Conduit.Connectors.SqlDiscovery/SqlServerScanner.cs");

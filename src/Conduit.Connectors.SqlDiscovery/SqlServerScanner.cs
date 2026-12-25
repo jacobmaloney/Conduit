@@ -59,7 +59,9 @@ internal sealed class SqlServerFacts
     public DateTime? LastUserActivityUtc { get; init; }
     /// <summary>User sessions open at scan time (sys.dm_exec_sessions is_user_process=1). Null if unavailable.</summary>
     public int? ActiveUserSessions { get; init; }
-    public string DatabasesJson { get; init; } = "[]";
+    /// <summary>Null when the list of databases could not be read: a list that was not read is not an empty list.</summary>
+    public string? DatabasesJson { get; init; }
+    public bool DatabasesRead { get; init; }
     public int DatabaseCount { get; init; }
     /// <summary>Null when login collection is disabled or the query failed.</summary>
     public string? LoginsJson { get; init; }
@@ -190,7 +192,7 @@ internal static class SqlServerScanner
             return new ScanOutcome
             {
                 Status = ScanStatus.Success,
-                Message = $"{facts.Edition} {facts.ProductVersion}, {(facts.CpuCount?.ToString(CultureInfo.InvariantCulture) ?? "?")} cores, {(facts.MemoryGb?.ToString(CultureInfo.InvariantCulture) ?? "?")} GB, {facts.DatabaseCount} database(s)",
+                Message = $"{facts.Edition} {facts.ProductVersion}, {(facts.CpuCount?.ToString(CultureInfo.InvariantCulture) ?? "?")} cores, {(facts.MemoryGb?.ToString(CultureInfo.InvariantCulture) ?? "?")} GB, {(facts.DatabasesRead ? string.Concat(facts.DatabaseCount.ToString(CultureInfo.InvariantCulture), " database(s)") : "the list of databases was NOT read")}",
                 DurationMs = sw.ElapsedMilliseconds,
                 Facts = facts,
                 Endpoint = endpoint
@@ -425,6 +427,9 @@ SELECT (SELECT DATEADD(minute, DATEDIFF(minute, GETDATE(), GETUTCDATE()), MAX(v)
 
         var databases = new List<ScannedDatabase>();
         var dbCount = 0;
+        // SCAN-DATABASES-NOT-READ-01: seen on the lab, a scan whose database query timed out behind other work on
+        // the server reported "0 database(s)" as a success and sent an empty list, which reads as every database gone.
+        var databasesRead = false;
         try
         {
             const string dbSql = @"
@@ -455,8 +460,9 @@ ORDER BY d.name;";
                     State = reader.IsDBNull(3) ? string.Empty : reader.GetString(3)
                 });
             }
+            databasesRead = true;
         }
-        catch (SqlException) { /* database inventory is best-effort */ }
+        catch (SqlException) { databases.Clear(); dbCount = 0; /* not read: said so below, never sent as an empty list */ }
 
         // SQL-SERVER-PAGE-01: sizes the file catalog withheld, from the server's own counters (VIEW SERVER STATE is enough).
         if (databases.Any(d => d.SizeGb is null))
@@ -546,7 +552,7 @@ ORDER BY name;";
         // Deeper governance signal — gated on the same CollectLogins toggle (the
         // "read principals" opt-in). Best-effort and bounded; a failure here never
         // fails the scan, it just leaves PrincipalsJson null.
-        string? principalsJson = collectLogins ? await ReadPrincipalsAsync(conn, sizesRead, backupsRead, ct) : null;
+        string? principalsJson = collectLogins ? await ReadPrincipalsAsync(conn, databasesRead, sizesRead, backupsRead, ct) : null;
 
         return new SqlServerFacts
         {
@@ -568,7 +574,8 @@ ORDER BY name;";
             CpuSampleMinutes = cpuSamples,
             LastUserActivityUtc = lastActivity,
             ActiveUserSessions = activeSessions,
-            DatabasesJson = SqlScanReport.DatabasesJson(databases),
+            DatabasesJson = databasesRead ? SqlScanReport.DatabasesJson(databases) : null,
+            DatabasesRead = databasesRead,
             DatabaseCount = dbCount,
             LoginsJson = loginsJson,
             LoginCount = loginCount,
@@ -586,7 +593,7 @@ ORDER BY name;";
     /// rest. Database scope is set with USE [name] using a server-side QUOTENAME-
     /// equivalent (']' doubled) — never raw concatenation of untrusted text.
     /// </summary>
-    private static async Task<string?> ReadPrincipalsAsync(SqlConnection conn, bool sizesRead, bool backupsRead, CancellationToken ct)
+    private static async Task<string?> ReadPrincipalsAsync(SqlConnection conn, bool databasesRead, bool sizesRead, bool backupsRead, CancellationToken ct)
     {
         // Bounds so a sprawling estate can't produce an unbounded attribute blob.
         const int MaxServerRows = 500;
@@ -753,7 +760,7 @@ WHERE dp.name = 'guest' AND dperm.permission_name = 'CONNECT' AND dperm.state_de
             guestEnabledDatabases = guestEnabledDbs,
             sysadmins,
             visibility = SqlScanReport.VisibilityJsonObject(
-                new ScanVisibility(scanLogin, isSysadmin, seesEveryLogin, sizesRead, backupsRead, opened, notOpened))
+                new ScanVisibility(scanLogin, isSysadmin, seesEveryLogin, sizesRead, backupsRead, opened, notOpened) { DatabasesRead = databasesRead })
         });
     }
 

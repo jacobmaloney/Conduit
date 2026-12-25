@@ -28,7 +28,11 @@ internal sealed record ScanVisibility(
     bool SizesRead,
     bool BackupsRead,
     int DatabasesOpened,
-    IReadOnlyList<string> DatabasesNotOpened);
+    IReadOnlyList<string> DatabasesNotOpened)
+{
+    /// <summary>False when the list of databases itself could not be read (SCAN-DATABASES-NOT-READ-01).</summary>
+    public bool DatabasesRead { get; init; } = true;
+}
 
 /// <summary>
 /// SQL-SERVER-PAGE-01. Seen on a server scanned as the machine account with only VIEW SERVER STATE: every database was
@@ -89,6 +93,7 @@ internal static class SqlScanReport
     internal static object VisibilityJsonObject(ScanVisibility v) => new
     {
         scanLogin = v.ScanLogin,
+        databasesRead = v.DatabasesRead,
         isSysadmin = v.IsSysadmin,
         seesEveryLogin = v.SeesEveryLogin,
         sizesRead = v.SizesRead,
