@@ -88,7 +88,7 @@ public class LicenceRenewalMappingMigrationTests
     {
         // SERVICE-PLAN-NAMES-01: a product's service plans travel on its licence rows so IdentityCenter can name a plan id.
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m46 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 45 }));
+        var m46 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 45 }), m => m.Version == 46);
         Assert.Equal(46, m46.Version);
         Assert.Contains("'ServicePlans', 'ServicePlans'", m46.SqlScript);
         Assert.Contains("ws.ObjectClass = 'license'", m46.SqlScript);

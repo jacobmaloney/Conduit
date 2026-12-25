@@ -714,6 +714,13 @@ public sealed class EntraIDSource : IConnectorSource
                 req.QueryParameters.Select = ApplicationSelectFields;
                 if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
             }, cancellationToken),
+            // ENTRA-READ-GAPS-01: the fields before the wider read, asked for when Microsoft refuses the wider list.
+            () => client.Applications.GetAsync(req =>
+            {
+                req.QueryParameters.Top = pageSize;
+                req.QueryParameters.Select = ApplicationCoreFields;
+                if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
+            }, cancellationToken),
             r => page = r, "application", "Application.Read.All"))
             yield break;
 
@@ -750,6 +757,13 @@ public sealed class EntraIDSource : IConnectorSource
             {
                 req.QueryParameters.Top = pageSize;
                 req.QueryParameters.Select = ServicePrincipalSelectFields;
+                if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
+            }, cancellationToken),
+            // ENTRA-READ-GAPS-01: the fields before the wider read, asked for when Microsoft refuses the wider list.
+            () => client.ServicePrincipals.GetAsync(req =>
+            {
+                req.QueryParameters.Top = pageSize;
+                req.QueryParameters.Select = ServicePrincipalCoreFields;
                 if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
             }, cancellationToken),
             r => page = r, "servicePrincipal", "Application.Read.All"))
@@ -816,6 +830,13 @@ public sealed class EntraIDSource : IConnectorSource
             {
                 req.QueryParameters.Top = pageSize;
                 req.QueryParameters.Select = DeviceSelectFields;
+                if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
+            }, cancellationToken),
+            // ENTRA-READ-GAPS-01: the fields before the wider read, asked for when Microsoft refuses the wider list.
+            () => client.Devices.GetAsync(req =>
+            {
+                req.QueryParameters.Top = pageSize;
+                req.QueryParameters.Select = DeviceCoreFields;
                 if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
             }, cancellationToken),
             r => page = r, "device", "Device.Read.All"))
@@ -941,6 +962,10 @@ public sealed class EntraIDSource : IConnectorSource
             {
                 req.QueryParameters.Select = DomainSelectFields;
             }, cancellationToken),
+            () => client.Domains.GetAsync(req =>
+            {
+                req.QueryParameters.Select = DomainCoreFields;
+            }, cancellationToken),
             r => page = r, "domain", "Domain.Read.All"))
             yield break;
 
@@ -964,6 +989,28 @@ public sealed class EntraIDSource : IConnectorSource
     /// is logged at Warning with the scope hint and returns false (yield nothing);
     /// any other error propagates. Never logs token/secret material.
     /// </summary>
+    /// <summary>
+    /// ENTRA-READ-GAPS-01: the first page with the wider list of fields, and with the fields read before it when
+    /// Microsoft answers that the wider list is not valid (400). One field the directory will not give must not cost
+    /// the whole class; the run log names the class so the list can be corrected.
+    /// </summary>
+    private async Task<bool> TryFirstPageAsync<TResponse>(
+        Func<Task<TResponse?>> fetch, Func<Task<TResponse?>> fetchCoreFields, Action<TResponse?> assign,
+        string objectClass, string scopeHint)
+    {
+        try
+        {
+            return await TryFirstPageAsync(fetch, assign, objectClass, scopeHint);
+        }
+        catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (ex.ResponseStatusCode == 400)
+        {
+            var reason = $"Microsoft refused the wider list of fields for {objectClass} ({ex.Error?.Code ?? "400"}: {ex.Error?.Message ?? ex.Message}), so it is read with the fields read before";
+            _logger.LogWarning("EntraID: {Reason}", reason);
+            await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
+            return await TryFirstPageAsync(fetchCoreFields, assign, objectClass, scopeHint);
+        }
+    }
+
     private async Task<bool> TryFirstPageAsync<TResponse>(
         Func<Task<TResponse?>> fetch, Action<TResponse?> assign,
         string objectClass, string scopeHint)
@@ -1263,14 +1310,32 @@ public sealed class EntraIDSource : IConnectorSource
     // EntraCredentialMetadata). KeyCredential.Key (the cert blob),
     // PasswordCredential.SecretText and PasswordCredential.Hint (secret prefix) are
     // never read, emitted, or logged.
-    private static readonly string[] ApplicationSelectFields = new[]
+    private static readonly string[] ApplicationCoreFields = new[]
     {
         "id", "displayName", "appId", "signInAudience", "publisherDomain",
         "description", "identifierUris", "tags", "createdDateTime",
         "passwordCredentials", "keyCredentials"
     };
 
-    private static readonly string[] ServicePrincipalSelectFields = new[]
+    // ENTRA-READ-GAPS-01 (Jacob 2026-12-25: "compare to what microsoft uses"): what Microsoft documents for the class
+    // and the sync did not ask for. All readable with the permission the class already needs.
+    internal static readonly string[] ApplicationMoreFields = new[]
+    {
+        "requiredResourceAccess", "appRoles", "api", "web", "spa", "publicClient", "isFallbackPublicClient",
+        "verifiedPublisher", "notes", "serviceManagementReference", "disabledByMicrosoftStatus",
+        "groupMembershipClaims", "applicationTemplateId", "isDeviceOnlyAuthSupported", "samlMetadataUrl"
+    };
+    private static readonly string[] ApplicationSelectFields = ApplicationCoreFields.Concat(ApplicationMoreFields).ToArray();
+
+    internal static readonly string[] ServicePrincipalMoreFields = new[]
+    {
+        "appRoleAssignmentRequired", "tags", "homepage", "loginUrl", "logoutUrl", "replyUrls", "notes",
+        "notificationEmailAddresses", "preferredSingleSignOnMode", "verifiedPublisher", "disabledByMicrosoftStatus",
+        "signInAudience", "description", "alternativeNames", "applicationTemplateId", "appRoles", "oauth2PermissionScopes"
+    };
+    private static string[] ServicePrincipalSelectFields => ServicePrincipalCoreFields.Concat(ServicePrincipalMoreFields).ToArray();
+
+    private static readonly string[] ServicePrincipalCoreFields = new[]
     {
         "id", "displayName", "appId", "servicePrincipalType", "appDisplayName",
         "servicePrincipalNames", "accountEnabled",
@@ -1287,7 +1352,15 @@ public sealed class EntraIDSource : IConnectorSource
         "id", "displayName", "description", "roleTemplateId"
     };
 
-    private static readonly string[] DeviceSelectFields = new[]
+    internal static readonly string[] DeviceMoreFields = new[]
+    {
+        "deviceOwnership", "enrollmentType", "enrollmentProfileName", "deviceCategory", "profileType", "isRooted",
+        "mdmAppId", "complianceExpirationDateTime", "onPremisesSyncEnabled", "onPremisesLastSyncDateTime",
+        "systemLabels", "deviceVersion"
+    };
+    private static string[] DeviceSelectFields => DeviceCoreFields.Concat(DeviceMoreFields).ToArray();
+
+    private static readonly string[] DeviceCoreFields = new[]
     {
         "id", "displayName", "deviceId", "operatingSystem", "operatingSystemVersion",
         "trustType", "managementType", "manufacturer", "model",
@@ -1314,7 +1387,13 @@ public sealed class EntraIDSource : IConnectorSource
         "id", "clientId", "consentType", "principalId", "resourceId", "scope"
     };
 
-    private static readonly string[] DomainSelectFields = new[]
+    internal static readonly string[] DomainMoreFields = new[]
+    {
+        "availabilityStatus", "isAdminManaged", "isRoot", "passwordNotificationWindowInDays", "passwordValidityPeriodInDays", "state"
+    };
+    private static string[] DomainSelectFields => DomainCoreFields.Concat(DomainMoreFields).ToArray();
+
+    private static readonly string[] DomainCoreFields = new[]
     {
         "id", "authenticationType", "isDefault", "isVerified",
         "isInitial", "supportedServices"
@@ -1525,6 +1604,7 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["tags"] = string.Join(";", a.Tags);
         if (a.CreatedDateTime.HasValue)
             attrs["createdDateTime"] = a.CreatedDateTime.Value.ToString("o");
+        EntraReadGaps.Apply(attrs, a);
         EntraCredentialMetadata.Apply(attrs, a.PasswordCredentials, a.KeyCredentials, now);
         EntraOwnerMetadata.Apply(attrs, owners);
         return DirectoryObject("application", a.Id, attrs);
@@ -1543,6 +1623,7 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["servicePrincipalNames"] = string.Join(";", sp.ServicePrincipalNames);
         if (sp.AccountEnabled.HasValue)
             attrs["accountEnabled"] = sp.AccountEnabled.Value;
+        EntraReadGaps.Apply(attrs, sp);
         EntraCredentialMetadata.Apply(attrs, sp.PasswordCredentials, sp.KeyCredentials, now);
         EntraOwnerMetadata.Apply(attrs, owners);
         return DirectoryObject("servicePrincipal", sp.Id, attrs);
@@ -1592,6 +1673,7 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["registrationDateTime"] = d.RegistrationDateTime.Value.ToString("o");
             attrs["createdDateTime"] = d.RegistrationDateTime.Value.ToString("o");
         }
+        EntraReadGaps.Apply(attrs, d);
         EntraOwnerMetadata.Apply(attrs, owners);
         return DirectoryObject("device", d.Id, attrs);
     }
@@ -1655,6 +1737,7 @@ public sealed class EntraIDSource : IConnectorSource
         if (d.IsInitial.HasValue) attrs["isInitial"] = d.IsInitial.Value;
         if (d.SupportedServices is { Count: > 0 })
             attrs["supportedServices"] = string.Join(";", d.SupportedServices);
+        EntraReadGaps.Apply(attrs, d);
         return DirectoryObject("domain", d.Id, attrs);
     }
 

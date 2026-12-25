@@ -1808,6 +1808,90 @@ FROM   steps s
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = 'ServicePlans');"
             });
 
+            // ENTRA-READ-GAPS-01: the application, service principal, device and domain fields Microsoft documents and the
+            // sync did not read, added to existing Entra steps the same way as 43 to 46.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 47,
+                Name = "Entra steps map the newly read application, service principal, device and domain fields",
+                Description = "Adds the ENTRA-READ-GAPS-01 mappings to every existing Entra application, servicePrincipal, device and domain step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId, ws.ObjectClass
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+JOIN (VALUES
+    ('application', 'requestedPermissions', 'requestedPermissions', 1),
+    ('application', 'requestedDelegatedPermissionCount', 'requestedDelegatedPermissionCount', 2),
+    ('application', 'requestedApplicationPermissionCount', 'requestedApplicationPermissionCount', 3),
+    ('application', 'requestedResourceAppIds', 'requestedResourceAppIds', 4),
+    ('application', 'appRoleNames', 'appRoleNames', 5),
+    ('application', 'exposedScopeNames', 'exposedScopeNames', 6),
+    ('application', 'redirectUris', 'redirectUris', 7),
+    ('application', 'homePageUrl', 'homePageUrl', 8),
+    ('application', 'logoutUrl', 'logoutUrl', 9),
+    ('application', 'implicitAccessTokens', 'implicitAccessTokens', 10),
+    ('application', 'implicitIdTokens', 'implicitIdTokens', 11),
+    ('application', 'isFallbackPublicClient', 'isFallbackPublicClient', 12),
+    ('application', 'verifiedPublisherName', 'verifiedPublisherName', 13),
+    ('application', 'notes', 'notes', 14),
+    ('application', 'serviceManagementReference', 'serviceManagementReference', 15),
+    ('application', 'disabledByMicrosoftStatus', 'disabledByMicrosoftStatus', 16),
+    ('application', 'groupMembershipClaims', 'groupMembershipClaims', 17),
+    ('application', 'applicationTemplateId', 'applicationTemplateId', 18),
+    ('application', 'isDeviceOnlyAuthSupported', 'isDeviceOnlyAuthSupported', 19),
+    ('application', 'samlMetadataUrl', 'samlMetadataUrl', 20),
+    ('servicePrincipal', 'appRoleAssignmentRequired', 'appRoleAssignmentRequired', 1),
+    ('servicePrincipal', 'tags', 'Tags', 2),
+    ('servicePrincipal', 'homepage', 'homepage', 3),
+    ('servicePrincipal', 'loginUrl', 'loginUrl', 4),
+    ('servicePrincipal', 'logoutUrl', 'logoutUrl', 5),
+    ('servicePrincipal', 'replyUrls', 'replyUrls', 6),
+    ('servicePrincipal', 'notes', 'notes', 7),
+    ('servicePrincipal', 'notificationEmailAddresses', 'notificationEmailAddresses', 8),
+    ('servicePrincipal', 'preferredSingleSignOnMode', 'preferredSingleSignOnMode', 9),
+    ('servicePrincipal', 'verifiedPublisherName', 'verifiedPublisherName', 10),
+    ('servicePrincipal', 'disabledByMicrosoftStatus', 'disabledByMicrosoftStatus', 11),
+    ('servicePrincipal', 'signInAudience', 'SignInAudience', 12),
+    ('servicePrincipal', 'description', 'Description', 13),
+    ('servicePrincipal', 'alternativeNames', 'alternativeNames', 14),
+    ('servicePrincipal', 'applicationTemplateId', 'applicationTemplateId', 15),
+    ('servicePrincipal', 'appRoleNames', 'appRoleNames', 16),
+    ('servicePrincipal', 'exposedScopeNames', 'exposedScopeNames', 17),
+    ('device', 'deviceOwnership', 'deviceOwnership', 1),
+    ('device', 'enrollmentType', 'enrollmentType', 2),
+    ('device', 'enrollmentProfileName', 'enrollmentProfileName', 3),
+    ('device', 'deviceCategory', 'deviceCategory', 4),
+    ('device', 'profileType', 'profileType', 5),
+    ('device', 'isRooted', 'isRooted', 6),
+    ('device', 'mdmAppId', 'mdmAppId', 7),
+    ('device', 'complianceExpirationDateTime', 'complianceExpirationDateTime', 8),
+    ('device', 'onPremisesSyncEnabled', 'OnPremisesSyncEnabled', 9),
+    ('device', 'onPremisesLastSyncDateTime', 'onPremisesLastSyncDateTime', 10),
+    ('device', 'systemLabels', 'systemLabels', 11),
+    ('device', 'deviceVersion', 'deviceVersion', 12),
+    ('domain', 'availabilityStatus', 'availabilityStatus', 1),
+    ('domain', 'isAdminManaged', 'isAdminManaged', 2),
+    ('domain', 'isRoot', 'isRoot', 3),
+    ('domain', 'passwordNotificationWindowInDays', 'passwordNotificationWindowInDays', 4),
+    ('domain', 'passwordValidityPeriodInDays', 'passwordValidityPeriodInDays', 5),
+    ('domain', 'stateStatus', 'stateStatus', 6),
+    ('domain', 'stateOperation', 'stateOperation', 7),
+    ('domain', 'stateLastActionDateTime', 'stateLastActionDateTime', 8)
+) a(Class, Source, Sink, Ord) ON a.Class = s.ObjectClass
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

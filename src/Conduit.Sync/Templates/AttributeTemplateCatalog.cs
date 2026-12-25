@@ -882,6 +882,24 @@ public static class AttributeTemplateCatalog
             E("ownerCount", "ownerCount", false, "Integer"),
             E("ownerIds", "ownerIds"),
             E("ownerNames", "ownerNames"),
+            // ENTRA-READ-GAPS-01: documented by Microsoft and not read until 2026-12-25 (EntraReadGaps).
+            E("appRoleAssignmentRequired", "appRoleAssignmentRequired", false, "Boolean"),
+            E("tags", "Tags"),
+            E("homepage", "homepage"),
+            E("loginUrl", "loginUrl"),
+            E("logoutUrl", "logoutUrl"),
+            E("replyUrls", "replyUrls"),
+            E("notes", "notes"),
+            E("notificationEmailAddresses", "notificationEmailAddresses"),
+            E("preferredSingleSignOnMode", "preferredSingleSignOnMode"),
+            E("verifiedPublisherName", "verifiedPublisherName"),
+            E("disabledByMicrosoftStatus", "disabledByMicrosoftStatus"),
+            E("signInAudience", "SignInAudience"),
+            E("description", "Description"),
+            E("alternativeNames", "alternativeNames"),
+            E("applicationTemplateId", "applicationTemplateId"),
+            E("appRoleNames", "appRoleNames"),
+            E("exposedScopeNames", "exposedScopeNames"),
         };
         c[(Systems.EntraID, "DirectoryRole")] = new[]
         {
@@ -924,6 +942,27 @@ public static class AttributeTemplateCatalog
             E("ownerCount", "ownerCount", false, "Integer"),
             E("ownerIds", "ownerIds"),
             E("ownerNames", "ownerNames"),
+            // ENTRA-READ-GAPS-01: documented by Microsoft and not read until 2026-12-25 (EntraReadGaps).
+            E("requestedPermissions", "requestedPermissions"),
+            E("requestedDelegatedPermissionCount", "requestedDelegatedPermissionCount", false, "Integer"),
+            E("requestedApplicationPermissionCount", "requestedApplicationPermissionCount", false, "Integer"),
+            E("requestedResourceAppIds", "requestedResourceAppIds"),
+            E("appRoleNames", "appRoleNames"),
+            E("exposedScopeNames", "exposedScopeNames"),
+            E("redirectUris", "redirectUris"),
+            E("homePageUrl", "homePageUrl"),
+            E("logoutUrl", "logoutUrl"),
+            E("implicitAccessTokens", "implicitAccessTokens", false, "Boolean"),
+            E("implicitIdTokens", "implicitIdTokens", false, "Boolean"),
+            E("isFallbackPublicClient", "isFallbackPublicClient", false, "Boolean"),
+            E("verifiedPublisherName", "verifiedPublisherName"),
+            E("notes", "notes"),
+            E("serviceManagementReference", "serviceManagementReference"),
+            E("disabledByMicrosoftStatus", "disabledByMicrosoftStatus"),
+            E("groupMembershipClaims", "groupMembershipClaims"),
+            E("applicationTemplateId", "applicationTemplateId"),
+            E("isDeviceOnlyAuthSupported", "isDeviceOnlyAuthSupported", false, "Boolean"),
+            E("samlMetadataUrl", "samlMetadataUrl"),
         };
         c[(Systems.EntraID, "Device")] = new[]
         {
@@ -950,6 +989,19 @@ public static class AttributeTemplateCatalog
             E("ownerCount", "ownerCount", false, "Integer"),
             E("ownerIds", "ownerIds"),
             E("ownerNames", "ownerNames"),
+            // ENTRA-READ-GAPS-01: documented by Microsoft and not read until 2026-12-25 (EntraReadGaps).
+            E("deviceOwnership", "deviceOwnership"),
+            E("enrollmentType", "enrollmentType"),
+            E("enrollmentProfileName", "enrollmentProfileName"),
+            E("deviceCategory", "deviceCategory"),
+            E("profileType", "profileType"),
+            E("isRooted", "isRooted", false, "Boolean"),
+            E("mdmAppId", "mdmAppId"),
+            E("complianceExpirationDateTime", "complianceExpirationDateTime", false, "DateTime"),
+            E("onPremisesSyncEnabled", "OnPremisesSyncEnabled", false, "Boolean"),
+            E("onPremisesLastSyncDateTime", "onPremisesLastSyncDateTime", false, "DateTime"),
+            E("systemLabels", "systemLabels"),
+            E("deviceVersion", "deviceVersion", false, "Integer"),
         };
         c[(Systems.EntraID, "AdministrativeUnit")] = new[]
         {
@@ -991,6 +1043,15 @@ public static class AttributeTemplateCatalog
             E("isVerified", "IsVerified", false, "Boolean"),
             E("isInitial", "IsInitial", false, "Boolean"),
             E("supportedServices", "SupportedServices"),
+            // ENTRA-READ-GAPS-01: documented by Microsoft and not read until 2026-12-25 (EntraReadGaps).
+            E("availabilityStatus", "availabilityStatus"),
+            E("isAdminManaged", "isAdminManaged", false, "Boolean"),
+            E("isRoot", "isRoot", false, "Boolean"),
+            E("passwordNotificationWindowInDays", "passwordNotificationWindowInDays", false, "Integer"),
+            E("passwordValidityPeriodInDays", "passwordValidityPeriodInDays", false, "Integer"),
+            E("stateStatus", "stateStatus"),
+            E("stateOperation", "stateOperation"),
+            E("stateLastActionDateTime", "stateLastActionDateTime", false, "DateTime"),
         };
         // Per-user Microsoft 365 usage — five Graph usage reports merged by UPN
         // (Office365ActiveUserDetail spine + OneDrive/Mailbox storage + M365 apps +
