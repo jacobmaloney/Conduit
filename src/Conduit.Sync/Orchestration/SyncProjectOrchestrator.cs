@@ -298,10 +298,21 @@ public sealed class SyncProjectOrchestrator
                 .OrderBy(w => w.Ordinal)
                 .ToList();
 
+            // REMOVAL-HOLD-01: a manual run on which an administrator accepted the removal the previous run held, for
+            // exactly the classes that run held; any other class over the limit is held again.
+            IReadOnlySet<string>? acceptedClasses = null;
+            if (RemovalHold.Accepted(run.TriggeredBy))
+            {
+                acceptedClasses = RemovalHold.HeldClassesIn(await _runRepo.GetHeldLinesOfLatestRunAsync(project.Id, run.Id));
+                await Log(run.Id, "Warning", acceptedClasses.Count == 0
+                    ? $"Run started as accepting a held removal ({run.TriggeredBy}), but the previous run held nothing: nothing is accepted."
+                    : $"Run started as accepting a held removal ({run.TriggeredBy}) for: {string.Join(", ", acceptedClasses.OrderBy(c => c, StringComparer.OrdinalIgnoreCase))}.");
+            }
+
             if (workflows.Count == 0)
             {
                 await Log(run.Id, "Warning", "Project has no Workflows defined; falling back to legacy single-pass Mapping using project-level mappings + scope.");
-                var ctx = new RunContext(project, run.Id, sourceAdapter, sinkAdapter, source, sink, sourceTenant, sinkTenant, checkpoints, partition, group);
+                var ctx = new RunContext(project, run.Id, sourceAdapter, sinkAdapter, source, sink, sourceTenant, sinkTenant, checkpoints, partition, group, acceptedClasses);
                 var legacyResult = await ExecuteLegacyMappingAsync(ctx, cancellationToken);
                 totals.Add(legacyResult.Delta, true, legacyResult.WasIncremental,
                     $"Mapping pass reported {legacyResult.Delta.Failed} failure(s). See run logs for the reason.");
@@ -310,7 +321,7 @@ public sealed class SyncProjectOrchestrator
             }
             else
             {
-                var ctx = new RunContext(project, run.Id, sourceAdapter, sinkAdapter, source, sink, sourceTenant, sinkTenant, checkpoints, partition, group);
+                var ctx = new RunContext(project, run.Id, sourceAdapter, sinkAdapter, source, sink, sourceTenant, sinkTenant, checkpoints, partition, group, acceptedClasses);
 
                 foreach (var wf in workflows)
                 {
@@ -504,7 +515,8 @@ public sealed class SyncProjectOrchestrator
         Core.Models.Tenant SinkTenant,
         SyncCheckpointBuffer Checkpoints,
         SyncRunPartition? Partition = null,
-        PartitionGroupTracker? Group = null);
+        PartitionGroupTracker? Group = null,
+        IReadOnlySet<string>? AcceptedClasses = null);
 
     /// <summary>
     /// UC017-F47: what one container run of a plan contributes to delete detection across the plan. A step is armed
@@ -570,6 +582,30 @@ public sealed class SyncProjectOrchestrator
             _logger.LogWarning(ex, "Delete detection across plan {GroupId} could not finish for run {RunId}", group.GroupId, runId);
             await Log(runId, "Warning", $"Delete detection across the plan could not finish: {ex.Message}. Upsert results stand; nothing was tombstoned.");
         }
+    }
+
+    /// <summary>
+    /// REMOVAL-HOLD-01: true when this run must not report <paramref name="disappeared"/> gone, because more of the class
+    /// went unseen at once than <see cref="RemovalHold.Limit"/> allows and no administrator accepted it on this run.
+    /// <paramref name="priorCount"/> is the earlier records this read could have seen (those it did not ask for are
+    /// left out), so the limit is a share of what was looked at.
+    /// Says why in the run log either way.
+    /// </summary>
+    private async Task<bool> HoldLargeRemovalAsync(Guid run, string objectClass, IReadOnlyList<string> disappeared, int priorCount, bool accepted)
+    {
+        var percent = RemovalHold.MaxPercent(_config);
+        var limit = RemovalHold.Limit(priorCount, percent);
+        if (disappeared.Count <= limit) return false;
+        var sample = string.Join(", ", disappeared.OrderBy(id => id, StringComparer.Ordinal).Take(PartitionGroupFinalizer.SampleSize));
+        if (accepted)
+        {
+            await Log(run, "Warning",
+                $"    Tombstoning (class '{objectClass}'): {disappeared.Count} of {priorCount} earlier record(s) were not seen, over the limit of {limit} (max({PartitionGroupFinalizer.MinimumDeleteCap}, {percent}% of earlier)). An administrator accepted this held removal for this run: reporting them gone. Sample: {sample}");
+            return false;
+        }
+        await Log(run, "Error",
+            $"    Tombstoning HELD (class '{objectClass}'): {disappeared.Count} of {priorCount} earlier record(s) were not seen, over the limit of {limit} (max({PartitionGroupFinalizer.MinimumDeleteCap}, {percent}% of earlier)). Nothing was reported gone and nothing was forgotten; the comparison repeats on the next run, and records that come back are simply kept. If they really are gone, run this project by hand and accept the held removal. Sample: {sample}");
+        return true;
     }
 
     /// <summary>What a single step returns. Most steps populate only Delta.</summary>
@@ -1725,6 +1761,12 @@ public sealed class SyncProjectOrchestrator
                     // ONLY their own class registry, so a stable two-class run logs
                     // this line once per class with zero tombstones.
                     await Log(run, "Info", $"    Tombstoning (class '{objectClass}'): complete read, no disappeared records. Nothing to delete.");
+                }
+                else if (await HoldLargeRemovalAsync(run, objectClass, disappeared, priorIdsForDelete.Count - notSpokenFor,
+                             ctx.AcceptedClasses?.Contains(objectClass) == true))
+                {
+                    // REMOVAL-HOLD-01: held, not failed: but the run says it did not finish its work, so it is seen.
+                    failed++;
                 }
                 else
                 {

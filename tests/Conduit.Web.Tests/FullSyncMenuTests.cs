@@ -29,7 +29,8 @@ public class FullSyncMenuTests
 
         Assert.Contains("ResetForFullSyncAsync", repo);
         Assert.Contains("s.IncrementalCursor = NULL", repo);
-        Assert.Contains("DELETE FROM SinkRecordHashes", repo);
+        // REMOVAL-HOLD-01: the saved fingerprints are made untrusted, not deleted, so delete detection keeps its list.
+        Assert.Contains("UPDATE SinkRecordHashes SET ContentHash = '--------------------------------------------'", repo);
         Assert.Contains("SinkTenantId = @SinkTenantId", repo);
         Assert.Contains("@ObjectClass IS NULL OR ObjectClass = @ObjectClass", repo);
         Assert.Contains("using var tx = conn.BeginTransaction()", repo);

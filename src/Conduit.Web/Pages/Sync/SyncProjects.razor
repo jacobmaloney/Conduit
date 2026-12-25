@@ -24,6 +24,7 @@
 @inject ProvisioningRouteRegistrar RouteRegistrar
 @inject IServiceScopeFactory ScopeFactory
 @inject Microsoft.Extensions.Logging.ILogger<SyncProjects> Logger
+@inject AuthenticationStateProvider AuthState
 @inject Conduit.Sync.Orchestration.SyncCancellationRegistry CancellationRegistry
 @inject NavigationManager Navigation
 @inject IJSRuntime JS
@@ -585,6 +586,20 @@
                 apply the project's attribute mappings, and write <strong>to the target @TenantName(selectedProject.SinkTenantId)</strong>.
                 Group memberships are full-replaced (not delta).
             </BrandNotice>
+            @* REMOVAL-HOLD-01: the last run held back a large removal; accepting it is a deliberate choice for this one run,
+               for exactly the classes listed. *@
+            @if (heldClasses.Count > 0)
+            {
+                <BrandNotice Tone="BrandNoticeTone.Warning" Icon="fas fa-triangle-exclamation" Class="mt-3">
+                    The last run held back records it did not see, because too many of a class went unseen at once:
+                    <strong>@string.Join(", ", heldClasses)</strong>. They stay as they are until a run sees them again, or until you accept them as gone.
+                </BrandNotice>
+                <div class="icb-form-check">
+                    <input class="icb-form-checkbox" type="checkbox" id="acceptLargeRemoval" @bind="acceptLargeRemoval" />
+                    <label class="icb-form-check-label" for="acceptLargeRemoval">Accept them as gone on this run</label>
+                </div>
+                <div class="icb-form-help">Choose this only when the records really are gone from the source. Any other class that loses too many at once is held again.</div>
+            }
         </ChildContent>
         <FooterContent>
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseRunConfirmModal" disabled="@runNowInProgress">
@@ -5570,7 +5585,24 @@
     private async Task SelectThenRun(SyncProject p)
     {
         await HandleSelect(p);
+        await LoadHeldClassesAsync(p.Id);
         ShowRunConfirmModal();
+    }
+
+    /// <summary>REMOVAL-HOLD-01: the classes the project's latest run held back, for the Run dialog. Empty when it held none or they could not be read.</summary>
+    private async Task LoadHeldClassesAsync(Guid projectId)
+    {
+        acceptLargeRemoval = false;
+        try
+        {
+            heldClasses = Conduit.Sync.Orchestration.RemovalHold.HeldClassesIn(await RunRepo.GetHeldLinesOfLatestRunAsync(projectId))
+                .OrderBy(c => c, StringComparer.OrdinalIgnoreCase).ToList();
+        }
+        catch (Exception ex)
+        {
+            Logger.LogWarning(ex, "The held classes of project {ProjectId} could not be read", projectId);
+            heldClasses = new List<string>();
+        }
     }
 
     private async Task SelectThenFullSync(SyncProject p)
@@ -6591,7 +6623,11 @@
     {
         if (runNowInProgress) return;
         showRunConfirmModal = false;
+        acceptLargeRemoval = false;
     }
+
+    private bool acceptLargeRemoval;
+    private List<string> heldClasses = new();
 
     private async Task RunNowConfirmed()
     {
@@ -6599,6 +6635,11 @@
 
         var projectId = selectedProject.Id;
         var projectName = selectedProject.Name;
+        // REMOVAL-HOLD-01: read once and reset, so the choice never carries over to another run. Only offered when the
+        // last run held something; the run names who accepted.
+        var accept = acceptLargeRemoval && heldClasses.Count > 0;
+        acceptLargeRemoval = false;
+        var acceptedBy = accept ? (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name : null;
 
         // IC SystemCenter Run-Now pattern (WebPortal/Pages/Admin/SystemCenter.razor
         // RunProjectNow): close the confirm, flip the project to Running, and start
@@ -6640,7 +6681,7 @@
                 var orchestrator = scope.ServiceProvider.GetRequiredService<SyncProjectOrchestrator>();
                 // preClaimed: this page won the CAS above; the orchestrator owns
                 // the release from here on every exit path.
-                await orchestrator.ExecuteAsync(projectId, "Manual", CancellationToken.None, claimedRunId: ownerRunId);
+                await orchestrator.ExecuteAsync(projectId, accept ? Conduit.Sync.Orchestration.RemovalHold.AcceptTriggerFor(acceptedBy) : "Manual", CancellationToken.None, claimedRunId: ownerRunId);
             }
             catch (Exception ex)
             {

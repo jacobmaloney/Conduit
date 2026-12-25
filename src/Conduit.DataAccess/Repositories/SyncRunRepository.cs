@@ -162,6 +162,22 @@ public class SyncRunRepository : BaseRepository
             VALUES (@RunId, @Level, @Message, SYSUTCDATETIME());",
             new { RunId = runId, Level = level, Message = message });
 
+    /// <summary>
+    /// REMOVAL-HOLD-01: the log lines of the project's latest run other than <paramref name="exceptRunId"/> that held
+    /// a class, whatever the run's length. The sync engine reads the classes from them (RemovalHold.HeldClassesIn).
+    /// </summary>
+    public async Task<List<string>> GetHeldLinesOfLatestRunAsync(Guid projectId, Guid? exceptRunId = null)
+    {
+        var latest = (await GetByProjectAsync(projectId, 3)).FirstOrDefault(r => r.Id != exceptRunId);
+        if (latest is null) return new List<string>();
+        var rows = await QueryAsync<string>(@"
+            SELECT Message FROM SyncRunLogs
+             WHERE SyncRunId = @RunId AND Message LIKE @Like
+             ORDER BY Id ASC",
+            new { RunId = latest.Id, Like = "%Tombstoning HELD (class '%" });
+        return rows.ToList();
+    }
+
     public async Task<List<SyncRunLog>> GetLogsAsync(Guid runId, int take = 1000)
     {
         var rows = await QueryAsync<SyncRunLog>(@"

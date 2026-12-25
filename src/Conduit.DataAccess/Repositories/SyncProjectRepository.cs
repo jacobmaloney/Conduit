@@ -153,7 +153,10 @@ public class SyncProjectRepository : BaseRepository
                 -- memory under its own key, 'step:' + the step id without dashes (SyncProjectOrchestrator.HashScopeKey).
                 -- A full sync of one class cleared only the rows keyed by the class name, so a scoped step of that
                 -- class reread its 174 users and skipped all 174 as unchanged. Those keys are cleared with the class.
-                DELETE FROM SinkRecordHashes
+                -- REMOVAL-HOLD-01: cleared by making every saved fingerprint untrusted, not by deleting the rows. The
+                -- rows are also the list of earlier records delete detection compares with: deleting them made the next
+                -- run blind to every departure of the class, and ended a held removal for good without a word.
+                UPDATE SinkRecordHashes SET ContentHash = '--------------------------------------------'
                  WHERE SyncProjectId = @ProjectId
                    AND SinkTenantId = @SinkTenantId
                    AND (@ObjectClass IS NULL OR ObjectClass = @ObjectClass OR ObjectClass IS NULL
