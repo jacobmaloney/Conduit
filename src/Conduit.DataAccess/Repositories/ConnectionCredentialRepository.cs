@@ -60,6 +60,19 @@ public class ConnectionCredentialRepository : BaseRepository
             new { TenantId = tenantId, Name = credentialName });
 
     /// <summary>
+    /// CONDUIT-CREDENTIAL-EXPIRY-01: when each tenant's stored credential was last saved (the newest of its rows).
+    /// Dates only; no ciphertext is read.
+    /// </summary>
+    public virtual async Task<System.Collections.Generic.Dictionary<Guid, DateTime>> LastSavedByTenantAsync()
+    {
+        var rows = await QueryAsync<(Guid TenantId, DateTime LastSaved)>(@"
+            SELECT TenantId, MAX(LastModified) AS LastSaved
+              FROM ConnectionCredentials
+             GROUP BY TenantId");
+        return System.Linq.Enumerable.ToDictionary(rows, r => r.TenantId, r => r.LastSaved);
+    }
+
+    /// <summary>
     /// Phase 2 multi-credential UX: list every credential name stored for a
     /// tenant (no ciphertext). Used by the modal to show "existing credentials"
     /// and by the Sync Project edit form to populate the credential dropdown.

@@ -495,6 +495,9 @@ builder.Services.AddScoped<Conduit.Web.Services.FileToPeopleMapping>();
 builder.Services.AddScoped<Conduit.Web.Services.SourceSampleReader>();
 builder.Services.AddScoped<Conduit.Web.Services.ISourceCatalogStore, Conduit.Web.Services.SourceCatalogStore>();
 builder.Services.AddScoped<Conduit.Web.Services.SourceCatalogService>();
+// CONDUIT-CREDENTIAL-EXPIRY-01: connected systems with credential age and the Entra secret's end date.
+builder.Services.AddScoped<Conduit.Web.Services.IEntraSecretExpiryReader, Conduit.Web.Services.EntraSecretExpiryReader>();
+builder.Services.AddScoped<Conduit.Web.Services.ConnectedSystemStandingService>();
 builder.Services.AddScoped<Conduit.Connectors.IdentityCenter.IIdentityCenterSourceCatalogClient, Conduit.Connectors.IdentityCenter.IdentityCenterSourceCatalogClient>();
 builder.Services.AddHttpClient(Conduit.Connectors.IdentityCenter.IdentityCenterSourceCatalogClient.HttpClientName)
     .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
