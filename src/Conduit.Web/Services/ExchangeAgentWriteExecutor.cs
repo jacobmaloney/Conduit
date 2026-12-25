@@ -214,8 +214,12 @@ public static class ExchangeWriteGate
 }
 
 /// <summary>What Microsoft Entra says, now, about the mailbox's own account and about an account being given it.</summary>
-/// <remarks><paramref name="EligibleForRole"/>: the account can switch an admin role on for itself, though it holds none right now.</remarks>
-public sealed record ExchangeAccountLook(bool DirectoryFound, EntraDirectoryWriter.AccountFacts? Mailbox, EntraDirectoryWriter.OwnerFacts? Holder, bool EligibleForRole = false);
+/// <remarks>
+/// <paramref name="EligibleForRole"/>: the account can switch an admin role on for itself, though it holds none right now.
+/// <paramref name="EligibilityNotLicensed"/>: role eligibility was not read, because Entra answered that the
+/// organisation has no licence for it; nobody was taken as eligible. The caller writes that to its audit line.
+/// </remarks>
+public sealed record ExchangeAccountLook(bool DirectoryFound, EntraDirectoryWriter.AccountFacts? Mailbox, EntraDirectoryWriter.OwnerFacts? Holder, bool EligibleForRole = false, bool EligibilityNotLicensed = false);
 
 /// <summary>
 /// Whose mailbox it is. The Exchange Online app cannot read directory roles (it holds no such permission, on
@@ -273,6 +277,7 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
             if (account is null) continue;
             // From here on this IS the account's directory: any read that fails throws, and the caller refuses.
             bool eligible;
+            var notLicensed = false;
             try
             {
                 eligible = (await directory.GetRemovalFactsAsync(mailboxId, ct)).EligibleForRole;
@@ -283,9 +288,10 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
                 // read. That IS the answer: nobody there can be made eligible for a role. Any other failure of this
                 // read still throws, and the caller refuses.
                 eligible = false;
+                notLicensed = true;
             }
             var holder = holderId is null ? null : await directory.GetOwnerFactsAsync(holderId, ct);
-            return new ExchangeAccountLook(true, account, holder, eligible);
+            return new ExchangeAccountLook(true, account, holder, eligible, notLicensed);
         }
         if (unread is not null) throw new InvalidOperationException("No Microsoft Entra connection of this job server could be read for the account.", unread);
         return new ExchangeAccountLook(false, null, null);
@@ -385,6 +391,12 @@ public sealed class ExchangeAgentWriteExecutor
         try
         {
             var look = await _guard.LookAsync(mailbox, op == ExchangeWriteGate.GrantAccess ? payload.TrusteeObjectGuid : null, ct);
+            // Written whether the change then goes ahead or is refused: the log shows every time this door relied
+            // on that answer in place of the read.
+            if (look.EligibilityNotLicensed)
+                _logger.LogWarning(
+                    "AUDIT ApplyExchangeWrite {CommandId}: {Operation} on mailbox {Mailbox} through connection '{Connection}': role eligibility was not read. Microsoft Entra answered that this organisation has no licence for it, so nobody is taken as eligible.",
+                    commandId, op, mailbox, connection);
             var accountRefusal = !look.DirectoryFound ? ExchangeWriteGate.NoDirectory : ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)
                 ?? (op == ExchangeWriteGate.GrantAccess ? ExchangeWriteGate.CheckHolder(look.Holder) : null);
             if (accountRefusal is not null) return Refuse(commandId, op, mailbox, connection, asked, accountRefusal);

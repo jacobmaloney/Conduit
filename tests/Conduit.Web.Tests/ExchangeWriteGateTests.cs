@@ -341,7 +341,14 @@ public class ExchangeWriteGateTests
         // The guard asks about eligibility in the account's own directory, and one unreadable connection does not stop another.
         var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs");
         Assert.Contains("eligible = (await directory.GetRemovalFactsAsync(mailboxId, ct)).EligibleForRole;", executor);
-        Assert.Contains("return new ExchangeAccountLook(true, account, holder, eligible);", executor);
+        Assert.Contains("return new ExchangeAccountLook(true, account, holder, eligible, notLicensed);", executor);
+        // Taking the missing licence as the answer is said in the audit log, before the refusal check, so it is
+        // there whether the change goes ahead or not; and only that one catch sets it.
+        Assert.Contains("if (look.EligibilityNotLicensed)", executor);
+        Assert.Contains("role eligibility was not read. Microsoft Entra answered that this organisation has no licence for it, so nobody is taken as eligible.", executor);
+        Assert.True(executor.IndexOf("if (look.EligibilityNotLicensed)", StringComparison.Ordinal) < executor.IndexOf("var accountRefusal =", StringComparison.Ordinal));
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, "notLicensed = true;"));
+        Assert.False(new ExchangeAccountLook(true, null, null).EligibilityNotLicensed);
         Assert.Contains("ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)", executor);
         Assert.Contains("if (unread is not null) throw new InvalidOperationException(", executor);
     }
