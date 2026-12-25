@@ -543,7 +543,8 @@ public sealed class EntraDirectoryWriter
     /// <summary>What the device check needs to know about a device, read live before it is switched on or off.</summary>
     /// <remarks><paramref name="PeopleUnread"/> is true when the people registered on it could not all be listed.</remarks>
     public sealed record DeviceFacts(string? DisplayName, string? OperatingSystem, string? TrustType, bool SyncedFromOnPremises,
-        string? ProfileType, IReadOnlyList<string> PeopleIds, bool PeopleUnread, bool? Enabled = null);
+        string? ProfileType, IReadOnlyList<string> PeopleIds, bool PeopleUnread, bool? Enabled = null, bool? IsManaged = null,
+        DateTimeOffset? LastSignIn = null, bool EnrolledForSetup = false);
 
     /// <summary>
     /// ENTRA-DEVICE-SWITCH-01: the device as Entra has it now, with everyone registered as its owner or its user; null
@@ -555,7 +556,7 @@ public sealed class EntraDirectoryWriter
         try
         {
             var d = await _client.Devices[deviceObjectId].GetAsync(r => r.QueryParameters.Select =
-                new[] { "id", "displayName", "operatingSystem", "trustType", "onPremisesSyncEnabled", "profileType", "accountEnabled" }, ct);
+                new[] { "id", "displayName", "operatingSystem", "trustType", "onPremisesSyncEnabled", "profileType", "accountEnabled", "isManaged", "approximateLastSignInDateTime", "physicalIds", "mdmAppId" }, ct);
             if (d is null) return null;
             var owners = await _client.Devices[deviceObjectId].RegisteredOwners.GetAsync(r => r.QueryParameters.Select = new[] { "id" }, ct);
             var users = await _client.Devices[deviceObjectId].RegisteredUsers.GetAsync(r => r.QueryParameters.Select = new[] { "id" }, ct);
@@ -564,12 +565,27 @@ public sealed class EntraDirectoryWriter
             var unread = owners?.Value is null || users?.Value is null || owners.OdataNextLink is not null || users.OdataNextLink is not null
                 || listed.Any(id => !IsValidId(id));
             var people = listed.Where(IsValidId).Select(id => id!.ToLowerInvariant()).Distinct(StringComparer.Ordinal).ToList();
-            return new DeviceFacts(d.DisplayName, d.OperatingSystem, d.TrustType, d.OnPremisesSyncEnabled == true, d.ProfileType, people, unread, d.AccountEnabled);
+            return new DeviceFacts(d.DisplayName, d.OperatingSystem, d.TrustType, d.OnPremisesSyncEnabled == true, d.ProfileType, people, unread, d.AccountEnabled,
+                // A management app named on the record counts as managed, whatever the flag says.
+                d.IsManaged == true || !string.IsNullOrWhiteSpace(d.MdmAppId) ? true : d.IsManaged,
+                d.ApproximateLastSignInDateTime,
+                // Windows Autopilot marks a registered device with a [ZTDID] entry; deleting the record breaks that registration.
+                d.PhysicalIds?.Any(p => p is not null && p.Contains("[ZTDID]", StringComparison.OrdinalIgnoreCase)) == true);
         }
         catch (ODataError e) when (e.ResponseStatusCode == 404)
         {
             return null;
         }
+    }
+
+    /// <summary>
+    /// ENTRA-DEVICE-DELETE-01: deletes the device's record in Entra. Its BitLocker recovery keys and any local
+    /// administrator password kept on the record go with it, and Entra does not keep a deleted device.
+    /// </summary>
+    public Task DeleteDeviceAsync(string deviceObjectId, CancellationToken ct)
+    {
+        Require(deviceObjectId, "device");
+        return _client.Devices[deviceObjectId].DeleteAsync(cancellationToken: ct);
     }
 
     /// <summary>ENTRA-DEVICE-SWITCH-01: switches the device on or off in Entra. Nothing else about it is sent.</summary>
@@ -586,7 +602,8 @@ public sealed class EntraDirectoryWriter
     public static bool NoRoleEligibilityHere(ODataError e) =>
         e.ResponseStatusCode is 400 or 403 && string.Equals(e.Error?.Code, "AadPremiumLicenseRequired", StringComparison.Ordinal);
 
-    public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething);
+    /// <remarks><paramref name="EligibilityUnlicensed"/>: the eligibility read was answered by "no licence here", taken as nobody eligible.</remarks>
+    public sealed record RemovalFacts(bool EligibleForRole, bool OwnsSomething, bool EligibilityUnlicensed = false);
 
     /// <summary>
     /// ENTRA-USER-DELETE-01: the two things the account check cannot see. An account that is eligible for a role holds
@@ -597,6 +614,7 @@ public sealed class EntraDirectoryWriter
     {
         Require(userId, "account");
         bool eligibleForRole;
+        var unlicensed = false;
         try
         {
             var eligible = await _client.RoleManagement.Directory.RoleEligibilityScheduleInstances.GetAsync(r =>
@@ -611,9 +629,10 @@ public sealed class EntraDirectoryWriter
             // First live run (2026-12-24): an organisation without the licence is refused the whole read, which
             // refused every account delete and password reset there. Any other failure of this read still throws.
             eligibleForRole = false;
+            unlicensed = true;
         }
         var owned = await _client.Users[userId].OwnedObjects.GetAsync(cancellationToken: ct);
-        return new RemovalFacts(eligibleForRole, owned?.Value is { Count: > 0 });
+        return new RemovalFacts(eligibleForRole, owned?.Value is { Count: > 0 }, unlicensed);
     }
 
     public Task SetAccountEnabledAsync(string userId, bool enabled, CancellationToken ct)

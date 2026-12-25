@@ -927,7 +927,8 @@
 
     internal static string EntraChoiceLabel(EntraWriteSwitch.Dependent choice) =>
         ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords"
-        : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval) ? "Also delete groups" : "Also create accounts";
+        : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval) ? "Also delete groups"
+        : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval) ? "Also delete devices" : "Also create accounts";
 
     internal static string EntraChoiceText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
         ? string.Concat("Resetting a password is a separate choice. With it on, this job server makes a new password itself, sets it so the account must choose another at its next sign-in, and returns it sealed to the browser of whoever asked; it is kept nowhere. It never resets the password of an account that holds an admin role or can switch one on for itself, one that can be given admin roles through a group, one that owns an app or a group, or one that is synced from on-premises Active Directory, and it resets at most ",
@@ -935,6 +936,9 @@
         : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval)
         ? string.Concat("Deleting a group is a separate choice. With it on, this job server reads the group first and deletes it only when nothing is in it. It never deletes a group that can be given admin roles, one Entra fills by rule, one that assigns licences, one that is synced from on-premises Active Directory, or one with a mail address (a mailbox, a site or a team may belong to it), and it deletes at most ",
             EntraWriteGate.MaxGroupDeletesPerHour.ToString(), " groups in an hour. It does not read who may switch membership on for themselves, or what else still points at the group, such as an access policy. Microsoft Entra may not keep a deleted security group for restoring.")
+        : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval)
+        ? string.Concat("Deleting a device is a separate choice. With it on, this job server reads the device and everyone registered on it first, and deletes its record only when the device is already switched off and Microsoft Entra says nobody has signed in on it for ", EntraWriteGate.DeviceStaleDays.ToString(), " days. It never deletes a device registered to an administrator, one a device management service still manages, one registered for Windows Autopilot, one joined to an on-premises domain, or one Entra marks as a printer or shared device, and it deletes at most ",
+            EntraWriteGate.MaxDeviceDeletesPerHour.ToString(), " devices in an hour and ", EntraWriteGate.MaxDeviceDeletesPerDay.ToString(), " in a day. The device's BitLocker recovery keys and any local administrator password kept on its record are deleted with it, and Microsoft Entra does not keep a deleted device for restoring. The device itself is not erased.")
         : string.Concat("Creating an account is a separate choice. With it on, this job server makes a member account that is switched off, under a domain this organisation has verified, with a first password returned sealed to whoever asked. It gives the account no role, no group and no licence, and it creates at most ",
             EntraWriteGate.MaxCreatesPerHour.ToString(), " accounts in an hour.");
 
@@ -942,6 +946,8 @@
         ? "Whoever may reset a password in IdentityCenter can reset one, and read the new one, in every Entra tenant this job server holds a credential for."
         : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval)
         ? "Whoever may delete a group in IdentityCenter can delete an empty one in every Entra tenant this job server holds a credential for."
+        : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval)
+        ? "Whoever may delete a device in IdentityCenter can delete a switched-off, unused one, with its recovery keys, in every Entra tenant this job server holds a credential for."
         : "Whoever may create an account in IdentityCenter can create one in every Entra tenant this job server holds a credential for.";
 
     private async Task OnToggleEntraChoice(EntraWriteSwitch.Dependent choice, bool enable)

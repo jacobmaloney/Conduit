@@ -98,6 +98,8 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.CreateSwitchedOff);
         if (op == EntraWriteGate.OpDeleteGroup && !await _switch.IsOnAsync(EntraWriteSwitch.GroupRemoval))
             return (false, EntraWriteGate.GroupRemovalSwitchedOff);
+        if (op == EntraWriteGate.OpDeleteDevice && !await _switch.IsOnAsync(EntraWriteSwitch.DeviceRemoval))
+            return (false, EntraWriteGate.DeviceRemovalSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -146,7 +148,7 @@ public sealed class EntraAgentWriteExecutor
                         foreach (var person in deviceRefusal is null ? device!.PeopleIds : Array.Empty<string>())
                         {
                             var personFacts = await writer.GetAccountFactsAsync(person, ct);
-                            var eligible = personFacts is not null && (await writer.GetRemovalFactsAsync(person, ct)).EligibleForRole;
+                            var eligible = personFacts is not null && (await ReadReachAsync(writer, person, commandId, op, tenantId.Value, ct)).EligibleForRole;
                             deviceRefusal = EntraWriteGate.CheckDevicePerson(personFacts, eligible);
                             if (deviceRefusal is not null) break;
                         }
@@ -281,7 +283,7 @@ public sealed class EntraAgentWriteExecutor
                         return (false, deleteRefusal);
                     }
                     // (A) What the account check cannot see. A read that fails throws, and nothing is deleted.
-                    var removalRefusal = EntraWriteGate.CheckAccountRemoval(await writer.GetRemovalFactsAsync(target, ct));
+                    var removalRefusal = EntraWriteGate.CheckAccountRemoval(await ReadReachAsync(writer, target, commandId, op, tenantId.Value, ct));
                     if (removalRefusal is not null)
                     {
                         Audit(commandId, op, target, null, tenantId.Value, "refused: " + removalRefusal);
@@ -320,6 +322,33 @@ public sealed class EntraAgentWriteExecutor
                     Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
                     return (true, $"Deleted the Entra group [{group!.DisplayName}].");
                 }
+                case EntraWriteGate.OpDeleteDevice:
+                {
+                    // (W) ENTRA-DEVICE-DELETE-01: read the device live, then everyone registered on it. Never one that
+                    //     is still switched on, one a management service holds, one joined on-premises, or an
+                    //     administrator's. A read that fails throws, and nothing is deleted.
+                    var device = await writer.GetDeviceFactsAsync(target, ct);
+                    var deviceDeleteRefusal = EntraWriteGate.CheckDeviceDelete(device, DateTimeOffset.UtcNow);
+                    foreach (var person in deviceDeleteRefusal is null ? device!.PeopleIds : Array.Empty<string>())
+                    {
+                        var personFacts = await writer.GetAccountFactsAsync(person, ct);
+                        var eligible = personFacts is not null && (await ReadReachAsync(writer, person, commandId, op, tenantId.Value, ct)).EligibleForRole;
+                        deviceDeleteRefusal = EntraWriteGate.CheckDevicePerson(personFacts, eligible, deleting: true);
+                        if (deviceDeleteRefusal is not null) break;
+                    }
+                    // Two ceilings, the day's first: a slot of the hour is never spent on a delete the day refuses.
+                    if (deviceDeleteRefusal is null && !DeviceDeleteDayCeiling.TryTake(DateTime.UtcNow)) deviceDeleteRefusal = EntraWriteGate.DeviceDeleteDayCeilingReached;
+                    if (deviceDeleteRefusal is null && !DeviceDeleteCeiling.TryTake(DateTime.UtcNow)) deviceDeleteRefusal = EntraWriteGate.DeviceDeleteCeilingReached;
+                    if (deviceDeleteRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "device: refused: " + deviceDeleteRefusal);
+                        return (false, deviceDeleteRefusal);
+                    }
+                    Audit(commandId, op, target, null, tenantId.Value, "device: sending");
+                    await writer.DeleteDeviceAsync(target, ct);
+                    Audit(commandId, op, target, null, tenantId.Value, "device: accepted by Entra");
+                    return (true, $"Deleted the Entra device [{device!.DisplayName}].");
+                }
                 case EntraWriteGate.OpResetPassword:
                 {
                     // (W) Read the account live: never an administrator's, never one whose password a directory keeps.
@@ -332,7 +361,7 @@ public sealed class EntraAgentWriteExecutor
                     }
                     // (W) What the account check cannot see: a role it can switch on for itself, an app or a group it
                     //     owns. Whoever holds its new password holds those. A read that fails throws, and nothing is reset.
-                    var reachRefusal = EntraWriteGate.CheckPasswordResetReach(await writer.GetRemovalFactsAsync(target, ct));
+                    var reachRefusal = EntraWriteGate.CheckPasswordResetReach(await ReadReachAsync(writer, target, commandId, op, tenantId.Value, ct));
                     if (reachRefusal is not null)
                     {
                         Audit(commandId, op, target, null, tenantId.Value, "refused: " + reachRefusal);
@@ -518,6 +547,20 @@ public sealed class EntraAgentWriteExecutor
     private static readonly SlidingCeiling GroupDeleteCeiling = new(EntraWriteGate.MaxGroupDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling CreateCeiling = new(EntraWriteGate.MaxCreatesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling DeviceCeiling = new(EntraWriteGate.MaxDeviceSwitchesPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling DeviceDeleteCeiling = new(EntraWriteGate.MaxDeviceDeletesPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling DeviceDeleteDayCeiling = new(EntraWriteGate.MaxDeviceDeletesPerDay, TimeSpan.FromDays(1));
+
+    /// <summary>
+    /// What the account check cannot see, with one audit line when the eligibility half was answered by "this
+    /// organisation has no licence for role eligibility" and so taken as nobody eligible (security review 2026-12-24).
+    /// </summary>
+    private async Task<EntraDirectoryWriter.RemovalFacts> ReadReachAsync(EntraDirectoryWriter writer, string accountId, Guid commandId, string op, Guid tenantId, CancellationToken ct)
+    {
+        var reach = await writer.GetRemovalFactsAsync(accountId, ct);
+        if (reach.EligibilityUnlicensed)
+            Audit(commandId, op, accountId, null, tenantId, "role eligibility not read: no licence for it in this organisation; taken as none");
+        return reach;
+    }
 
     private void Audit(Guid commandId, string operation, string target, string? member, Guid tenantId, string outcome) =>
         _logger.LogWarning(
@@ -598,12 +641,59 @@ public static class EntraWriteGate
     /// One person registered on the device, read live. A device an administrator signs in on is not switched from
     /// here: switching it off locks that administrator out of it, and switching it on gives it back unexamined.
     /// </summary>
-    public static string? CheckDevicePerson(EntraDirectoryWriter.AccountFacts? person, bool eligibleForRole)
+    public static string? CheckDevicePerson(EntraDirectoryWriter.AccountFacts? person, bool eligibleForRole, bool deleting = false)
     {
+        var there = deleting ? "Delete it in Microsoft Entra." : "Switch it on or off in Microsoft Entra.";
         if (person is null)
-            return "ApplyEntraWrite: refused: someone registered on this device could not be read. Switch it on or off in Microsoft Entra.";
+            return "ApplyEntraWrite: refused: someone registered on this device could not be read. " + there;
         if (person.HoldsAdminRole || person.InAdminRoleGroup || eligibleForRole)
-            return "ApplyEntraWrite: refused: this device is registered to an administrator. Switch it on or off in Microsoft Entra.";
+            return "ApplyEntraWrite: refused: this device is registered to an administrator. " + there;
+        return null;
+    }
+
+    /// <summary>ENTRA-DEVICE-DELETE-01: the job server's name for deleting a device's record.</summary>
+    public const string OpDeleteDevice = "DeleteDevice";
+
+    public const int MaxDeviceDeletesPerHour = 10;
+    public const int MaxDeviceDeletesPerDay = 30;
+
+    /// <summary>
+    /// Security review 2026-12-25: the one condition IdentityCenter cannot bring about. A device is deleted only when
+    /// Entra itself says nobody has signed in on it for this many days; switching it off first is not enough, since
+    /// the same caller can do that a moment earlier.
+    /// </summary>
+    public const int DeviceStaleDays = 30;
+
+    public const string DeviceDeleteDayCeilingReached =
+        "ApplyEntraWrite: refused: this job server has deleted as many devices as it deletes in one day. Try again tomorrow, or delete the device in Microsoft Entra.";
+
+    public const string DeviceRemovalSwitchedOff =
+        "ApplyEntraWrite: this job server does not delete devices yet. An administrator switches that on in Conduit, under Configuration, General.";
+    public const string DeviceDeleteCeilingReached =
+        "ApplyEntraWrite: refused: this job server has deleted as many devices as it deletes in one hour. Try again later, or delete the device in Microsoft Entra.";
+
+    /// <summary>
+    /// ENTRA-DEVICE-DELETE-01: the live check before a device's record is deleted. Null when the people registered on
+    /// it may be read next; otherwise the refusal. A device is deleted only after it has been switched off, never
+    /// while a management service holds it, and never one that takes its state from an on-premises domain.
+    /// </summary>
+    public static string? CheckDeviceDelete(EntraDirectoryWriter.DeviceFacts? live, DateTimeOffset now)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the device was not found in Entra.";
+        if (live.SyncedFromOnPremises || string.Equals(live.TrustType?.Trim(), "ServerAd", StringComparison.OrdinalIgnoreCase))
+            return "ApplyEntraWrite: refused: this device is joined to an on-premises domain. Delete its computer account in Active Directory.";
+        if (!string.IsNullOrWhiteSpace(live.ProfileType) && !string.Equals(live.ProfileType.Trim(), "RegisteredDevice", StringComparison.OrdinalIgnoreCase))
+            return "ApplyEntraWrite: refused: this is not a person's registered device (it is a printer, a shared device or another kind). Delete it in Microsoft Entra.";
+        if (live.IsManaged == true)
+            return "ApplyEntraWrite: refused: a device management service still manages this device. Retire or delete it there first.";
+        if (live.EnrolledForSetup)
+            return "ApplyEntraWrite: refused: this device is registered for Windows Autopilot. Remove that registration first, then delete it in Microsoft Entra.";
+        if (live.LastSignIn is not { } lastSignIn || lastSignIn > now.AddDays(-DeviceStaleDays))
+            return $"ApplyEntraWrite: refused: only a device nobody has signed in on for {DeviceStaleDays} days is deleted from here, and Microsoft Entra does not say that of this one. Delete it in Microsoft Entra.";
+        if (live.Enabled != false)
+            return "ApplyEntraWrite: refused: a device that is still switched on is not deleted. Disable the device first, then delete it.";
+        if (live.PeopleUnread || live.PeopleIds.Count > MaxDevicePeople)
+            return "ApplyEntraWrite: refused: the people registered on this device could not all be read. Delete it in Microsoft Entra.";
         return null;
     }
 
@@ -1022,7 +1112,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -1092,6 +1182,8 @@ public static class EntraWriteGate
             return (null, "ApplyEntraWrite: objectGuid is not a valid id.");
         if (op == OpDeleteGroup)
             return IsGroupClass(cls) ? (p, null) : (null, $"ApplyEntraWrite: {op} applies to a group, not to '{p.ObjectClass}'.");
+        if (op == OpDeleteDevice)
+            return IsDeviceClass(cls) ? (p, null) : (null, $"ApplyEntraWrite: {op} applies to a device, not to '{p.ObjectClass}'.");
         if (op is OpAddOwner or OpRemoveOwner or OpRemoveCredential)
         {
             // ENTRA-GROUP-OWNERS-01: a group has owners too; it has no client secret.

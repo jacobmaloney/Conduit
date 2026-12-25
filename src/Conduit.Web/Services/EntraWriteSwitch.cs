@@ -57,7 +57,12 @@ public sealed class EntraWriteSwitch
         "Entra group removal", "EntraGroupRemovalSwitchedOn", "EntraGroupRemovalSwitchedOff");
 
     /// <summary>The choices added after the first three, each off until chosen and switched off with the first.</summary>
-    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval };
+    /// <summary>ENTRA-DEVICE-DELETE-01: deleting a device's record. Only one already switched off, never an administrator's.</summary>
+    public static readonly Dependent DeviceRemoval = new("EntraWrites.DeviceRemoval.Enabled",
+        "Delete a switched-off device's record in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra device removal", "EntraDeviceRemovalSwitchedOn", "EntraDeviceRemovalSwitchedOff");
+
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval };
 
     /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
     public async Task<bool> IsOnAsync(Dependent choice)

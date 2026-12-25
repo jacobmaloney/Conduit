@@ -76,7 +76,7 @@ public class EntraUserLifecycleGateTests
     {
         var source = File.ReadAllText(Path.Combine(RepoRoot(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
         var first = source.IndexOf("EntraWriteGate.CheckAccountDelete(live)", StringComparison.Ordinal);
-        var second = source.IndexOf("EntraWriteGate.CheckAccountRemoval(await writer.GetRemovalFactsAsync(target, ct))", StringComparison.Ordinal);
+        var second = source.IndexOf("EntraWriteGate.CheckAccountRemoval(await ReadReachAsync(writer, target, commandId, op, tenantId.Value, ct))", StringComparison.Ordinal);
         var ceiling = source.IndexOf("DeleteCeiling.TryTake(DateTime.UtcNow)", StringComparison.Ordinal);
         var send = source.IndexOf("await writer.DeleteUserAsync(target, ct);", StringComparison.Ordinal);
         Assert.True(first > 0 && second > first && ceiling > second && send > ceiling);
@@ -221,7 +221,7 @@ public class EntraUserLifecycleGateTests
         Assert.Contains("owns an app or a group", EntraWriteGate.CheckPasswordResetReach(new EntraDirectoryWriter.RemovalFacts(false, true)));
         Assert.Contains("could not be read", EntraWriteGate.CheckPasswordResetReach(null));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
-        var reach = executor.IndexOf("EntraWriteGate.CheckPasswordResetReach(await writer.GetRemovalFactsAsync(target, ct))", StringComparison.Ordinal);
+        var reach = executor.IndexOf("EntraWriteGate.CheckPasswordResetReach(await ReadReachAsync(writer, target, commandId, op, tenantId.Value, ct))", StringComparison.Ordinal);
         Assert.True(reach > 0 && reach < executor.IndexOf("await writer.ResetPasswordAsync(target, password, ct);", StringComparison.Ordinal));
         // 32 bytes each, but not a point on the curve: refused in the parse, before anything is changed.
         var offCurve = "\"recipientPublicKeyJwk\":{\"x\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\",\"y\":\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAE\"}";
@@ -291,7 +291,7 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
     {
-        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
         var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
         var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);
@@ -357,6 +357,8 @@ public class EntraUserLifecycleGateTests
 
     // ── ENTRA-DEVICE-SWITCH-01 ──
 
+    private static readonly DateTimeOffset Now = new(2026, 12, 25, 12, 0, 0, TimeSpan.Zero);
+
     private static EntraDirectoryWriter.DeviceFacts Device(string? os = "Windows", string? trust = "AzureAd", bool synced = false,
         string? profile = "RegisteredDevice", int people = 1, bool unread = false) =>
         new("FRONT-DESK-01", os, trust, synced, profile, Enumerable.Range(0, people).Select(i => ManagerId[..^2] + i.ToString("00")).ToList(), unread);
@@ -414,6 +416,59 @@ public class EntraUserLifecycleGateTests
         Assert.Contains("PatchAsync(new Device { AccountEnabled = enabled }", writer);
         Assert.Contains("catch (ODataError e) when (NoRoleEligibilityHere(e))", writer);
         Assert.Contains("e.ResponseStatusCode is 400 or 403 && string.Equals(e.Error?.Code, \"AadPremiumLicenseRequired\", StringComparison.Ordinal);", writer);
+    }
+
+    // ── ENTRA-DEVICE-DELETE-01 ──
+
+    [Fact]
+    public void A_devices_record_is_deleted_only_after_it_was_switched_off_and_never_a_managed_or_an_administrators_one()
+    {
+        EntraDirectoryWriter.DeviceFacts Off(string? os = "Windows", string? trust = "AzureAd", bool synced = false, string? profile = "RegisteredDevice",
+            int people = 1, bool unread = false, bool? enabled = false, bool? managed = false) =>
+            Device(os, trust, synced, profile, people, unread) with { Enabled = enabled, IsManaged = managed, LastSignIn = Now.AddDays(-45) };
+        var now = Now;
+
+        Assert.Null(EntraWriteGate.CheckDeviceDelete(Off(), now));
+        Assert.Null(EntraWriteGate.CheckDeviceDelete(Off(os: "iOS", managed: null), now));          // any operating system
+        Assert.Null(EntraWriteGate.CheckDeviceDelete(Off(people: 0), now));                          // a leaver's device has nobody on it
+        Assert.Contains("was not found", EntraWriteGate.CheckDeviceDelete(null, now));
+        Assert.Contains("still switched on", EntraWriteGate.CheckDeviceDelete(Off(enabled: true), now));
+        Assert.Contains("still switched on", EntraWriteGate.CheckDeviceDelete(Off(enabled: null), now));   // not known to be off
+        Assert.Contains("still manages this device", EntraWriteGate.CheckDeviceDelete(Off(managed: true), now));
+        Assert.Contains("Windows Autopilot", EntraWriteGate.CheckDeviceDelete(Off() with { EnrolledForSetup = true }, now));
+        Assert.Contains("on-premises domain", EntraWriteGate.CheckDeviceDelete(Off(trust: "ServerAd"), now));
+        Assert.Contains("on-premises domain", EntraWriteGate.CheckDeviceDelete(Off(synced: true), now));
+        Assert.Contains("not a person's registered device", EntraWriteGate.CheckDeviceDelete(Off(profile: "Printer"), now));
+        Assert.Contains("could not all be read", EntraWriteGate.CheckDeviceDelete(Off(unread: true), now));
+        // Security review: the one condition IdentityCenter cannot bring about. Switched off a moment ago is not stale.
+        Assert.Contains("nobody has signed in on for 30 days", EntraWriteGate.CheckDeviceDelete(Off() with { LastSignIn = now.AddDays(-29) }, now));
+        Assert.Contains("nobody has signed in on for 30 days", EntraWriteGate.CheckDeviceDelete(Off() with { LastSignIn = null }, now));
+        Assert.Null(EntraWriteGate.CheckDeviceDelete(Off() with { LastSignIn = now.AddDays(-31) }, now));
+        Assert.Contains("Delete it in Microsoft Entra", EntraWriteGate.CheckDevicePerson(Account(role: true), false, deleting: true));
+        Assert.Contains("Delete it in Microsoft Entra", EntraWriteGate.CheckDevicePerson(null, false, deleting: true));
+        Assert.Null(EntraWriteGate.CheckDevicePerson(Account(), false, deleting: true));
+
+        Assert.NotNull(EntraWriteGate.Parse(Payload("DeleteDevice", cls: "device")).Payload);
+        Assert.Contains("applies to a device, not to 'user'", Refusal(Payload("DeleteDevice")));
+        Assert.Contains("applies to a group", Refusal(Payload("DeleteGroup", cls: "device")));
+        Assert.False(EntraWriteGate.IsPrivileged(EntraWriteGate.OpDeleteDevice));
+        Assert.False(EntraWriteGate.IsAccountRemoval(EntraWriteGate.OpDeleteDevice));
+
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs"));
+        var sw = executor.IndexOf("if (op == EntraWriteGate.OpDeleteDevice && !await _switch.IsOnAsync(EntraWriteSwitch.DeviceRemoval))", StringComparison.Ordinal);
+        var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
+        var check = executor.IndexOf("EntraWriteGate.CheckDeviceDelete(device, DateTimeOffset.UtcNow)", StringComparison.Ordinal);
+        var person = executor.IndexOf("EntraWriteGate.CheckDevicePerson(personFacts, eligible, deleting: true)", StringComparison.Ordinal);
+        var day = executor.IndexOf("DeviceDeleteDayCeiling.TryTake(", StringComparison.Ordinal);
+        var ceiling = executor.IndexOf("DeviceDeleteCeiling.TryTake(", StringComparison.Ordinal);
+        var send = executor.IndexOf("await writer.DeleteDeviceAsync(target, ct);", StringComparison.Ordinal);
+        Assert.True(sw > 0 && credential > sw && check > credential && person > check && day > person && ceiling > day && send > ceiling);
+        var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
+        Assert.Contains("\"approximateLastSignInDateTime\", \"physicalIds\", \"mdmAppId\"", writer);
+        Assert.Contains("p.Contains(\"[ZTDID]\", StringComparison.OrdinalIgnoreCase)", writer);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, @"writer\.DeleteDeviceAsync\("));
+        // Every read of what the account check cannot see goes through the one that leaves an audit line.
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, @"writer\.GetRemovalFactsAsync\("));
     }
 
     // ── ENTRA-GROUP-OWNERS-01 ──
