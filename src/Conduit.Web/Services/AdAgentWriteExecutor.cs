@@ -157,6 +157,7 @@ public sealed class AdAgentWriteExecutor
     private readonly ICreationBaseDnPolicy _baseDnPolicy;
     private readonly ILogger<AdAgentWriteExecutor> _logger;
     private readonly IExchangeRecipientRunner? _exchange;
+    private readonly DirectoryExtensionAttributes? _extensionAttributes;
 
     public AdAgentWriteExecutor(
         IEnumerable<IConnectorAdapter> adapters,
@@ -164,8 +165,10 @@ public sealed class AdAgentWriteExecutor
         TenantRepository tenants,
         ICreationBaseDnPolicy baseDnPolicy,
         ILogger<AdAgentWriteExecutor> logger,
-        IExchangeRecipientRunner? exchange = null)
+        IExchangeRecipientRunner? exchange = null,
+        DirectoryExtensionAttributes? extensionAttributes = null)
     {
+        _extensionAttributes = extensionAttributes;
         _exchange = exchange;
         _adapters = adapters;
         _credentialMap = credentialMap;
@@ -1104,7 +1107,16 @@ public sealed class AdAgentWriteExecutor
         var ofClass = schema?.FirstOrDefault();
         if (ofClass is null || ofClass.Attributes.Count == 0)
             return Refuse($"ApplyObjectWrite: {op} refused: the directory's schema could not be read, so the attribute was not checked against it.");
-        return (name, rawValue, ofClass.Attributes.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase)), null);
+        var definition = ofClass.Attributes.FirstOrDefault(a => string.Equals(a.Name, name, StringComparison.OrdinalIgnoreCase));
+        // EXTENSION-NAMED-01: an attribute the directory did not ship with is changed only when it is named
+        // on this job server. With no list (none stored, or it could not be read) none is.
+        if (definition is not null)
+        {
+            var named = _extensionAttributes is null ? Array.Empty<string>() : await _extensionAttributes.ReadNamedAsync();
+            if (DirectoryAttributeWriteRule.WhyExtensionRefused(definition.Name, definition.Shipped, named) is { } notNamed)
+                return Refuse($"ApplyObjectWrite: {op} refused: '{definition.Name}' is not changed this way: {notNamed}");
+        }
+        return (name, rawValue, definition, null);
     }
 
     private async Task<(bool, string)> DoSetDirectoryAttributeAsync(

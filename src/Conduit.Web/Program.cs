@@ -655,6 +655,7 @@ builder.Services.AddScoped<Conduit.Web.Services.AwsAgentWriteExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneAgentActionExecutor>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraWriteSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneActionSwitch>();
+builder.Services.AddScoped<Conduit.Web.Services.DirectoryExtensionAttributes>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraAgentWriteExecutor>();
 // EXCHANGE-ONLINE-WRITE-01: mailbox changes from IdentityCenter, off until switched on here.
 builder.Services.AddScoped<Conduit.Web.Services.ExchangeOnlineWriteSwitch>();

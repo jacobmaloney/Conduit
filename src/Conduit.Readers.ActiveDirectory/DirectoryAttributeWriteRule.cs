@@ -126,6 +126,51 @@ public static class DirectoryAttributeWriteRule
     }
 
     /// <summary>
+    /// EXTENSION-NAMED-01: the issuers whose attributes a directory ships with. Microsoft's own arc, and the
+    /// directory standards Active Directory carries (X.500, COSINE, the inetOrgPerson and RFC 2307 sets, PKCS, and
+    /// the two single attributes entryTTL and labeledURI). Read against a real schema of 3,952 attributes on
+    /// 2026-12-25: every one fell under these.
+    /// </summary>
+    private static readonly string[] ShippedArcs =
+    {
+        "1.2.840.113556.", "2.5.", "0.9.2342.", "2.16.840.1.113730.", "1.3.6.1.1.1.", "1.2.840.113549.",
+        "1.3.6.1.4.1.1466.", "1.3.6.1.4.1.250.",
+    };
+
+    /// <summary>The arc inside Microsoft's own from which it issues identifiers to customers for their extensions.</summary>
+    private const string IssuedToCustomersArc = "1.2.840.113556.1.8000.";
+
+    /// <summary>
+    /// True when the attribute's identifier was issued by Microsoft for its own products or by a directory standard.
+    /// False for an identifier issued to a customer, any other vendor's, and one that is missing or unreadable.
+    /// </summary>
+    public static bool IsShippedIdentifier(string? attributeId)
+    {
+        var oid = string.Concat((attributeId ?? string.Empty).Trim(), ".");
+        if (oid.Length < 2 || oid.StartsWith(IssuedToCustomersArc, StringComparison.Ordinal)) return false;
+        return ShippedArcs.Any(arc => oid.StartsWith(arc, StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// EXTENSION-NAMED-01 (security review 2026-12-25): why an attribute the directory did not ship with is not
+    /// changed, or null when it may be. The blocked list knows the shipped schema; it cannot know what another
+    /// product keeps in an attribute it added (a key, a list of hosts). Such an attribute is changed only once an
+    /// administrator of the job server has named it.
+    /// </summary>
+    public static string? WhyExtensionRefused(string? name, bool shipped, IReadOnlyCollection<string> named)
+    {
+        if (shipped || name is null) return null;
+        return named.Contains(name, StringComparer.OrdinalIgnoreCase)
+            ? null
+            : "it is an extension of the directory's schema, added by your organisation or another product, and is not on this job server's list of extension attributes that may be changed. An administrator names it on the job server's Configuration page.";
+    }
+
+    /// <summary>The stored list as names: one per line or comma, only well-formed attribute names, no duplicates.</summary>
+    public static IReadOnlyList<string> ParseNamedExtensions(string? stored) =>
+        (stored ?? string.Empty).Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(IsAttributeName).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+
+    /// <summary>
     /// Why an attribute of a class is not typed, from what the directory's schema says of it, or null when it is:
     /// on the class, holding one value, kept by the directory as a stored value, and text, a whole number or yes/no.
     /// </summary>

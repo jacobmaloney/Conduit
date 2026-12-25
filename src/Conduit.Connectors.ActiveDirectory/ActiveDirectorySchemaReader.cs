@@ -47,13 +47,17 @@ public sealed class ActiveDirectorySchemaReader : IConnectorSchemaReader
             }
             var attributes = new Dictionary<string, DirectorySchemaAttribute>(StringComparer.OrdinalIgnoreCase);
             foreach (var entry in Paged(connection, schemaDn, "(objectClass=attributeSchema)",
-                         new[] { "lDAPDisplayName", "attributeSyntax", "isSingleValued", "systemFlags" }, cancellationToken))
+                         new[] { "lDAPDisplayName", "attributeSyntax", "isSingleValued", "systemFlags", "attributeID" }, cancellationToken))
             {
                 var name = First(entry, "lDAPDisplayName");
                 if (string.IsNullOrWhiteSpace(name)) continue;
                 var constructed = int.TryParse(First(entry, "systemFlags"), out var flags) && (flags & ConstructedFlag) != 0;
+                // EXTENSION-NAMED-01: by who issued the attribute's identifier. The schema's own base-schema flag was
+                // tried first and is not it: on a real directory it is absent from employeeType, roomNumber and
+                // 2,600 other attributes the directory ships with (seen 2026-12-25).
                 attributes[name] = new DirectorySchemaAttribute(name, SyntaxOf(First(entry, "attributeSyntax")),
-                    string.Equals(First(entry, "isSingleValued"), "TRUE", StringComparison.OrdinalIgnoreCase), constructed);
+                    string.Equals(First(entry, "isSingleValued"), "TRUE", StringComparison.OrdinalIgnoreCase), constructed,
+                    Shipped: Conduit.Readers.ActiveDirectory.DirectoryAttributeWriteRule.IsShippedIdentifier(First(entry, "attributeID")));
             }
             _logger.LogInformation("Directory schema read: {Classes} class(es), {Attributes} attribute(s).", classes.Count, attributes.Count);
             return (IReadOnlyList<DirectorySchemaClass>)objectClasses.Select(c => new DirectorySchemaClass(c, Resolve(classes, attributes, c))).ToList();

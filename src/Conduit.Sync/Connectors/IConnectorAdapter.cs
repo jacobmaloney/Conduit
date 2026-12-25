@@ -94,8 +94,12 @@ public interface IConnectorSchemaReader
     Task<IReadOnlyList<DirectorySchemaClass>> ReadAsync(IReadOnlyList<string> objectClasses, CancellationToken cancellationToken);
 }
 
-/// <summary>One attribute of a directory's schema: its name, its value shape, one value or many, and whether the directory computes it on read.</summary>
-public sealed record DirectorySchemaAttribute(string Name, string Syntax, bool SingleValued, bool Constructed);
+/// <summary>
+/// One attribute of a directory's schema: its name, its value shape, one value or many, and whether the directory computes it on read.
+/// <paramref name="Shipped"/> (EXTENSION-NAMED-01) is false for an attribute whose identifier was issued to a customer
+/// or by another vendor: the organisation's own extension, or another product's. True when the reader does not say.
+/// </summary>
+public sealed record DirectorySchemaAttribute(string Name, string Syntax, bool SingleValued, bool Constructed, bool Shipped = true);
 
 /// <summary>One class with every attribute the directory allows on an object of it.</summary>
 public sealed record DirectorySchemaClass(string ObjectClass, IReadOnlyList<DirectorySchemaAttribute> Attributes);
