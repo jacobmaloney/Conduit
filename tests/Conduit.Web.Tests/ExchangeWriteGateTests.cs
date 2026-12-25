@@ -135,7 +135,7 @@ public class ExchangeWriteGateTests
         Assert.Contains("if (now.Addresses.Count(a => a.StartsWith(\"SMTP:\", StringComparison.Ordinal)) != 1)", executor);
         // The whole new list is written, worked out from the list read a moment before; a no-op writes nothing.
         Assert.Contains("writer.RunAsync(ExchangeMailboxWrite.ReadOf(mailbox), ct)", executor);
-        Assert.Contains("? now   // the list already shows the change: nothing is written", executor);
+        Assert.Contains("result = now;   // the list already shows the change: nothing is written", executor);
     }
 
     [Fact]
@@ -215,7 +215,7 @@ public class ExchangeWriteGateTests
         var shell = new CountingShell();
         var guard = new NoGuard();
         // No credential store and no repositories: reaching for any of them would throw, and the message would differ.
-        var executor = new ExchangeAgentWriteExecutor(null!, null!, null!, writeSwitch, shell, guard, NullLoggerFactory.Instance);
+        var executor = new ExchangeAgentWriteExecutor(null!, null!, null!, writeSwitch, shell, guard, NullLoggerFactory.Instance, null!);
 
         var (ok, message) = await executor.ExecuteAsync(Guid.NewGuid(), Payload("GrantAccess", accessKind: "FullAccess", trustee: Holder), CancellationToken.None);
 
@@ -466,6 +466,35 @@ public class ExchangeWriteGateTests
             .Where(f => File.ReadAllText(f).Contains("SpeaksFor = "))
             .Select(Path.GetFileName).ToList();
         Assert.Equal(new[] { "ExchangeOnlineSource.cs" }, narrowers);
+    }
+
+    [Fact]
+    public void A_change_sent_to_Exchange_makes_the_next_sync_send_the_mailbox_again()
+    {
+        // The stored hash is CHAR(44): the mark must fill it exactly, and can never equal a real hash (base64 has no '-').
+        Assert.Equal(44, Conduit.DataAccess.Repositories.SinkRecordHashRepository.NotTrusted.Length);
+        Assert.DoesNotContain(Conduit.DataAccess.Repositories.SinkRecordHashRepository.NotTrusted, c => c != '-');
+
+        var repository = Source("src/Conduit.DataAccess/Repositories/SinkRecordHashRepository.cs").Replace("\r\n", "\n");
+        // Marked, never deleted: the rows are also what delete detection compares against. Scoped to the source connection.
+        Assert.Contains("UPDATE h SET ContentHash = @notTrusted\n  FROM SinkRecordHashes h\n  JOIN SyncProjects p ON p.Id = h.SyncProjectId\n WHERE p.SourceTenantId = @sourceTenantId\n   AND h.ExternalId IN @externalIds;", repository);
+
+        var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs").Replace("\r\n", "\n");
+        // Set immediately before each of the two places a change is sent, and nowhere else; acted on however the command ends.
+        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(executor, "sent = true;").Count);
+        Assert.Contains("sent = true;\n                    result = await writer.RunAsync(ExchangeMailboxWrite.AddressesOf(", executor);
+        Assert.Contains("sent = true;\n                result = await writer.RunAsync(request, ct);", executor);
+        Assert.Contains("finally\n        {\n            if (sent) await ForgetSyncedMailboxAsync(commandId, tenantId, mailbox, IsAccessChange(op));\n        }", executor);
+        // Access is kept as records of its own: a change of access marks those of this mailbox too. The dependency is required.
+        Assert.Contains("if (accessToo) await _syncMemory.MarkNotTrustedByPrefixAsync(tenantId, ExchangeOnlineMailboxWriter.SyncedAccessIdPrefixOf(mailbox));", executor);
+        Assert.Contains("private static bool IsAccessChange(string op) => op is ExchangeWriteGate.GrantAccess or ExchangeWriteGate.RemoveAccess;", executor);
+        Assert.Contains("        SinkRecordHashRepository syncMemory)", executor);
+        Assert.Equal("mailboxpermission/0a1b2c3d-0000-0000-0000-00000000000f/", Conduit.Connectors.ExchangeOnline.ExchangeOnlineMailboxWriter.SyncedAccessIdPrefixOf("0A1B2C3D-0000-0000-0000-00000000000F"));
+        Assert.Contains("AND LEFT(h.ExternalId, LEN(@idPrefix)) = @idPrefix;", repository);
+        // The mark is of the mailbox record only, and failing to mark never changes the command's outcome.
+        Assert.Contains("var id = ExchangeOnlineMailboxWriter.SyncedRecordIdOf(mailbox);", executor);
+        Assert.Equal("mailbox/0a1b2c3d-0000-0000-0000-00000000000f", Conduit.Connectors.ExchangeOnline.ExchangeOnlineMailboxWriter.SyncedRecordIdOf(" 0A1B2C3D-0000-0000-0000-00000000000F "));
+        Assert.Contains("could not be marked. A full sync of the connection re-sends it.", executor);
     }
 
     private static string ThisFile([CallerFilePath] string thisFile = "") => thisFile;

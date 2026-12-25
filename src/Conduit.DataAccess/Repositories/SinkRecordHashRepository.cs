@@ -169,6 +169,43 @@ DELETE FROM SinkRecordHashes
         return ExecuteAsync(sql, new { syncProjectId, sinkTenantId, objectClass = Canon(objectClass), externalIds });
     }
 
+    /// <summary>The value a stored hash is set to when what the sink holds may no longer be what was last sent. No real hash equals it (a real one is base64 of a SHA-256).</summary>
+    public const string NotTrusted = "--------------------------------------------";
+
+    /// <summary>
+    /// Marks the stored hash of these records as not trusted, in every project that reads from this source, so the
+    /// next run sends them again whether or not the source changed. For a record the sink was changed for outside
+    /// a sync run. The rows stay: they are also the list of known records that delete detection compares against.
+    /// Returns how many rows were marked.
+    /// </summary>
+    public Task<int> MarkNotTrustedAsync(Guid sourceTenantId, IReadOnlyCollection<string> externalIds)
+    {
+        if (externalIds.Count == 0) return Task.FromResult(0);
+        const string sql = @"
+UPDATE h SET ContentHash = @notTrusted
+  FROM SinkRecordHashes h
+  JOIN SyncProjects p ON p.Id = h.SyncProjectId
+ WHERE p.SourceTenantId = @sourceTenantId
+   AND h.ExternalId IN @externalIds;";
+        return ExecuteAsync(sql, new { sourceTenantId, externalIds, notTrusted = NotTrusted });
+    }
+
+    /// <summary>
+    /// The same mark for every record of this source whose id starts with <paramref name="idPrefix"/>: for a set of
+    /// records named by what they belong to. The prefix is matched literally.
+    /// </summary>
+    public Task<int> MarkNotTrustedByPrefixAsync(Guid sourceTenantId, string idPrefix)
+    {
+        if (string.IsNullOrWhiteSpace(idPrefix)) return Task.FromResult(0);
+        const string sql = @"
+UPDATE h SET ContentHash = @notTrusted
+  FROM SinkRecordHashes h
+  JOIN SyncProjects p ON p.Id = h.SyncProjectId
+ WHERE p.SourceTenantId = @sourceTenantId
+   AND LEFT(h.ExternalId, LEN(@idPrefix)) = @idPrefix;";
+        return ExecuteAsync(sql, new { sourceTenantId, idPrefix, notTrusted = NotTrusted });
+    }
+
     private static IEnumerable<List<KeyValuePair<string, string>>> Chunk(
         IReadOnlyCollection<KeyValuePair<string, string>> source, int size)
     {

@@ -330,6 +330,7 @@ public sealed class ExchangeAgentWriteExecutor
     private readonly ExchangeOnlineWriteSwitch _switch;
     private readonly IExchangeOnlineShell _shell;
     private readonly IExchangeAccountGuard _guard;
+    private readonly SinkRecordHashRepository _syncMemory;
     private readonly ILoggerFactory _loggers;
     private readonly ILogger<ExchangeAgentWriteExecutor> _logger;
 
@@ -340,7 +341,8 @@ public sealed class ExchangeAgentWriteExecutor
         ExchangeOnlineWriteSwitch writeSwitch,
         IExchangeOnlineShell shell,
         IExchangeAccountGuard guard,
-        ILoggerFactory loggers)
+        ILoggerFactory loggers,
+        SinkRecordHashRepository syncMemory)
     {
         _protector = protector;
         _credentialMap = credentialMap;
@@ -348,6 +350,7 @@ public sealed class ExchangeAgentWriteExecutor
         _switch = writeSwitch;
         _shell = shell;
         _guard = guard;
+        _syncMemory = syncMemory;
         _loggers = loggers;
         _logger = loggers.CreateLogger<ExchangeAgentWriteExecutor>();
     }
@@ -421,6 +424,8 @@ public sealed class ExchangeAgentWriteExecutor
         if (ExchangeWriteGate.IsHandover(op) && !HandoverCeiling.TryTake(DateTime.UtcNow))
             return Refuse(commandId, op, mailbox, connection, asked, ExchangeWriteGate.TooMany);
 
+        // Set the moment a change is sent to Exchange, whatever then comes back.
+        var sent = false;
         try
         {
             var writer = ExchangeOnlineMailboxWriter.Create(tenantId, _protector, _shell, _loggers.CreateLogger<ExchangeOnlineSource>());
@@ -437,9 +442,15 @@ public sealed class ExchangeAgentWriteExecutor
                         ExchangeWriteGate.Refused("the mailbox's address list names no single primary address as Exchange reports it, so it is not rewritten from here."));
                 var outcome = AddressListChange.Apply(now.Addresses, ExchangeWriteGate.KindOf(op), payload.Address);
                 if (outcome.Refusal is not null) return Refuse(commandId, op, mailbox, connection, asked, ExchangeWriteGate.Refused(outcome.Refusal));
-                result = outcome.NewList is null
-                    ? now   // the list already shows the change: nothing is written
-                    : await writer.RunAsync(ExchangeMailboxWrite.AddressesOf(mailbox, outcome.NewList, now.Addresses), ct);
+                if (outcome.NewList is null)
+                {
+                    result = now;   // the list already shows the change: nothing is written
+                }
+                else
+                {
+                    sent = true;
+                    result = await writer.RunAsync(ExchangeMailboxWrite.AddressesOf(mailbox, outcome.NewList, now.Addresses), ct);
+                }
             }
             else
             {
@@ -450,6 +461,7 @@ public sealed class ExchangeAgentWriteExecutor
                     ExchangeWriteGate.ClearForwarding => ExchangeMailboxWrite.NoForwardingOf(mailbox),
                     _ => ExchangeMailboxWrite.AccessOf(ExchangeWriteGate.ScriptOperationFor(op, payload.AccessKind!), mailbox, payload.TrusteeObjectGuid!)
                 };
+                sent = true;
                 result = await writer.RunAsync(request, ct);
             }
 
@@ -479,7 +491,34 @@ public sealed class ExchangeAgentWriteExecutor
             _logger.LogError(ex, "ApplyExchangeWrite {CommandId}: {Operation} on mailbox {Mailbox} failed.", commandId, op, mailbox);
             return (false, "ApplyExchangeWrite: the change failed on this job server. Its log has the reason.");
         }
+        finally
+        {
+            if (sent) await ForgetSyncedMailboxAsync(commandId, tenantId, mailbox, IsAccessChange(op));
+        }
     }
+
+    /// <summary>
+    /// Once a change has been sent to Exchange, the sync's saved fingerprint of this mailbox no longer vouches for
+    /// what IdentityCenter holds: IdentityCenter records a confirmed change itself, and an answer can be lost on
+    /// the way. Marking it makes the next sync send the mailbox again even when Exchange looks unchanged. A
+    /// failure here never changes the outcome of the command.
+    /// </summary>
+    private async Task ForgetSyncedMailboxAsync(Guid commandId, Guid tenantId, string mailbox, bool accessToo)
+    {
+        try
+        {
+            var id = ExchangeOnlineMailboxWriter.SyncedRecordIdOf(mailbox);
+            await _syncMemory.MarkNotTrustedAsync(tenantId, new[] { id });
+            // Who may use a mailbox is kept as records of its own, one per person and kind.
+            if (accessToo) await _syncMemory.MarkNotTrustedByPrefixAsync(tenantId, ExchangeOnlineMailboxWriter.SyncedAccessIdPrefixOf(mailbox));
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "ApplyExchangeWrite {CommandId}: the sync's saved fingerprint of mailbox {Mailbox} could not be marked. A full sync of the connection re-sends it.", commandId, mailbox);
+        }
+    }
+
+    private static bool IsAccessChange(string op) => op is ExchangeWriteGate.GrantAccess or ExchangeWriteGate.RemoveAccess;
 
     /// <summary>A refusal by this door: the sentence is this job server's own and is passed on whole.</summary>
     private (bool, string) Refuse(Guid commandId, string op, string mailbox, string connection, string asked, string refusal)

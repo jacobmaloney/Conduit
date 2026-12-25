@@ -247,6 +247,14 @@ public sealed class ExchangeOnlineMailboxWriter
 
     public const string NotSaid = "Exchange refused or failed the change. This job server's log has what it said.";
 
+    /// <summary>What the id of every access record of this mailbox starts with (full access, send as, send on behalf).</summary>
+    public static string SyncedAccessIdPrefixOf(string mailboxObjectId) =>
+        ExchangeOnlineMapping.SourceIdFor(ExchangeOnlineMapping.MailboxPermissionClass, mailboxObjectId.Trim().ToLowerInvariant()) + "/";
+
+    /// <summary>The id the sync gives this mailbox's own record, so a caller can name that record without knowing how ids are built.</summary>
+    public static string SyncedRecordIdOf(string mailboxObjectId) =>
+        ExchangeOnlineMapping.SourceIdFor(ExchangeOnlineMapping.MailboxClass, mailboxObjectId.Trim().ToLowerInvariant());
+
     /// <summary>
     /// A fixed sentence for every failure. What Exchange said is matched, never repeated: its own words can name
     /// another recipient (who holds an address) or something inside the organisation.
