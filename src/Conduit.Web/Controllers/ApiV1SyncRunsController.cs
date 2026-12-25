@@ -79,6 +79,8 @@ namespace Conduit.Web.Controllers
             public DateTime? LastRunAt { get; set; }
             public string? LastRunStatus { get; set; }
             public Guid? LastRunId { get; set; }
+            /// <summary>CONDUIT-PROJECT-HEALTH-01: what the last run said went wrong; null when it succeeded or said nothing.</summary>
+            public string? LastRunError { get; set; }
             public int TotalRuns { get; set; }
             public int SuccessfulRuns { get; set; }
             public int FailedRuns { get; set; }
@@ -176,6 +178,23 @@ namespace Conduit.Web.Controllers
                 SuccessfulRuns = p.SuccessfulRuns,
                 FailedRuns = p.FailedRuns,
             }).ToList();
+
+            // CONDUIT-PROJECT-HEALTH-01: the reason beside a last run that did not succeed, so a reader of the list
+            // does not have to open the run to learn why. Read only for those projects; a run that cannot be read
+            // leaves the reason out and never fails the list.
+            foreach (var dto in dtos)
+            {
+                if (dto.LastRunId is not { } lastRun || string.Equals(dto.LastRunStatus, "Succeeded", StringComparison.OrdinalIgnoreCase)) continue;
+                try
+                {
+                    var reason = (await _runs.GetByIdAsync(lastRun).ConfigureAwait(false))?.ErrorMessage;
+                    dto.LastRunError = string.IsNullOrWhiteSpace(reason) ? null : reason.Trim();
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    dto.LastRunError = null;
+                }
+            }
 
             return Ok(dtos);
         }
