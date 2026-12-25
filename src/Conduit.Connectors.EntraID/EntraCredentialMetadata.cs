@@ -14,7 +14,9 @@ namespace Conduit.Connectors.EntraID;
 /// <c>KeyCredential.Key</c> (the certificate / public-key blob),
 /// <c>PasswordCredential.SecretText</c> AND <c>PasswordCredential.Hint</c> (the first
 /// characters of the live secret) are never read, serialized or logged — Graph does
-/// not return secretText on a read, but nothing here depends on that.
+/// not return secretText on a read, but nothing here depends on that. (The one reader
+/// of a hint anywhere is <see cref="EntraSecretExpiry"/>, which compares it in memory
+/// with this job server's own stored secret and keeps neither.)
 /// </summary>
 internal static class EntraCredentialMetadata
 {

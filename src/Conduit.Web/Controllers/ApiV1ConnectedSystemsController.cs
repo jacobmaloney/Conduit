@@ -24,6 +24,8 @@ public sealed class ApiV1ConnectedSystemsController(ConnectedSystemStandingServi
     [HttpGet("connected-systems")]
     public async Task<IActionResult> List(CancellationToken ct)
     {
+        // An API token only, as the source browser's list: a signed-in browser session is not what this is for.
+        if (User.Identity?.AuthenticationType != "ApiToken") return Forbid();
         if (!tenantContext.IsAdmin)
             return StatusCode(StatusCodes.Status403Forbidden, new { error = "This list needs a token with authority over every connection." });
         return Ok(await standing.ListAsync(DateTimeOffset.UtcNow, ct));

@@ -36,9 +36,11 @@ public class ConnectedSystemStandingTests
     private sealed class Credentials : ConnectionCredentialRepository
     {
         public Credentials() : base(new DatabaseConfig()) { }
-        public override Task<Dictionary<Guid, DateTime>> LastSavedByTenantAsync() => Task.FromResult(new Dictionary<Guid, DateTime>
+        public DateTime EntraSaved { get; set; } = new(2026, 11, 2, 9, 0, 0);
+        public override Task<List<(Guid TenantId, string CredentialName, DateTime LastSaved)>> LastSavedAsync() => Task.FromResult(new List<(Guid, string, DateTime)>
         {
-            [Entra] = new DateTime(2026, 11, 2, 9, 0, 0), [OffEntra] = new DateTime(2026, 1, 1), [Files] = new DateTime(2026, 12, 1),
+            (Entra, "entraid", EntraSaved), (Entra, "another", new DateTime(2026, 12, 20)),
+            (OffEntra, "entraid", new DateTime(2026, 1, 1)), (Files, "csv", new DateTime(2026, 12, 1)), (BareEntra, "another", new DateTime(2026, 12, 2)),
         });
     }
 
@@ -49,11 +51,14 @@ public class ConnectedSystemStandingTests
         public Task<EntraSecretStanding> ReadAsync(Guid tenantId, CancellationToken cancellationToken) { Asked.Add(tenantId); return Task.FromResult(Answer()); }
     }
 
-    private static (ConnectedSystemStandingService Service, Reader Reader) Make()
+    private static (ConnectedSystemStandingService Service, Reader Reader) Make() { var made = MakeAll(); return (made.Service, made.Reader); }
+
+    private static (ConnectedSystemStandingService Service, Reader Reader, Credentials Credentials) MakeAll()
     {
         ConnectedSystemStandingService.Forget();
         var reader = new Reader();
-        return (new ConnectedSystemStandingService(new Tenants(), new Credentials(), reader), reader);
+        var credentials = new Credentials();
+        return (new ConnectedSystemStandingService(new Tenants(), credentials, reader), reader, credentials);
     }
 
     [Fact]
@@ -68,6 +73,7 @@ public class ConnectedSystemStandingTests
         var entra = rows.Single(r => r.Id == Entra);
         Assert.Equal(("Read", Now.AddDays(20), true), (entra.SecretStanding, entra.SecretExpiresAt!.Value, entra.SecretExpiryExact!.Value));
         Assert.Equal(DateTimeKind.Utc, entra.CredentialSavedAt!.Value.Kind);
+        Assert.Equal(new DateTime(2026, 11, 2, 9, 0, 0), entra.CredentialSavedAt.Value);   // the Entra credential's date, not a newer one of another name
 
         var files = rows.Single(r => r.Id == Files);
         Assert.NotNull(files.CredentialSavedAt);
@@ -75,7 +81,7 @@ public class ConnectedSystemStandingTests
 
         Assert.Null(rows.Single(r => r.Id == OffEntra).SecretStanding);      // switched off: not asked
         var bare = rows.Single(r => r.Id == BareEntra);
-        Assert.Null(bare.CredentialSavedAt);                                 // nothing stored: not asked
+        Assert.Null(bare.CredentialSavedAt);                                 // no Entra credential stored (only one of another name): not asked
         Assert.Null(bare.SecretStanding);
     }
 
@@ -100,6 +106,31 @@ public class ConnectedSystemStandingTests
     }
 
     [Fact]
+    public async Task Saving_the_credential_again_drops_the_kept_answer_and_callers_at_once_ask_Microsoft_once()
+    {
+        var (service, reader, credentials) = MakeAll();
+        await service.ListAsync(Now, CancellationToken.None);
+        credentials.EntraSaved = new DateTime(2026, 12, 25, 11, 0, 0);       // a new secret was saved
+        await service.ListAsync(Now.AddMinutes(1), CancellationToken.None);
+        Assert.Equal(2, reader.Asked.Count);
+
+        var (together, togetherReader) = Make();
+        await Task.WhenAll(Enumerable.Range(0, 20).Select(_ => Task.Run(() => together.ListAsync(Now, CancellationToken.None))));
+        Assert.Single(togetherReader.Asked);
+    }
+
+    [Fact]
+    public void A_secrets_hint_is_read_in_one_file_only()
+    {
+        var src = Path.GetFullPath(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src"));
+        var readers = Directory.EnumerateFiles(src, "*.cs", SearchOption.AllDirectories)
+            .Where(f => !f.Contains(Path.DirectorySeparatorChar + "obj" + Path.DirectorySeparatorChar) && !f.Contains(Path.DirectorySeparatorChar + "bin" + Path.DirectorySeparatorChar))
+            .Where(f => System.Text.RegularExpressions.Regex.IsMatch(string.Join("\n", File.ReadLines(f).Where(line => !line.TrimStart().StartsWith("//"))), @"\bp\.Hint\b|Credential[A-Za-z]*\.Hint\b"))
+            .Select(Path.GetFileName).ToList();
+        Assert.Equal(new[] { "EntraSecretExpiry.cs" }, readers);
+    }
+
+    [Fact]
     public void The_reported_shape_has_no_place_for_a_secret_and_the_endpoint_needs_authority_over_every_connection()
     {
         var names = string.Join(",", typeof(ConnectedSystemStanding).GetProperties().Select(p => p.Name));
@@ -107,6 +138,7 @@ public class ConnectedSystemStandingTests
 
         var controller = File.ReadAllText(Path.Combine(Path.GetDirectoryName(ThisFile())!, "..", "..", "src", "Conduit.Web", "Controllers", "ApiV1ConnectedSystemsController.cs"));
         Assert.Contains("[Authorize]", controller);
+        Assert.Contains("if (User.Identity?.AuthenticationType != \"ApiToken\") return Forbid();", controller);
         Assert.Contains("if (!tenantContext.IsAdmin)", controller);
         Assert.DoesNotContain("[HttpPost", controller);
     }

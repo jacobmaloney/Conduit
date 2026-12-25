@@ -33,19 +33,21 @@ public sealed record EntraSecretStanding(EntraSecretOutcome Outcome, DateTimeOff
 /// finds the end date of the secret in use.
 ///
 /// Which secret is in use: Entra keeps a three character hint for each secret. It is compared here, in memory,
-/// with the start of the stored secret. The stored secret, the hint and the application id never leave this
+/// with the start of the stored secret. This is the ONE place in the job server that reads a hint (a test
+/// holds that); the sync's credential metadata still never reads or stores it. This is the ONE place in the job server that reads a hint (a test
+/// holds that); the sync's credential metadata still never reads or stores it. The stored secret, the hint and the application id never leave this
 /// class: the result carries a date, a flag and a count only, and nothing is logged.
 /// </summary>
 public static class EntraSecretExpiry
 {
     public static async Task<EntraSecretStanding> ReadAsync(CredentialProtector protector, Guid tenantId, CancellationToken cancellationToken)
     {
-        var creds = await EntraIDCredentialReader.ReadAsync(protector, tenantId);
-        if (creds is null) return new(EntraSecretOutcome.NoCredential, null, false, 0);
-        var made = await EntraGraph.TryCreateClientWithAppIdAsync(protector, tenantId);
-        if (made is null) return new(EntraSecretOutcome.NoCredential, null, false, 0);
         try
         {
+            var creds = await EntraIDCredentialReader.ReadAsync(protector, tenantId);
+            if (creds is null) return new(EntraSecretOutcome.NoCredential, null, false, 0);
+            var made = await EntraGraph.TryCreateClientWithAppIdAsync(protector, tenantId);
+            if (made is null) return new(EntraSecretOutcome.NoCredential, null, false, 0);
             var app = await made.Value.Client.ApplicationsWithAppId(creds.ClientId)
                 .GetAsync(r => r.QueryParameters.Select = new[] { "id", "passwordCredentials" }, cancellationToken);
             var secrets = (app?.PasswordCredentials ?? new())

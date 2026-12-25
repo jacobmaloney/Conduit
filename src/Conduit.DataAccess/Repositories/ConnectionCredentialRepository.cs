@@ -60,16 +60,15 @@ public class ConnectionCredentialRepository : BaseRepository
             new { TenantId = tenantId, Name = credentialName });
 
     /// <summary>
-    /// CONDUIT-CREDENTIAL-EXPIRY-01: when each tenant's stored credential was last saved (the newest of its rows).
-    /// Dates only; no ciphertext is read.
+    /// CONDUIT-CREDENTIAL-EXPIRY-01: when each stored credential was last saved, by tenant and credential name.
+    /// Names and dates only; no ciphertext is read.
     /// </summary>
-    public virtual async Task<System.Collections.Generic.Dictionary<Guid, DateTime>> LastSavedByTenantAsync()
+    public virtual async Task<System.Collections.Generic.List<(Guid TenantId, string CredentialName, DateTime LastSaved)>> LastSavedAsync()
     {
-        var rows = await QueryAsync<(Guid TenantId, DateTime LastSaved)>(@"
-            SELECT TenantId, MAX(LastModified) AS LastSaved
-              FROM ConnectionCredentials
-             GROUP BY TenantId");
-        return System.Linq.Enumerable.ToDictionary(rows, r => r.TenantId, r => r.LastSaved);
+        var rows = await QueryAsync<(Guid TenantId, string CredentialName, DateTime LastSaved)>(@"
+            SELECT TenantId, CredentialName, LastModified AS LastSaved
+              FROM ConnectionCredentials");
+        return System.Linq.Enumerable.ToList(rows);
     }
 
     /// <summary>
