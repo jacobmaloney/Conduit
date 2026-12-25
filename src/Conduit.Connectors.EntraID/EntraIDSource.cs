@@ -632,20 +632,7 @@ public sealed class EntraIDSource : IConnectorSource
         GraphServiceClient client, string? filter, int pageSize,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        Microsoft.Graph.Models.UserCollectionResponse? page;
-        try
-        {
-            page = await client.Users.GetAsync(req => ConfigureUserRead(req.QueryParameters, UserSelectFields, pageSize, filter), cancellationToken);
-        }
-        catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (IsPremiumLicenseMissing(ex))
-        {
-            // ENTRA-SYNC-FIDELITY-01: without Entra ID P1/P2 Graph refuses the WHOLE user read when signInActivity
-            // is selected, so a full sync read no users at all. Read them without the last sign-in time instead.
-            const string reason = "the tenant has no Microsoft Entra ID P1 or P2 licence, so users are read without their last sign-in time";
-            _logger.LogWarning("EntraID: {Reason}", reason);
-            await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
-            page = await client.Users.GetAsync(req => ConfigureUserRead(req.QueryParameters, UserSelectFieldsWithoutSignIn, pageSize, filter), cancellationToken);
-        }
+        var page = await FirstUserPageAsync(client, pageSize, filter, cancellationToken);
 
         while (page?.Value != null)
         {
@@ -657,6 +644,52 @@ public sealed class EntraIDSource : IConnectorSource
             if (string.IsNullOrEmpty(page.OdataNextLink)) yield break;
             page = await client.Users.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: cancellationToken);
         }
+    }
+
+    /// <summary>
+    /// The first page of users. ENTRA-SYNC-FIDELITY-01: without Entra ID P1/P2 Graph refuses the WHOLE user read when
+    /// signInActivity is selected, so users are read without the last sign-in time. ENTRA-READ-GAPS-01: when Microsoft
+    /// answers that the wider list of fields is not valid (400), users are read with the fields read before it. Each
+    /// step down is said in the run log; any other refusal is not hidden.
+    /// </summary>
+    private async Task<Microsoft.Graph.Models.UserCollectionResponse?> FirstUserPageAsync(
+        GraphServiceClient client, int pageSize, string? filter, CancellationToken cancellationToken)
+    {
+        var withoutSignIn = false;
+        var coreOnly = false;
+        while (true)
+        {
+            var select = (coreOnly, withoutSignIn) switch
+            {
+                (false, false) => UserSelectFields,
+                (false, true) => UserSelectFieldsWithoutSignIn,
+                (true, false) => UserCoreFields,
+                (true, true) => UserCoreDeltaFields
+            };
+            try
+            {
+                return await client.Users.GetAsync(req => ConfigureUserRead(req.QueryParameters, select, pageSize, filter), cancellationToken);
+            }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (!withoutSignIn && IsPremiumLicenseMissing(ex))
+            {
+                const string reason = "the tenant has no Microsoft Entra ID P1 or P2 licence, so users are read without their last sign-in time";
+                _logger.LogWarning("EntraID: {Reason}", reason);
+                await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
+                withoutSignIn = true;
+            }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (!coreOnly && ex.ResponseStatusCode == 400)
+            {
+                await WiderListRefusedAsync("user", ex);
+                coreOnly = true;
+            }
+        }
+    }
+
+    private async Task WiderListRefusedAsync(string objectClass, Microsoft.Graph.Models.ODataErrors.ODataError ex)
+    {
+        var reason = $"Microsoft refused the wider list of fields for {objectClass} ({ex.Error?.Code ?? "400"}: {ex.Error?.Message ?? ex.Message}), so it is read with the fields read before";
+        _logger.LogWarning("EntraID: {Reason}", reason);
+        await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
     }
 
     private static void ConfigureUserRead(
@@ -673,12 +706,26 @@ public sealed class EntraIDSource : IConnectorSource
         GraphServiceClient client, string? filter, int pageSize,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
-        var page = await client.Groups.GetAsync(req =>
+        GroupCollectionResponse? page;
+        try
         {
-            req.QueryParameters.Top = pageSize;
-            req.QueryParameters.Select = GroupSelectFields;
-            if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
-        }, cancellationToken);
+            page = await client.Groups.GetAsync(req =>
+            {
+                req.QueryParameters.Top = pageSize;
+                req.QueryParameters.Select = GroupSelectFields;
+                if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
+            }, cancellationToken);
+        }
+        catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (ex.ResponseStatusCode == 400)
+        {
+            await WiderListRefusedAsync("group", ex);
+            page = await client.Groups.GetAsync(req =>
+            {
+                req.QueryParameters.Top = pageSize;
+                req.QueryParameters.Select = GroupCoreFields;
+                if (!string.IsNullOrWhiteSpace(filter)) req.QueryParameters.Filter = filter;
+            }, cancellationToken);
+        }
 
         var ownerState = new OwnerFetchState();
         while (page?.Value != null)
@@ -1045,10 +1092,22 @@ public sealed class EntraIDSource : IConnectorSource
         }
         else
         {
-            page = await client.Users.Delta.GetAsDeltaGetResponseAsync(req =>
+            try
             {
-                req.QueryParameters.Select = UserDeltaSelectFields;
-            }, cancellationToken);
+                page = await client.Users.Delta.GetAsDeltaGetResponseAsync(req =>
+                {
+                    req.QueryParameters.Select = UserDeltaSelectFields;
+                }, cancellationToken);
+            }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (ex.ResponseStatusCode == 400)
+            {
+                // ENTRA-READ-GAPS-01: the changes read keeps the fields read before when Microsoft refuses the wider list.
+                await WiderListRefusedAsync("user", ex);
+                page = await client.Users.Delta.GetAsDeltaGetResponseAsync(req =>
+                {
+                    req.QueryParameters.Select = UserCoreDeltaFields;
+                }, cancellationToken);
+            }
         }
 
         while (page?.Value != null)
@@ -1084,10 +1143,21 @@ public sealed class EntraIDSource : IConnectorSource
         }
         else
         {
-            page = await client.Groups.Delta.GetAsDeltaGetResponseAsync(req =>
+            try
             {
-                req.QueryParameters.Select = GroupDeltaSelectFields;
-            }, cancellationToken);
+                page = await client.Groups.Delta.GetAsDeltaGetResponseAsync(req =>
+                {
+                    req.QueryParameters.Select = GroupDeltaSelectFields;
+                }, cancellationToken);
+            }
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (ex.ResponseStatusCode == 400)
+            {
+                await WiderListRefusedAsync("group", ex);
+                page = await client.Groups.Delta.GetAsDeltaGetResponseAsync(req =>
+                {
+                    req.QueryParameters.Select = GroupCoreDeltaFields;
+                }, cancellationToken);
+            }
         }
 
         var ownerState = new OwnerFetchState();
@@ -1254,7 +1324,7 @@ public sealed class EntraIDSource : IConnectorSource
 
     // ─── converters (parity with IC GraphQueryService) ────────────────────
 
-    internal static readonly string[] UserSelectFields = new[]
+    internal static readonly string[] UserCoreFields = new[]
     {
         "id", "displayName", "userPrincipalName", "mail", "givenName", "surname",
         "department", "jobTitle", "companyName", "officeLocation",
@@ -1274,6 +1344,24 @@ public sealed class EntraIDSource : IConnectorSource
         "signInActivity"
     };
 
+    // ENTRA-READ-GAPS-01 (Jacob 2026-12-25: "compare to what microsoft uses"): what Microsoft documents for a user and
+    // the sync did not ask for, readable with User.Read.All. Left out on purpose: the profile fields Microsoft serves
+    // one person at a time (aboutMe, birthday, skills, interests, schools, pastProjects, responsibilities, mySite),
+    // employeeLeaveDateTime (it needs User-LifeCycleInfo.Read.All), mailboxSettings (it needs MailboxSettings.Read),
+    // customSecurityAttributes (it needs CustomSecAttributeAssignment.Read.All) and passwordProfile (never read).
+    internal static readonly string[] UserMoreFields = new[]
+    {
+        "otherMails", "identities", "passwordPolicies", "onPremisesLastSyncDateTime", "onPremisesDomainName",
+        "onPremisesUserPrincipalName", "onPremisesSecurityIdentifier", "securityIdentifier", "imAddresses", "ageGroup",
+        "preferredDataLocation", "externalUserStateChangeDateTime", "signInSessionsValidFromDateTime",
+        "assignedLicenses", "licenseAssignmentStates", "onPremisesProvisioningErrors", "serviceProvisioningErrors"
+    };
+
+    internal static readonly string[] UserSelectFields = UserCoreFields.Concat(UserMoreFields).ToArray();
+
+    /// <summary>The fields read before ENTRA-READ-GAPS-01 without the sign-in time: the last list a user read falls back to.</summary>
+    internal static readonly string[] UserCoreDeltaFields = UserCoreFields.Where(f => f != "signInActivity").ToArray();
+
     // ENTRA-SYNC-FIDELITY-01: the delta read is the DEFAULT read (every project is incremental), so it must
     // carry the same fields as the full read. It used to keep only 15, so every incremental run dropped phones,
     // proxy addresses, user type, usage location, the password date and the extension attributes. Proven live on
@@ -1286,7 +1374,7 @@ public sealed class EntraIDSource : IConnectorSource
     // refuses the WHOLE user read if signInActivity is selected.
     internal static readonly string[] UserSelectFieldsWithoutSignIn = UserDeltaSelectFields;
 
-    internal static readonly string[] GroupSelectFields = new[]
+    internal static readonly string[] GroupCoreFields = new[]
     {
         "id", "displayName", "description", "mail", "mailEnabled",
         "securityEnabled", "groupTypes", "createdDateTime",
@@ -1296,6 +1384,22 @@ public sealed class EntraIDSource : IConnectorSource
         "onPremisesSamAccountName", "onPremisesDistinguishedName",
         "proxyAddresses", "mailNickname"
     };
+
+    // ENTRA-READ-GAPS-01: what Microsoft documents for a group and the sync did not ask for. Left out on purpose: the
+    // ones Microsoft returns only when one group is read by itself (allowExternalSenders, autoSubscribeNewMembers,
+    // hideFromAddressLists, hideFromOutlookClients, isSubscribedByMail, unseen counts), which a list read refuses.
+    internal static readonly string[] GroupMoreFields = new[]
+    {
+        "visibility", "membershipRule", "membershipRuleProcessingState", "expirationDateTime", "renewedDateTime",
+        "classification", "onPremisesLastSyncDateTime", "onPremisesDomainName", "onPremisesNetBiosName",
+        "onPremisesSecurityIdentifier", "securityIdentifier", "preferredDataLocation", "preferredLanguage",
+        "resourceProvisioningOptions", "resourceBehaviorOptions", "assignedLicenses", "assignedLabels",
+        "onPremisesProvisioningErrors", "serviceProvisioningErrors", "theme"
+    };
+
+    internal static readonly string[] GroupSelectFields = GroupCoreFields.Concat(GroupMoreFields).ToArray();
+
+    internal static readonly string[] GroupCoreDeltaFields = GroupCoreFields.Where(f => f != "onPremisesDistinguishedName").ToArray();
 
     // ENTRA-SYNC-FIDELITY-01: same fields as the full group read, so an incremental run keeps groupTypes,
     // createdDateTime and proxyAddresses. Proven live on 2026-12-20: /groups/delta rejects only
@@ -1499,6 +1603,7 @@ public sealed class EntraIDSource : IConnectorSource
             for (var i = 0; i < values.Length; i++)
                 Set(attrs, "extensionAttribute" + (i + 1).ToString(CultureInfo.InvariantCulture), values[i]);
         }
+        EntraReadGaps.Apply(attrs, u);
 
         return new ConnectorObject
         {
@@ -1562,6 +1667,7 @@ public sealed class EntraIDSource : IConnectorSource
             attrs["whenCreated"] = g.CreatedDateTime.Value.ToString("o");
         if (memberIds.Count > 0)
             attrs["members"] = memberIds;
+        EntraReadGaps.Apply(attrs, g);
         EntraOwnerMetadata.Apply(attrs, owners);
 
         return new ConnectorObject

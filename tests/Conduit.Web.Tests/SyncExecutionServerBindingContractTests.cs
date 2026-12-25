@@ -36,10 +36,10 @@ public class SyncExecutionServerBindingContractTests
         Assert.Equal(37, m37.Version);
         Assert.Contains("IF COL_LENGTH('dbo.SyncProjects','IdentityCenterDefinitionFingerprint') IS NULL", m37.SqlScript);
         Assert.Contains("ADD [IdentityCenterDefinitionFingerprint] NVARCHAR(64) NULL;", m37.SqlScript);
-        Assert.Empty(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 47 }));
+        Assert.Empty(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 48 }));
         var all = migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 0 });
         Assert.Equal(all.Count, all.Select(m => m.Version).Distinct().Count());
-        Assert.Equal(47, all.Max(m => m.Version));
+        Assert.Equal(48, all.Max(m => m.Version));
     }
 
     [Fact]

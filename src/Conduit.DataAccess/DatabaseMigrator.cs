@@ -1892,6 +1892,77 @@ JOIN (VALUES
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
             });
 
+            // ENTRA-READ-GAPS-01, users and groups: the fields Microsoft documents and the sync did not read, added to
+            // existing Entra user and group steps the same way as 47.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 48,
+                Name = "Entra user and group steps map the newly read fields",
+                Description = "Adds the ENTRA-READ-GAPS-01 mappings to every existing Entra user and group step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId, ws.ObjectClass
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+JOIN (VALUES
+    ('user', 'otherMails', 'otherMails', 1),
+    ('user', 'signInIdentities', 'signInIdentities', 2),
+    ('user', 'identityIssuers', 'identityIssuers', 3),
+    ('user', 'passwordPolicies', 'passwordPolicies', 4),
+    ('user', 'passwordNeverExpires', 'passwordNeverExpires', 5),
+    ('user', 'strongPasswordDisabled', 'strongPasswordDisabled', 6),
+    ('user', 'onPremisesLastSyncDateTime', 'onPremisesLastSyncDateTime', 7),
+    ('user', 'onPremisesDomainName', 'onPremisesDomainName', 8),
+    ('user', 'onPremisesUserPrincipalName', 'onPremisesUserPrincipalName', 9),
+    ('user', 'onPremisesSecurityIdentifier', 'onPremisesSecurityIdentifier', 10),
+    ('user', 'securityIdentifier', 'securityIdentifier', 11),
+    ('user', 'imAddresses', 'imAddresses', 12),
+    ('user', 'ageGroup', 'ageGroup', 13),
+    ('user', 'preferredDataLocation', 'preferredDataLocation', 14),
+    ('user', 'externalUserStateChangeDateTime', 'externalUserStateChangeDateTime', 15),
+    ('user', 'signInSessionsValidFromDateTime', 'signInSessionsValidFromDateTime', 16),
+    ('user', 'assignedLicenseCount', 'assignedLicenseCount', 17),
+    ('user', 'assignedLicenseSkuIds', 'assignedLicenseSkuIds', 18),
+    ('user', 'licenseAssignedByGroupCount', 'licenseAssignedByGroupCount', 19),
+    ('user', 'licenseErrorCount', 'licenseErrorCount', 20),
+    ('user', 'licenseErrors', 'licenseErrors', 21),
+    ('user', 'onPremisesProvisioningErrorCount', 'onPremisesProvisioningErrorCount', 22),
+    ('user', 'serviceProvisioningErrorCount', 'serviceProvisioningErrorCount', 23),
+    ('group', 'visibility', 'visibility', 1),
+    ('group', 'membershipRule', 'membershipRule', 2),
+    ('group', 'membershipRuleProcessingState', 'membershipRuleProcessingState', 3),
+    ('group', 'expirationDateTime', 'expirationDateTime', 4),
+    ('group', 'renewedDateTime', 'renewedDateTime', 5),
+    ('group', 'classification', 'classification', 6),
+    ('group', 'onPremisesLastSyncDateTime', 'onPremisesLastSyncDateTime', 7),
+    ('group', 'onPremisesDomainName', 'onPremisesDomainName', 8),
+    ('group', 'onPremisesNetBiosName', 'onPremisesNetBiosName', 9),
+    ('group', 'onPremisesSecurityIdentifier', 'onPremisesSecurityIdentifier', 10),
+    ('group', 'securityIdentifier', 'securityIdentifier', 11),
+    ('group', 'preferredDataLocation', 'preferredDataLocation', 12),
+    ('group', 'preferredLanguage', 'preferredLanguage', 13),
+    ('group', 'resourceProvisioningOptions', 'resourceProvisioningOptions', 14),
+    ('group', 'resourceBehaviorOptions', 'resourceBehaviorOptions', 15),
+    ('group', 'assignedLicenseCount', 'assignedLicenseCount', 16),
+    ('group', 'assignedLicenseSkuIds', 'assignedLicenseSkuIds', 17),
+    ('group', 'sensitivityLabels', 'sensitivityLabels', 18),
+    ('group', 'onPremisesProvisioningErrorCount', 'onPremisesProvisioningErrorCount', 19),
+    ('group', 'serviceProvisioningErrorCount', 'serviceProvisioningErrorCount', 20),
+    ('group', 'theme', 'theme', 21)
+) a(Class, Source, Sink, Ord) ON a.Class = s.ObjectClass
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

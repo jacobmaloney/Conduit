@@ -34,6 +34,22 @@ internal static class EntraReadGaps
             "mdmAppId", "complianceExpirationDateTime", "onPremisesSyncEnabled", "onPremisesLastSyncDateTime",
             "systemLabels", "deviceVersion"
         },
+        ["user"] = new[]
+        {
+            "otherMails", "signInIdentities", "identityIssuers", "passwordPolicies", "passwordNeverExpires", "strongPasswordDisabled",
+            "onPremisesLastSyncDateTime", "onPremisesDomainName", "onPremisesUserPrincipalName", "onPremisesSecurityIdentifier",
+            "securityIdentifier", "imAddresses", "ageGroup", "preferredDataLocation", "externalUserStateChangeDateTime",
+            "signInSessionsValidFromDateTime", "assignedLicenseCount", "assignedLicenseSkuIds", "licenseAssignedByGroupCount",
+            "licenseErrorCount", "licenseErrors", "onPremisesProvisioningErrorCount", "serviceProvisioningErrorCount"
+        },
+        ["group"] = new[]
+        {
+            "visibility", "membershipRule", "membershipRuleProcessingState", "expirationDateTime", "renewedDateTime",
+            "classification", "onPremisesLastSyncDateTime", "onPremisesDomainName", "onPremisesNetBiosName",
+            "onPremisesSecurityIdentifier", "securityIdentifier", "preferredDataLocation", "preferredLanguage",
+            "resourceProvisioningOptions", "resourceBehaviorOptions", "assignedLicenseCount", "assignedLicenseSkuIds",
+            "sensitivityLabels", "onPremisesProvisioningErrorCount", "serviceProvisioningErrorCount", "theme"
+        },
         ["domain"] = new[]
         {
             "availabilityStatus", "isAdminManaged", "isRoot", "passwordNotificationWindowInDays", "passwordValidityPeriodInDays",
@@ -116,6 +132,75 @@ internal static class EntraReadGaps
         if (d.DeviceVersion.HasValue) attrs["deviceVersion"] = d.DeviceVersion.Value;
     }
 
+    internal static void Apply(Dictionary<string, object?> attrs, User u)
+    {
+        Join(attrs, "otherMails", u.OtherMails);
+        if (u.Identities is { Count: > 0 } identities)
+        {
+            // How the person signs in: their own organisation's name, or an email, phone or federated identity.
+            Join(attrs, "signInIdentities", identities.Select(i => string.Concat(i.SignInType, " at ", i.Issuer, ": ", i.IssuerAssignedId)));
+            Join(attrs, "identityIssuers", identities.Select(i => i.Issuer));
+        }
+        if (!string.IsNullOrWhiteSpace(u.PasswordPolicies))
+        {
+            attrs["passwordPolicies"] = u.PasswordPolicies.Trim();
+            attrs["passwordNeverExpires"] = u.PasswordPolicies.Contains("DisablePasswordExpiration", StringComparison.OrdinalIgnoreCase);
+            attrs["strongPasswordDisabled"] = u.PasswordPolicies.Contains("DisableStrongPassword", StringComparison.OrdinalIgnoreCase);
+        }
+        When(attrs, "onPremisesLastSyncDateTime", u.OnPremisesLastSyncDateTime);
+        Text(attrs, "onPremisesDomainName", u.OnPremisesDomainName);
+        Text(attrs, "onPremisesUserPrincipalName", u.OnPremisesUserPrincipalName);
+        Text(attrs, "onPremisesSecurityIdentifier", u.OnPremisesSecurityIdentifier);
+        Text(attrs, "securityIdentifier", u.SecurityIdentifier);
+        Join(attrs, "imAddresses", u.ImAddresses);
+        Text(attrs, "ageGroup", u.AgeGroup);
+        Text(attrs, "preferredDataLocation", u.PreferredDataLocation);
+        When(attrs, "externalUserStateChangeDateTime", u.ExternalUserStateChangeDateTime);
+        When(attrs, "signInSessionsValidFromDateTime", u.SignInSessionsValidFromDateTime);
+        Licences(attrs, u.AssignedLicenses);
+        if (u.LicenseAssignmentStates is { } states)
+        {
+            attrs["licenseAssignedByGroupCount"] = states.Count(s => !string.IsNullOrWhiteSpace(s.AssignedByGroup));
+            var errors = states.Where(s => !string.IsNullOrWhiteSpace(s.Error) && !string.Equals(s.Error, "None", StringComparison.OrdinalIgnoreCase)).ToList();
+            attrs["licenseErrorCount"] = errors.Count;
+            Join(attrs, "licenseErrors", errors.Select(s => s.Error));
+        }
+        if (u.OnPremisesProvisioningErrors is { } onPremisesErrors) attrs["onPremisesProvisioningErrorCount"] = onPremisesErrors.Count;
+        if (u.ServiceProvisioningErrors is { } serviceErrors) attrs["serviceProvisioningErrorCount"] = serviceErrors.Count;
+    }
+
+    internal static void Apply(Dictionary<string, object?> attrs, Group g)
+    {
+        Text(attrs, "visibility", g.Visibility);
+        Text(attrs, "membershipRule", g.MembershipRule);
+        Text(attrs, "membershipRuleProcessingState", g.MembershipRuleProcessingState);
+        When(attrs, "expirationDateTime", g.ExpirationDateTime);
+        When(attrs, "renewedDateTime", g.RenewedDateTime);
+        Text(attrs, "classification", g.Classification);
+        When(attrs, "onPremisesLastSyncDateTime", g.OnPremisesLastSyncDateTime);
+        Text(attrs, "onPremisesDomainName", g.OnPremisesDomainName);
+        Text(attrs, "onPremisesNetBiosName", g.OnPremisesNetBiosName);
+        Text(attrs, "onPremisesSecurityIdentifier", g.OnPremisesSecurityIdentifier);
+        Text(attrs, "securityIdentifier", g.SecurityIdentifier);
+        Text(attrs, "preferredDataLocation", g.PreferredDataLocation);
+        Text(attrs, "preferredLanguage", g.PreferredLanguage);
+        Join(attrs, "resourceProvisioningOptions", Strings(g.AdditionalData, "resourceProvisioningOptions"));   // beside the SDK model
+        Join(attrs, "resourceBehaviorOptions", Strings(g.AdditionalData, "resourceBehaviorOptions"));
+        Licences(attrs, g.AssignedLicenses);
+        Join(attrs, "sensitivityLabels", g.AssignedLabels?.Select(l => l.DisplayName ?? l.LabelId));
+        if (g.OnPremisesProvisioningErrors is { } onPremisesErrors) attrs["onPremisesProvisioningErrorCount"] = onPremisesErrors.Count;
+        if (g.ServiceProvisioningErrors is { } serviceErrors) attrs["serviceProvisioningErrorCount"] = serviceErrors.Count;
+        Text(attrs, "theme", g.Theme);
+    }
+
+    // A list that was read is said even when it is empty (0 licences); one that was not read is left out.
+    private static void Licences(Dictionary<string, object?> attrs, List<AssignedLicense>? licences)
+    {
+        if (licences is null) return;
+        attrs["assignedLicenseCount"] = licences.Count;
+        Join(attrs, "assignedLicenseSkuIds", licences.Where(l => l.SkuId.HasValue).Select(l => l.SkuId!.Value.ToString()));
+    }
+
     internal static void Apply(Dictionary<string, object?> attrs, Domain d)
     {
         Text(attrs, "availabilityStatus", d.AvailabilityStatus);
@@ -126,6 +211,21 @@ internal static class EntraReadGaps
         Text(attrs, "stateStatus", d.State?.Status);
         Text(attrs, "stateOperation", d.State?.Operation);
         When(attrs, "stateLastActionDateTime", d.State?.LastActionDateTime);
+    }
+
+    /// <summary>A list of strings Microsoft returned beside the SDK's model (an untyped array, or plain values in tests).</summary>
+    internal static IEnumerable<string?>? Strings(IDictionary<string, object>? additional, string name)
+    {
+        if (additional is null || !additional.TryGetValue(name, out var value) || value is null) return null;
+        return value switch
+        {
+            Microsoft.Kiota.Abstractions.Serialization.UntypedArray array => array.GetValue()
+                .Select(item => item is Microsoft.Kiota.Abstractions.Serialization.UntypedString text ? text.GetValue() : null),
+            System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Array } json => json.EnumerateArray()
+                .Select(item => item.ValueKind == System.Text.Json.JsonValueKind.String ? item.GetString() : null),
+            IEnumerable<string> strings => strings,
+            _ => null
+        };
     }
 
     private static void Text(Dictionary<string, object?> attrs, string name, string? value)
