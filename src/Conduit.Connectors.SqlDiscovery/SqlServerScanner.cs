@@ -423,7 +423,7 @@ SELECT (SELECT DATEADD(minute, DATEDIFF(minute, GETDATE(), GETUTCDATE()), MAX(v)
         }
         catch (SqlException) { /* activity DMVs unreadable — idle detection falls back to CPU/DB signals */ }
 
-        var databases = new List<object>();
+        var databases = new List<ScannedDatabase>();
         var dbCount = 0;
         try
         {
@@ -443,18 +443,72 @@ ORDER BY d.name;";
             while (await reader.ReadAsync(ct))
             {
                 dbCount++;
-                databases.Add(new
+                databases.Add(new ScannedDatabase
                 {
-                    name = reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
-                    sizeGb = reader.IsDBNull(5) ? 0.0 : Math.Round(reader.GetDouble(5), 2),
-                    recoveryModel = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
-                    compatibilityLevel = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
-                    isSystemDb = !reader.IsDBNull(4) && Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture) == 1,
-                    state = reader.IsDBNull(3) ? string.Empty : reader.GetString(3)
+                    Name = reader.IsDBNull(0) ? string.Empty : reader.GetString(0),
+                    // SQL-SERVER-PAGE-01: an account that may not read the file catalog gets no rows and a NULL sum.
+                    // That is "not read", which the counters below may still answer; it was written as 0 GB.
+                    SizeGb = reader.IsDBNull(5) ? null : Math.Round(reader.GetDouble(5), 3),
+                    RecoveryModel = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                    CompatibilityLevel = reader.IsDBNull(2) ? 0 : Convert.ToInt32(reader.GetValue(2), CultureInfo.InvariantCulture),
+                    IsSystemDb = !reader.IsDBNull(4) && Convert.ToInt32(reader.GetValue(4), CultureInfo.InvariantCulture) == 1,
+                    State = reader.IsDBNull(3) ? string.Empty : reader.GetString(3)
                 });
             }
         }
         catch (SqlException) { /* database inventory is best-effort */ }
+
+        // SQL-SERVER-PAGE-01: sizes the file catalog withheld, from the server's own counters (VIEW SERVER STATE is enough).
+        if (databases.Any(d => d.SizeGb is null))
+        {
+            try
+            {
+                const string counterSql = @"
+SELECT RTRIM(instance_name), SUM(CAST(cntr_value AS bigint))
+FROM sys.dm_os_performance_counters
+WHERE object_name LIKE '%:Databases%'
+  AND counter_name IN ('Data File(s) Size (KB)', 'Log File(s) Size (KB)')
+GROUP BY RTRIM(instance_name);";
+                var counters = new Dictionary<string, long>(StringComparer.OrdinalIgnoreCase);
+                await using var cmd = new SqlCommand(counterSql, conn);
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                while (await reader.ReadAsync(ct))
+                    if (!reader.IsDBNull(0) && !reader.IsDBNull(1))
+                        counters[reader.GetString(0)] = reader.GetInt64(1);
+                SqlScanReport.FillMissingSizes(databases, counters);
+            }
+            catch (SqlException) { /* a size stays unread */ }
+        }
+        var sizesRead = databases.Count > 0 && databases.All(d => d.SizeGb is not null);
+
+        // SQL-SERVER-PAGE-01: each database's most recent backup of any kind, from the server's backup history. The
+        // history is kept in server local time; it is turned to UTC on the server.
+        var backupsRead = false;
+        try
+        {
+            const string backupSql = @"
+SELECT b.database_name, b.type,
+       DATEADD(minute, DATEDIFF(minute, GETDATE(), GETUTCDATE()), b.backup_finish_date)
+FROM msdb.dbo.backupset b
+JOIN (SELECT database_name, MAX(backup_finish_date) AS last_finish
+      FROM msdb.dbo.backupset
+      WHERE backup_finish_date IS NOT NULL
+      GROUP BY database_name) l
+  ON l.database_name = b.database_name AND l.last_finish = b.backup_finish_date;";
+            var lastBackups = new Dictionary<string, (DateTime AtUtc, string? Type)>(StringComparer.OrdinalIgnoreCase);
+            await using var cmd = new SqlCommand(backupSql, conn);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                if (reader.IsDBNull(0) || reader.IsDBNull(2)) continue;
+                lastBackups[reader.GetString(0)] = (
+                    DateTime.SpecifyKind(reader.GetDateTime(2), DateTimeKind.Utc),
+                    SqlScanReport.BackupTypeWord(reader.IsDBNull(1) ? null : reader.GetValue(1).ToString()));
+            }
+            SqlScanReport.FillBackups(databases, lastBackups);
+            backupsRead = true;
+        }
+        catch (SqlException) { /* the backup history stays unread, and the report says so */ }
 
         // Server-level logins for the licensing "who can access" picture. Names,
         // type, and enabled state ONLY — never sids or password hashes. The
@@ -492,7 +546,7 @@ ORDER BY name;";
         // Deeper governance signal — gated on the same CollectLogins toggle (the
         // "read principals" opt-in). Best-effort and bounded; a failure here never
         // fails the scan, it just leaves PrincipalsJson null.
-        string? principalsJson = collectLogins ? await ReadPrincipalsAsync(conn, ct) : null;
+        string? principalsJson = collectLogins ? await ReadPrincipalsAsync(conn, sizesRead, backupsRead, ct) : null;
 
         return new SqlServerFacts
         {
@@ -514,7 +568,7 @@ ORDER BY name;";
             CpuSampleMinutes = cpuSamples,
             LastUserActivityUtc = lastActivity,
             ActiveUserSessions = activeSessions,
-            DatabasesJson = System.Text.Json.JsonSerializer.Serialize(databases),
+            DatabasesJson = SqlScanReport.DatabasesJson(databases),
             DatabaseCount = dbCount,
             LoginsJson = loginsJson,
             LoginCount = loginCount,
@@ -532,7 +586,7 @@ ORDER BY name;";
     /// rest. Database scope is set with USE [name] using a server-side QUOTENAME-
     /// equivalent (']' doubled) — never raw concatenation of untrusted text.
     /// </summary>
-    private static async Task<string?> ReadPrincipalsAsync(SqlConnection conn, CancellationToken ct)
+    private static async Task<string?> ReadPrincipalsAsync(SqlConnection conn, bool sizesRead, bool backupsRead, CancellationToken ct)
     {
         // Bounds so a sprawling estate can't produce an unbounded attribute blob.
         const int MaxServerRows = 500;
@@ -544,6 +598,34 @@ ORDER BY name;";
         var orphanedUsers = new List<object>();
         var guestEnabledDbs = new List<string>();
         var sysadmins = new List<string>();
+
+        // SQL-SERVER-PAGE-01: what this account may see. Without it a short list reads as the whole truth.
+        string? scanLogin = null;
+        bool? isSysadmin = null, seesEveryLogin = null;
+        try
+        {
+            const string whoSql = @"
+SELECT SYSTEM_USER,
+       IS_SRVROLEMEMBER('sysadmin'),
+       HAS_PERMS_BY_NAME(NULL, NULL, 'VIEW ANY DEFINITION'),
+       HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN');";
+            await using var cmd = new SqlCommand(whoSql, conn);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            if (await reader.ReadAsync(ct))
+            {
+                scanLogin = reader.IsDBNull(0) ? null : reader.GetString(0);
+                isSysadmin = reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
+                bool? Flag(int i) => reader.IsDBNull(i) ? null : Convert.ToInt32(reader.GetValue(i), CultureInfo.InvariantCulture) == 1;
+                var viewAny = Flag(2);
+                var alterLogin = Flag(3);
+                seesEveryLogin = isSysadmin == true || viewAny == true || alterLogin == true
+                    ? true
+                    : (isSysadmin is null && viewAny is null && alterLogin is null ? null : false);
+            }
+        }
+        catch (SqlException) { /* the server did not say; the report carries nulls */ }
+        var notOpened = new List<string>();
+        var opened = 0;
 
         try
         {
@@ -624,8 +706,9 @@ ORDER BY r.name, dp.name;");
                                        || string.Equals(roleName, "db_securityadmin", StringComparison.OrdinalIgnoreCase)
                     });
                 }
+                opened++;
             }
-            catch (SqlException) { /* skip inaccessible database */ }
+            catch (SqlException) { notOpened.Add(db); /* inaccessible: named in the report, the rest still read */ }
 
             try
             {
@@ -660,19 +743,17 @@ WHERE dp.name = 'guest' AND dperm.permission_name = 'CONNECT' AND dperm.state_de
             catch (SqlException) { /* best-effort */ }
         }
 
-        if (serverRoleMembers.Count == 0 && dbRoleMembers.Count == 0
-            && orphanedUsers.Count == 0 && guestEnabledDbs.Count == 0 && sysadmins.Count == 0)
-        {
-            return null;
-        }
-
+        // SQL-SERVER-PAGE-01: an empty report used to be sent as nothing at all, which made "nobody holds a role" and
+        // "this account may see nobody" the same silence. It is always sent now, with what the account could see.
         return System.Text.Json.JsonSerializer.Serialize(new
         {
             serverRoleMembers,
             databaseRoleMembers = dbRoleMembers,
             orphanedUsers,
             guestEnabledDatabases = guestEnabledDbs,
-            sysadmins
+            sysadmins,
+            visibility = SqlScanReport.VisibilityJsonObject(
+                new ScanVisibility(scanLogin, isSysadmin, seesEveryLogin, sizesRead, backupsRead, opened, notOpened))
         });
     }
 
