@@ -362,7 +362,13 @@ public sealed class ExchangeAgentWriteExecutor
         // (0) and (1): the switches and the shape, before anything else is read.
         var (changes, access) = await _switch.ReadPositionsAsync();
         var (payload, refusal) = ExchangeWriteGate.Admit(changes, access, payloadJson);
-        if (payload is null) return (false, refusal!);
+        if (payload is null)
+        {
+            // Nothing of the command itself is written: it was not admitted, so nothing in it is trusted. The
+            // reason is one of this door's own fixed sentences.
+            _logger.LogWarning("AUDIT ApplyExchangeWrite {CommandId}: refused before anything was read: {Reason}", commandId, refusal);
+            return (false, refusal!);
+        }
         var op = payload.Operation!;
         var mailbox = payload.MailboxObjectGuid!;
         var asked = ExchangeWriteGate.AuditDetail(payload);

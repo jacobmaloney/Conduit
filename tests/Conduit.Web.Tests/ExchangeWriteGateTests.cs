@@ -345,6 +345,8 @@ public class ExchangeWriteGateTests
         // Taking the missing licence as the answer is said in the audit log, before the refusal check, so it is
         // there whether the change goes ahead or not; and only that one catch sets it.
         Assert.Contains("if (look.EligibilityNotLicensed)", executor);
+        // A command refused at the switch or for its shape leaves an audit line too, carrying only its id and this door's own sentence.
+        Assert.Contains("_logger.LogWarning(\"AUDIT ApplyExchangeWrite {CommandId}: refused before anything was read: {Reason}\", commandId, refusal);", executor);
         Assert.Contains("role eligibility was not read. Microsoft Entra answered that this organisation has no licence for it, so nobody is taken as eligible.", executor);
         Assert.True(executor.IndexOf("if (look.EligibilityNotLicensed)", StringComparison.Ordinal) < executor.IndexOf("var accountRefusal =", StringComparison.Ordinal));
         Assert.Single(System.Text.RegularExpressions.Regex.Matches(executor, "notLicensed = true;"));
