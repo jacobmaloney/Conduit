@@ -64,7 +64,7 @@ public class AzureResourceGraphSourceTests
     public void Resources_kql_is_the_expected_constant()
     {
         Assert.Equal(
-            "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob'])) "
+            "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob','siteConfig'])) "
             + "| project id, name, type, kind, location, subscriptionId, resourceGroup, sku, tags, identity, properties",
             AzureResourceGraphSource.ResourcesKql);
     }
@@ -77,6 +77,77 @@ public class AzureResourceGraphSourceTests
             Assert.Contains("'" + name + "'", AzureResourceGraphSource.ResourcesKql);
         Assert.StartsWith("Resources | extend properties = bag_remove_keys(properties, ", AzureResourceGraphSource.ResourcesKql);
     }
+
+    // ─── security settings (AZURE-SECURITY-SETTINGS-01) ─────────────────────
+
+    [Fact]
+    public async Task A_sql_server_says_how_it_is_reached_and_who_administers_it()
+    {
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Sql/servers/sql1", "name": "sql1", "type": "microsoft.sql/servers",
+            "properties": { "publicNetworkAccess": "Enabled", "minimalTlsVersion": "1.2", "privateEndpointConnections": [],
+                            "administratorLogin": "sqladmin",
+                            "administrators": { "administratorType": "ActiveDirectory", "login": "dba@example.com", "principalType": "User",
+                                                "sid": "55555555-5555-5555-5555-555555555555", "azureADOnlyAuthentication": true } } } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass));
+        Assert.Equal("Enabled", o.Attributes["publicNetworkAccess"]);
+        Assert.Equal("TLS 1.2", o.Attributes["minimumTlsVersion"]);
+        Assert.Equal("0", o.Attributes["privateEndpointCount"]);
+        Assert.Equal("sqladmin", o.Attributes["sqlAdminLogin"]);
+        Assert.Equal("55555555-5555-5555-5555-555555555555", o.Attributes["entraAdminId"]);
+        Assert.Equal("dba@example.com", o.Attributes["entraAdminLogin"]);
+        Assert.Equal("User", o.Attributes["entraAdminType"]);
+        Assert.Equal(true, o.Attributes["entraOnlyAuthentication"]);
+        Assert.False(o.Attributes.ContainsKey("allowSharedKeyAccess"));   // a storage setting, not a SQL one
+    }
+
+    [Fact]
+    public async Task A_storage_account_with_no_shared_key_setting_allows_shared_keys_and_names_its_oldest_key()
+    {
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st1", "name": "st1", "type": "microsoft.storage/storageaccounts",
+            "properties": { "minimumTlsVersion": "TLS1_2", "supportsHttpsTrafficOnly": true, "allowBlobPublicAccess": false,
+                            "allowCrossTenantReplication": false, "networkAcls": { "defaultAction": "Allow" },
+                            "keyCreationTime": { "key1": "2026-08-29T07:18:22.19Z", "key2": "2026-10-01T00:00:00Z" } } } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass));
+        Assert.Equal("TLS 1.2", o.Attributes["minimumTlsVersion"]);
+        Assert.Equal(true, o.Attributes["httpsOnly"]);
+        Assert.Equal(false, o.Attributes["allowBlobPublicAccess"]);
+        Assert.Equal(true, o.Attributes["allowSharedKeyAccess"]);          // unset means Azure allows them
+        Assert.Equal(false, o.Attributes["allowCrossTenantReplication"]);
+        Assert.Equal("Allow", o.Attributes["networkDefaultAction"]);
+        Assert.Equal("2026-08-29T07:18:22Z", o.Attributes["accessKeyOldestCreated"]);
+        Assert.False(o.Attributes.ContainsKey("publicNetworkAccess"));     // not reported: left out, never guessed
+    }
+
+    [Fact]
+    public async Task A_storage_account_that_turned_shared_keys_off_says_so()
+    {
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Storage/storageAccounts/st2", "name": "st2", "type": "microsoft.storage/storageaccounts",
+            "properties": { "allowSharedKeyAccess": false, "publicNetworkAccess": "Disabled" } } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql, AzureResourceGraphSource.ResourceClass));
+        Assert.Equal(false, o.Attributes["allowSharedKeyAccess"]);
+        Assert.Equal("Disabled", o.Attributes["publicNetworkAccess"]);
+    }
+
+    [Theory]
+    [InlineData("1.2", "TLS 1.2")]
+    [InlineData("TLS1_2", "TLS 1.2")]
+    [InlineData("TLS1_0", "TLS 1.0")]
+    [InlineData("None", "None")]
+    [InlineData(" ", null)]
+    public void Tls_versions_read_the_same_whatever_the_resource_calls_them(string raw, string? expected) =>
+        Assert.Equal(expected, AzureResourceGraphSource.TlsVersion(raw));
 
     [Fact]
     public async Task A_web_app_names_its_managed_identity_and_host_names()

@@ -2032,6 +2032,47 @@ JOIN (VALUES
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
             });
 
+            // AZURE-SECURITY-SETTINGS-01: network access, TLS, HTTPS, shared keys and a SQL server's administrators,
+            // added to existing Azure resource steps the same way as 50.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 51,
+                Name = "Azure resource steps map network access, TLS and who administers a SQL server",
+                Description = "Adds the AZURE-SECURITY-SETTINGS-01 mappings to every existing Azure resource step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId, ws.ObjectClass
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.StepType = 'Mapping' AND t.SystemType = 'AzureResourceGraph'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+JOIN (VALUES
+    ('azureresource', 'publicNetworkAccess', 'publicNetworkAccess', 1),
+    ('azureresource', 'networkDefaultAction', 'networkDefaultAction', 2),
+    ('azureresource', 'privateEndpointCount', 'privateEndpointCount', 3),
+    ('azureresource', 'minimumTlsVersion', 'minimumTlsVersion', 4),
+    ('azureresource', 'httpsOnly', 'httpsOnly', 5),
+    ('azureresource', 'allowBlobPublicAccess', 'allowBlobPublicAccess', 6),
+    ('azureresource', 'allowSharedKeyAccess', 'allowSharedKeyAccess', 7),
+    ('azureresource', 'allowCrossTenantReplication', 'allowCrossTenantReplication', 8),
+    ('azureresource', 'accessKeyOldestCreated', 'accessKeyOldestCreated', 9),
+    ('azureresource', 'sqlAdminLogin', 'sqlAdminLogin', 10),
+    ('azureresource', 'entraAdminId', 'entraAdminId', 11),
+    ('azureresource', 'entraAdminLogin', 'entraAdminLogin', 12),
+    ('azureresource', 'entraAdminType', 'entraAdminType', 13),
+    ('azureresource', 'entraOnlyAuthentication', 'entraOnlyAuthentication', 14)
+) a(Class, Source, Sink, Ord) ON a.Class = s.ObjectClass
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

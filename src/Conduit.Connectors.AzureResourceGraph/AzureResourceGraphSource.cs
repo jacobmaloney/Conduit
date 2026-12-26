@@ -50,9 +50,11 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         "ResourceContainers | where type =~ 'microsoft.resources/subscriptions' | project id, name, subscriptionId, tenantId, properties";
     // AZURE-IDENTITY-CERT-01: an App Service certificate's properties carry the certificate file and its password
     // (pfxBlob, password, cerBlob). They are removed inside Azure Resource Graph, so they never reach the job server.
-    internal static readonly string[] SecretPropertyNames = { "pfxBlob", "password", "cerBlob" };
+    // AZURE-SECURITY-SETTINGS-01: a web app's siteConfig can carry its app settings and connection strings; nothing
+    // reads it, so it is removed the same way.
+    internal static readonly string[] SecretPropertyNames = { "pfxBlob", "password", "cerBlob", "siteConfig" };
     internal const string ResourcesKql =
-        "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob'])) "
+        "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob','siteConfig'])) "
         + "| project id, name, type, kind, location, subscriptionId, resourceGroup, sku, tags, identity, properties";
 
     // AZURE-ACCESS-01: who holds which Azure role, and where. One row per role assignment, with the role's name
@@ -746,6 +748,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         if (row.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
         {
             Certificate(attrs, props);
+            SecuritySettings(attrs, GetString(row, "type"), props);
 
             // AZURE-ACCESS-01: SQL Server on an Azure VM keeps its license in sqlServerLicenseType (PAYG, AHUB, DR);
             // Arc-connected SQL Server uses licenseType (Paid, PAYG, LicenseOnly) like the PaaS resources.
@@ -851,6 +854,67 @@ public sealed class AzureResourceGraphSource : IConnectorSource
             if (names.Count > 0) attrs["hostNames"] = string.Join("; ", names);
         }
     }
+
+    /// <summary>
+    /// AZURE-SECURITY-SETTINGS-01: how a resource can be reached and who administers it, under one name per setting
+    /// whatever the resource type calls it (SQL says minimalTlsVersion "1.2", storage minimumTlsVersion "TLS1_2").
+    /// A setting the resource does not report is left out, except shared-key access on a storage account: Azure
+    /// reports nothing there until someone sets it, and nothing means shared keys are allowed.
+    /// </summary>
+    internal static void SecuritySettings(Dictionary<string, object?> attrs, string? resourceType, JsonElement props)
+    {
+        Set(attrs, "publicNetworkAccess", GetString(props, "publicNetworkAccess"));
+        Set(attrs, "minimumTlsVersion", TlsVersion(GetString(props, "minimalTlsVersion") ?? GetString(props, "minimumTlsVersion")));
+        Set(attrs, "httpsOnly", GetBool(props, "httpsOnly") ?? GetBool(props, "supportsHttpsTrafficOnly"));
+        if (props.TryGetProperty("privateEndpointConnections", out var pe) && pe.ValueKind == JsonValueKind.Array)
+            attrs["privateEndpointCount"] = pe.GetArrayLength().ToString(System.Globalization.CultureInfo.InvariantCulture);
+        Set(attrs, "networkDefaultAction", GetNestedString(props, "networkAcls", "defaultAction"));
+
+        if (string.Equals(resourceType, "microsoft.storage/storageaccounts", StringComparison.OrdinalIgnoreCase))
+        {
+            Set(attrs, "allowBlobPublicAccess", GetBool(props, "allowBlobPublicAccess"));
+            attrs["allowSharedKeyAccess"] = GetBool(props, "allowSharedKeyAccess") ?? true;   // unset = allowed
+            Set(attrs, "allowCrossTenantReplication", GetBool(props, "allowCrossTenantReplication"));
+            // The older of the two access keys: when it was made is when it was last rotated.
+            if (props.TryGetProperty("keyCreationTime", out var keys) && keys.ValueKind == JsonValueKind.Object)
+            {
+                var oldest = keys.EnumerateObject()
+                    .Select(k => k.Value.ValueKind == JsonValueKind.String && DateTimeOffset.TryParse(k.Value.GetString(),
+                        System.Globalization.CultureInfo.InvariantCulture, System.Globalization.DateTimeStyles.AssumeUniversal, out var at) ? at : (DateTimeOffset?)null)
+                    .Where(at => at is not null).Min();
+                if (oldest is { } o) attrs["accessKeyOldestCreated"] = o.UtcDateTime.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+
+        if (string.Equals(resourceType, "microsoft.sql/servers", StringComparison.OrdinalIgnoreCase))
+        {
+            // The server's own SQL sign-in (its name, never a password: Azure does not return one).
+            Set(attrs, "sqlAdminLogin", GetString(props, "administratorLogin"));
+            if (props.TryGetProperty("administrators", out var admin) && admin.ValueKind == JsonValueKind.Object)
+            {
+                // The Microsoft Entra administrator: sid is its object id, the same as its SourceUniqueId in IdentityCenter.
+                Set(attrs, "entraAdminId", GetString(admin, "sid"));
+                Set(attrs, "entraAdminLogin", GetString(admin, "login"));
+                Set(attrs, "entraAdminType", GetString(admin, "principalType"));
+                Set(attrs, "entraOnlyAuthentication", GetBool(admin, "azureADOnlyAuthentication"));
+            }
+        }
+    }
+
+    /// <summary>"1.2", "TLS1_2" and "1.2" all read "TLS 1.2"; anything else is kept as Azure says it.</summary>
+    internal static string? TlsVersion(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw)) return null;
+        var v = raw.Trim();
+        if (v.StartsWith("TLS", StringComparison.OrdinalIgnoreCase)) v = v[3..].TrimStart('_', ' ');
+        v = v.Replace('_', '.');
+        return System.Text.RegularExpressions.Regex.IsMatch(v, @"^\d\.\d$") ? "TLS " + v : raw.Trim();
+    }
+
+    private static bool? GetBool(JsonElement el, string property) =>
+        el.ValueKind == JsonValueKind.Object && el.TryGetProperty(property, out var v)
+            ? v.ValueKind switch { JsonValueKind.True => true, JsonValueKind.False => false, _ => null }
+            : null;
 
     /// <summary>
     /// Azure Hybrid Benefit flag from properties.licenseType. Windows AHB markers

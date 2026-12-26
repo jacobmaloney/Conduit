@@ -1428,6 +1428,22 @@ public static class AttributeTemplateCatalog
             E("certificateIssued", "certificateIssued", false, "DateTime"),
             E("certificateExpires", "certificateExpires", false, "DateTime"),
             E("certificateThumbprint", "certificateThumbprint"),
+            // AZURE-SECURITY-SETTINGS-01: how the resource can be reached, and who administers a SQL server
+            // (entraAdminId is the Entra object id of its Microsoft Entra administrator).
+            E("publicNetworkAccess", "publicNetworkAccess"),
+            E("networkDefaultAction", "networkDefaultAction"),
+            E("privateEndpointCount", "privateEndpointCount", false, "Integer"),
+            E("minimumTlsVersion", "minimumTlsVersion"),
+            E("httpsOnly", "httpsOnly", false, "Boolean"),
+            E("allowBlobPublicAccess", "allowBlobPublicAccess", false, "Boolean"),
+            E("allowSharedKeyAccess", "allowSharedKeyAccess", false, "Boolean"),
+            E("allowCrossTenantReplication", "allowCrossTenantReplication", false, "Boolean"),
+            E("accessKeyOldestCreated", "accessKeyOldestCreated", false, "DateTime"),
+            E("sqlAdminLogin", "sqlAdminLogin"),
+            E("entraAdminId", "entraAdminId"),
+            E("entraAdminLogin", "entraAdminLogin"),
+            E("entraAdminType", "entraAdminType"),
+            E("entraOnlyAuthentication", "entraOnlyAuthentication", false, "Boolean"),
         };
         // AZURE-ACCESS-01: one row per Azure role assignment. Like azureresource it has no IdentityCenter template,
         // so every row passes through under its own name into ObjectAttributes. principalId is the Entra object id of
