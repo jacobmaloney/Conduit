@@ -166,9 +166,15 @@ public sealed class SqlAgentWriteExecutor
 
         // SQL-HOST-SCANNED-01: only a server this job server's own scan reached through this connection. No record
         // (none kept, or unreadable) is no server.
+        // SQL-SCAN-FILED-UNDER-01: a domain server's facts are filed under the directory's connection, so that is the
+        // name IdentityCenter sends; the scan that reached the server and filed it there carries the change, with
+        // its own credential (the directory connection holds none for SQL).
         var scanned = SqlScannedHosts.Parse(_scannedHosts is null ? null : await _scannedHosts.ReadAsync());
-        if (SqlScannedHosts.WhyNotScanned(serverName, resolvedTenantId.Value, scanned, DateTime.UtcNow) is { } notScanned)
-            return (false, string.Concat("ApplySqlWrite: refused: ", notScanned));
+        var scanTenantId = SqlScannedHosts.ScanConnectionFor(serverName, sourceConnectionName, resolvedTenantId.Value, scanned, DateTime.UtcNow);
+        if (scanTenantId is null)
+            return (false, string.Concat("ApplySqlWrite: refused: ",
+                SqlScannedHosts.WhyNotScanned(serverName, resolvedTenantId.Value, scanned, DateTime.UtcNow)));
+        resolvedTenantId = scanTenantId;
 
         var tenant = await _tenants.GetByIdAsync(resolvedTenantId.Value);
         if (tenant is null || !tenant.IsActive)

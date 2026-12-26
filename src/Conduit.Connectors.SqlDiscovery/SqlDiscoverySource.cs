@@ -177,7 +177,7 @@ public sealed class SqlDiscoverySource : IConnectorSource
             TaskScheduler.Default);
 
         int ok = 0, failedFindings = 0;
-        var reached = new List<string>();
+        var reached = new List<(string Host, string? FiledUnder)>();
         await foreach (var result in channel.Reader.ReadAllAsync(cancellationToken))
         {
             var target = result.Target;
@@ -189,9 +189,12 @@ public sealed class SqlDiscoverySource : IConnectorSource
                 await SourceRunLogContext.LogAsync("Info",
                     $"SQL Discovery: {target.Label} → Success ({outcome.Message}) [{outcome.DurationMs} ms]");
                 var found = await ToConnectorObjectAsync(target, outcome, adComputerMap, adConnectionName, cancellationToken);
-                // SQL-HOST-SCANNED-01: the names IdentityCenter will send back for this server (dNSHostName, else CN).
+                // SQL-HOST-SCANNED-01: the names IdentityCenter will send back for this server (dNSHostName, else CN),
+                // with the connection its facts are filed under when that is not this scan's own
+                // (SQL-SCAN-FILED-UNDER-01: IdentityCenter names that connection when it asks for a change).
+                var filedUnder = found.Attributes.TryGetValue("_sourceConnection", out var stamp) ? stamp as string : null;
                 foreach (var name in new[] { "dNSHostName", "CN" })
-                    if (found.Attributes.TryGetValue(name, out var v) && v is string s && s.Length > 0) reached.Add(s);
+                    if (found.Attributes.TryGetValue(name, out var v) && v is string s && s.Length > 0) reached.Add((s, filedUnder));
                 yield return found;
             }
             else
@@ -214,7 +217,7 @@ public sealed class SqlDiscoverySource : IConnectorSource
     }
 
     /// <summary>SQL-HOST-SCANNED-01: adds the servers this sweep reached to the job server's record. Never fails the sweep.</summary>
-    private async Task RecordReachedAsync(IReadOnlyList<string> reached)
+    private async Task RecordReachedAsync(IReadOnlyList<(string Host, string? FiledUnder)> reached)
     {
         if (_scannedHosts is null) return;
         try

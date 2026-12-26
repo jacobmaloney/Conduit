@@ -24,10 +24,16 @@ public static class SqlScannedHosts
     public const string Key = "SqlDiscovery.ScannedHosts";
     public static readonly TimeSpan KeptFor = TimeSpan.FromDays(30);
 
+    /// <param name="FiledUnder">
+    /// SQL-SCAN-FILED-UNDER-01: the connection name the scan filed this server's facts under in IdentityCenter when
+    /// that is not the scan's own: a domain server's facts enrich the directory's record of the computer, so
+    /// IdentityCenter names the directory connection when it asks for a change. Null when filed under the scan's own.
+    /// </param>
     public sealed record Entry(
         [property: JsonPropertyName("host")] string Host,
         [property: JsonPropertyName("tenantId")] Guid TenantId,
-        [property: JsonPropertyName("lastScannedUtc")] DateTime LastScannedUtc);
+        [property: JsonPropertyName("lastScannedUtc")] DateTime LastScannedUtc,
+        [property: JsonPropertyName("filedUnder")] string? FiledUnder = null);
 
     private static readonly JsonSerializerOptions Json = new() { PropertyNameCaseInsensitive = true };
 
@@ -45,14 +51,44 @@ public static class SqlScannedHosts
     /// The record after a scan of <paramref name="tenantId"/>: the names it reached now, stamped now; what it reached
     /// before and every other connection's entries kept, unless not reached for <see cref="KeptFor"/>.
     /// </summary>
-    public static string Merge(string? stored, Guid tenantId, IEnumerable<string> reachedNow, DateTime nowUtc)
+    public static string Merge(string? stored, Guid tenantId, IEnumerable<string> reachedNow, DateTime nowUtc) =>
+        Merge(stored, tenantId, reachedNow.Select(h => (h, (string?)null)), nowUtc);
+
+    /// <summary>As <see cref="Merge(string?, Guid, IEnumerable{string}, DateTime)"/>, each name with the connection its facts were filed under.</summary>
+    public static string Merge(string? stored, Guid tenantId, IEnumerable<(string Host, string? FiledUnder)> reachedNow, DateTime nowUtc)
     {
         var entries = Parse(stored)
             .Where(e => nowUtc - e.LastScannedUtc <= KeptFor)
             .ToDictionary(e => (Normalise(e.Host).ToUpperInvariant(), e.TenantId));
-        foreach (var host in reachedNow.Select(Normalise).Where(h => h.Length > 0))
-            entries[(host.ToUpperInvariant(), tenantId)] = new Entry(host, tenantId, nowUtc);
+        foreach (var (raw, filedUnder) in reachedNow)
+        {
+            var host = Normalise(raw);
+            if (host.Length == 0) continue;
+            entries[(host.ToUpperInvariant(), tenantId)] = new Entry(host, tenantId, nowUtc, string.IsNullOrWhiteSpace(filedUnder) ? null : filedUnder.Trim());
+        }
         return JsonSerializer.Serialize(entries.Values.OrderBy(e => e.Host, StringComparer.OrdinalIgnoreCase).ThenBy(e => e.TenantId).ToList());
+    }
+
+    /// <summary>
+    /// SQL-SCAN-FILED-UNDER-01: the scan connection whose credential carries a change to <paramref name="serverName"/>
+    /// that IdentityCenter asked for under <paramref name="namedConnection"/> (which resolved to
+    /// <paramref name="namedTenantId"/>): the named connection when its own scan reached the server; otherwise the scan
+    /// that reached it and filed its facts under that name, the latest one if several did. Null when neither: the job
+    /// server does not act. IdentityCenter still cannot reach a server no scan of this job server reached.
+    /// </summary>
+    public static Guid? ScanConnectionFor(string? serverName, string? namedConnection, Guid namedTenantId, IReadOnlyList<Entry> entries, DateTime nowUtc)
+    {
+        if (WhyNotScanned(serverName, namedTenantId, entries, nowUtc) is null) return namedTenantId;
+        var host = Normalise(serverName);
+        var name = (namedConnection ?? string.Empty).Trim();
+        if (host.Length == 0 || name.Length == 0) return null;
+        return entries
+            .Where(e => nowUtc - e.LastScannedUtc <= KeptFor
+                && string.Equals(Normalise(e.Host), host, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(e.FiledUnder, name, StringComparison.OrdinalIgnoreCase))
+            .OrderByDescending(e => e.LastScannedUtc)
+            .Select(e => (Guid?)e.TenantId)
+            .FirstOrDefault();
     }
 
     /// <summary>

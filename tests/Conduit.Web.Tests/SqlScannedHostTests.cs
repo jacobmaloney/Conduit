@@ -53,11 +53,51 @@ public class SqlScannedHostTests
     }
 
     [Fact]
+    public void A_domain_server_filed_under_the_directory_connection_is_changed_with_the_scan_that_reached_it()
+    {
+        // SQL-SCAN-FILED-UNDER-01: the scan of 'SQL servers' reached sql01 and filed it under the directory's
+        // connection 'corp'; IdentityCenter asks under 'corp', which resolves to the directory connection.
+        var directory = Guid.Parse("5a5a5a5a-0000-0000-0000-000000000003");
+        var record = SqlScannedHosts.Parse(SqlScannedHosts.Merge(null, Scan, new (string, string?)[] { ("sql01.example.com", "corp"), ("sql05.example.com", null) }, Now));
+        Assert.Equal("corp", record.Single(e => e.Host == "sql01.example.com").FiledUnder);
+
+        Assert.Equal(Scan, SqlScannedHosts.ScanConnectionFor("SQL01.example.com", " CORP ", directory, record, Now));
+        // The scan's own connection named: as before.
+        Assert.Equal(Scan, SqlScannedHosts.ScanConnectionFor("sql05.example.com", "sql-servers", Scan, record, Now));
+        // Filed under another connection, or under none, or a server never reached: the job server does not act.
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql01.example.com", "branch", directory, record, Now));
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql05.example.com", "corp", directory, record, Now));
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql02.example.com", "corp", directory, record, Now));
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql01.example.com", null, directory, record, Now));
+        // Not reached for thirty days drops off here too.
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql01.example.com", "corp", directory, record, Now.AddDays(31)));
+    }
+
+    [Fact]
+    public void Of_two_scans_that_filed_a_server_under_one_name_the_latest_carries_the_change_and_old_records_still_read()
+    {
+        var directory = Guid.Parse("5a5a5a5a-0000-0000-0000-000000000003");
+        var stored = SqlScannedHosts.Merge(null, Scan, new (string, string?)[] { ("sql01.example.com", "corp") }, Now.AddDays(-3));
+        stored = SqlScannedHosts.Merge(stored, OtherScan, new (string, string?)[] { ("sql01.example.com", "corp") }, Now.AddDays(-1));
+        Assert.Equal(OtherScan, SqlScannedHosts.ScanConnectionFor("sql01.example.com", "corp", directory, SqlScannedHosts.Parse(stored), Now));
+
+        // A record written before the connection was kept reads with none: the next scan adds it.
+        var before = SqlScannedHosts.Parse("[{\"host\":\"sql01.example.com\",\"tenantId\":\"5a5a5a5a-0000-0000-0000-000000000001\",\"lastScannedUtc\":\"2026-12-25T00:00:00Z\"}]");
+        Assert.Null(Assert.Single(before).FiledUnder);
+        Assert.Null(SqlScannedHosts.ScanConnectionFor("sql01.example.com", "corp", directory, before, Now));
+        Assert.Equal(Scan, SqlScannedHosts.ScanConnectionFor("sql01.example.com", "corp", Scan, before, Now));
+    }
+
+    [Fact]
     public void Both_executors_ask_before_they_connect_and_the_scan_records_what_it_reached()
     {
         var write = Source("Conduit.Web/Services/SqlAgentWriteExecutor.cs");
-        var check = write.IndexOf("SqlScannedHosts.WhyNotScanned(serverName, resolvedTenantId.Value, scanned, DateTime.UtcNow)", StringComparison.Ordinal);
-        Assert.True(check > 0 && check < write.IndexOf("config = await SqlDiscoveryConfigReader.ReadAsync(", StringComparison.Ordinal), "before the credential is read");
+        var check = write.IndexOf("SqlScannedHosts.ScanConnectionFor(serverName, sourceConnectionName, resolvedTenantId.Value, scanned, DateTime.UtcNow)", StringComparison.Ordinal);
+        var credential = write.IndexOf("config = await SqlDiscoveryConfigReader.ReadAsync(_protector, resolvedTenantId.Value);", StringComparison.Ordinal);
+        Assert.True(check > 0 && check < credential, "before the credential is read");
+        // The credential read is the scan's: the connection chosen by the record, never the caller's connectionId.
+        var chosen = write.IndexOf("resolvedTenantId = scanTenantId;", StringComparison.Ordinal);
+        Assert.True(chosen > check && chosen < credential, "the credential read is the chosen scan's");
 
         var stop = Source("Conduit.Web/Services/SqlServiceAgentExecutor.cs");
         var stopCheck = stop.IndexOf("SqlScannedHosts.WhyNotScanned(host, null, scanned, DateTime.UtcNow)", StringComparison.Ordinal);
@@ -65,6 +105,7 @@ public class SqlScannedHostTests
 
         var scan = Source("Conduit.Connectors.SqlDiscovery/SqlDiscoverySource.cs");
         Assert.Contains("foreach (var name in new[] { \"dNSHostName\", \"CN\" })", scan);
+        Assert.Contains("var filedUnder = found.Attributes.TryGetValue(\"_sourceConnection\", out var stamp) ? stamp as string : null;", scan);
         Assert.Contains("await RecordReachedAsync(reached);", scan);
         Assert.Contains("builder.Services.AddScoped<Conduit.Connectors.SqlDiscovery.ISqlScannedHostStore, Conduit.Web.Services.SqlScannedHostSettings>();", Source("Conduit.Web/Program.cs"));
     }
