@@ -80,6 +80,13 @@ public class ExchangeOnlineMailboxWriterTests
             At("if ([string]$holder.ExternalDirectoryObjectId -ne $trustee) { throw 'not-that-holder' }"),
             At("if ([string]$holder.RecipientTypeDetails -ne 'UserMailbox') { throw 'holder-not-a-user-mailbox' }"),
             At("if ($holder.AccountDisabled) { throw 'holder-disabled' }"),
+            // A forward that says whose address it goes to: that account's own mailbox is read and held to the same.
+            At("$target = Get-Mailbox -Identity $forwardToId -ErrorAction SilentlyContinue"),
+            At("if (-not $target) { throw 'target-not-found' }"),
+            At("if ([string]$target.ExternalDirectoryObjectId -ne $forwardToId) { throw 'not-that-target' }"),
+            At("if ([string]$target.RecipientTypeDetails -ne 'UserMailbox') { throw 'target-not-a-user-mailbox' }"),
+            At("if ($target.AccountDisabled) { throw 'target-disabled' }"),
+            At("if (-not ($own -contains ('smtp:' + [string]$in.forwardTo))) { throw 'target-address' }"),
             At("switch ($operation)"),
             At("if ($operation -ne 'read') { $changed = $true }"),
             At("$after = Get-Mailbox -Identity $mailbox"),
@@ -179,6 +186,9 @@ public class ExchangeOnlineMailboxWriterTests
         var forward = Input(ExchangeMailboxWrite.ForwardingOf(MaryId, " mary.elsewhere@example.com ", keepCopy: false));
         Assert.Equal("mary.elsewhere@example.com", forward.GetProperty("forwardTo").GetString());
         Assert.False(forward.GetProperty("keepCopy").GetBoolean());
+        // Without whose address it is, nothing is said about it; with it, the id travels in one form.
+        Assert.False(forward.TryGetProperty("forwardToId", out _));
+        Assert.Equal(SalesId, Input(ExchangeMailboxWrite.ForwardingOf(MaryId, "sales@example.com", true, SalesId.ToUpperInvariant())).GetProperty("forwardToId").GetString());
 
         Assert.Equal("clearForwarding", Input(ExchangeMailboxWrite.NoForwardingOf(MaryId)).GetProperty("operation").GetString());
 
@@ -203,6 +213,9 @@ public class ExchangeOnlineMailboxWriterTests
         { ExchangeMailboxWrite.ForwardingOf(MaryId, "mary@example.com.example.net", true), "only to an address in one of this organisation's own domains" },
         { ExchangeMailboxWrite.ForwardingOf(MaryId, "not an address", true), "forwarding address is not an e-mail address" },
         { ExchangeMailboxWrite.ForwardingOf(MaryId, "a@example.com;b@example.com", true), "forwarding address is not an e-mail address" },
+        { ExchangeMailboxWrite.ForwardingOf(MaryId, "sales@example.com", true, "sales@example.com"), "account mail is forwarded to is not named" },
+        { ExchangeMailboxWrite.ForwardingOf(MaryId, "sales@example.com", true, ""), "account mail is forwarded to is not named" },
+        { ExchangeMailboxWrite.ForwardingOf(MaryId, "sales@example.com", true, MaryId), "not forwarded to itself" },
         { ExchangeMailboxWrite.AccessOf(ExchangeMailboxWrite.GrantFullAccess, SalesId, "mary.jones@example.com"), "other account is not named" },
         { ExchangeMailboxWrite.AccessOf(ExchangeMailboxWrite.GrantFullAccess, SalesId, SalesId), "not given access to itself" },
         { ExchangeMailboxWrite.AccessOf("Remove-Mailbox", SalesId, MaryId), "not a change this job server makes" },
@@ -243,6 +256,11 @@ public class ExchangeOnlineMailboxWriterTests
     [InlineData("not-that-holder", "a different account under that id")]
     [InlineData("holder-not-a-user-mailbox", "not to a shared mailbox, a room or a group")]
     [InlineData("holder-disabled", "switched off")]
+    [InlineData("target-not-found", "has no mailbox in this organisation")]
+    [InlineData("not-that-target", "a different account under that id")]
+    [InlineData("target-not-a-user-mailbox", "not to a shared mailbox, a room or a group")]
+    [InlineData("target-disabled", "switched off")]
+    [InlineData("target-address", "The forwarding address is not an address of the account mail is forwarded to. Nothing was changed.")]
     [InlineData("list-changed", "changed in Exchange while this change was being made")]
     [InlineData("UnAuthorized", "Exchange.ManageAsApp")]
     [InlineData("The term 'Set-Mailbox' is not recognized as the name of a cmdlet", "Recipient Management")]
@@ -318,6 +336,67 @@ public class ExchangeOnlineMailboxWriterTests
         Assert.False(ExchangeOnlineMailboxWriter.IsInside("mary@example.com", Array.Empty<string>()));
         Assert.False(ExchangeOnlineMailboxWriter.IsInside("mary@sub.example.com", new[] { "example.com" }));
         Assert.False(ExchangeOnlineMailboxWriter.IsInside("mary@notexample.com", new[] { "example.com" }));
+    }
+
+    /// <summary>
+    /// The write script itself, run by Windows PowerShell with every Exchange command replaced by a stand-in: what it
+    /// refuses about the account a forward goes to, and that a refused forward sets nothing. Exchange is not reached.
+    /// </summary>
+    [Theory]
+    [InlineData("the address is another account's", "Paul.Reed@example.com", "UserMailbox", false, SalesId, "target-address")]
+    [InlineData("the address only contains theirs", "xsales@example.com", "UserMailbox", false, SalesId, "target-address")]
+    [InlineData("their SIP address is not a mail address", "sip.sales@example.com", "UserMailbox", false, SalesId, "target-address")]
+    [InlineData("a shared mailbox", "sales@example.com", "SharedMailbox", false, SalesId, "target-not-a-user-mailbox")]
+    [InlineData("switched off", "sales@example.com", "UserMailbox", true, SalesId, "target-disabled")]
+    [InlineData("another account under that id", "sales@example.com", "UserMailbox", false, "99999999-0000-0000-0000-000000000009", "not-that-target")]
+    [InlineData("no mailbox", "sales@example.com", null, false, SalesId, "target-not-found")]
+    [InlineData("their primary address", "Sales@Example.com", "UserMailbox", false, SalesId, null)]
+    [InlineData("another address of theirs", "sales.team@example.com", "UserMailbox", false, SalesId, null)]
+    public async Task The_script_forwards_only_to_an_address_the_named_account_has_now(string why, string forwardTo, string? type, bool off, string foundId, string? refused)
+    {
+        var target = type is null ? "$null" : $"[pscustomobject]@{{ ExternalDirectoryObjectId = '{foundId}'; RecipientTypeDetails = '{type}'; AccountDisabled = ${off.ToString().ToLowerInvariant()}; EmailAddresses = @('SMTP:sales@example.com', 'smtp:sales.team@example.com', 'SIP:sip.sales@example.com') }}";
+        var (answer, set) = await RunWithStandInsAsync(target, ExchangeMailboxWrite.ForwardingOf(MaryId, forwardTo, true, SalesId));
+
+        Assert.True(refused == (answer.TryGetProperty("error", out var error) ? error.GetString() : null), why + ": " + answer);
+        Assert.Equal(refused is null, answer.GetProperty("ok").GetBoolean());
+        Assert.Equal(refused is null ? new[] { "SET " + forwardTo } : Array.Empty<string>(), set);
+    }
+
+    [Fact]
+    public async Task Without_whose_address_it_is_the_script_forwards_as_it_did()
+    {
+        var (answer, set) = await RunWithStandInsAsync("$null", ExchangeMailboxWrite.ForwardingOf(MaryId, "anybody@example.com", true));
+        Assert.True(answer.GetProperty("ok").GetBoolean(), answer.ToString());
+        Assert.Equal(new[] { "SET anybody@example.com" }, set);
+    }
+
+    private static async Task<(JsonElement Answer, string[] Set)> RunWithStandInsAsync(string target, ExchangeMailboxWrite request)
+    {
+        // A function is found before a command of the same name, so nothing of Exchange or the certificate store is reached.
+        var standIns = $$"""
+            function Get-Item { [CmdletBinding()] param($LiteralPath) 'a certificate' }
+            function Import-Module { [CmdletBinding()] param($Name) }
+            function Connect-ExchangeOnline { [CmdletBinding()] param($AppId, $Organization, $Certificate, [switch]$ShowBanner, $CommandName) }
+            function Disconnect-ExchangeOnline { [CmdletBinding()] param([switch]$Confirm) }
+            function Get-Mailbox { [CmdletBinding()] param($Identity)
+                if ($Identity -eq '{{SalesId}}') { return {{target}} }
+                [pscustomobject]@{ ExternalDirectoryObjectId = $Identity; IsDirSynced = $false; RecipientTypeDetails = 'UserMailbox'; EmailAddresses = @('SMTP:mary.jones@example.com'); PrimarySmtpAddress = 'mary.jones@example.com' } }
+            function Set-Mailbox { [CmdletBinding()] param($Identity, $ForwardingSmtpAddress, $ForwardingAddress, $DeliverToMailboxAndForward, [switch]$Confirm) [Console]::Error.WriteLine('SET ' + $ForwardingSmtpAddress) }
+
+            """;
+        var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(standIns + ExchangeOnlineWriteScript.Text)) })
+            start.ArgumentList.Add(argument);
+        using var run = System.Diagnostics.Process.Start(start)!;
+        var output = run.StandardOutput.ReadToEndAsync();
+        var errors = run.StandardError.ReadToEndAsync();
+        await run.StandardInput.WriteAsync(ExchangeOnlineMailboxWriter.BuildInput(request, Creds, "example.onmicrosoft.com"));
+        run.StandardInput.Close();
+        await run.WaitForExitAsync();
+        var line = (await output).Split('\n').Select(l => l.Trim()).LastOrDefault(l => l.StartsWith('{'));
+        Assert.True(line is not null, await errors);
+        using var doc = JsonDocument.Parse(line!);
+        return (doc.RootElement.Clone(), (await errors).Split('\n').Select(l => l.Trim()).Where(l => l.StartsWith("SET ", StringComparison.Ordinal)).ToArray());
     }
 
     [Fact]

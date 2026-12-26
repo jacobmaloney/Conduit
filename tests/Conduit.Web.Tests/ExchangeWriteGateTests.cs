@@ -22,7 +22,7 @@ public class ExchangeWriteGateTests
     private const string Holder = "aaaaaaaa-0000-0000-0000-000000000002";
 
     private static string Payload(string operation, string? mailbox = Mailbox, string? connection = "Exchange Online", int schema = 1,
-        string? address = null, bool? hidden = null, string? forwardTo = null, bool? keepCopy = null, string? accessKind = null, string? trustee = null)
+        string? address = null, bool? hidden = null, string? forwardTo = null, bool? keepCopy = null, string? accessKind = null, string? trustee = null, string? forwardToId = null)
     {
         var d = new Dictionary<string, object?> { ["schemaVersion"] = schema, ["operation"] = operation };
         if (connection != null) d["sourceConnectionName"] = connection;
@@ -33,6 +33,7 @@ public class ExchangeWriteGateTests
         if (keepCopy != null) d["keepCopy"] = keepCopy;
         if (accessKind != null) d["accessKind"] = accessKind;
         if (trustee != null) d["trusteeObjectGuid"] = trustee;
+        if (forwardToId != null) d["forwardToObjectGuid"] = forwardToId;
         return JsonSerializer.Serialize(d);
     }
 
@@ -93,6 +94,13 @@ public class ExchangeWriteGateTests
         { Payload("SetHiddenFromAddressLists"), "hidden or shown was not said" },
         { Payload("SetForwarding", forwardTo: "nobody"), "forwarding address is not an e-mail address" },
         { Payload("SetForwarding"), "forwarding address is not an e-mail address" },
+        // Version 2 is a forward that says whose address it goes to, whole or not at all; no other version is known.
+        { Payload("SetForwarding", schema: 2, forwardTo: "mary.elsewhere@example.com"), "does not say whose address mail is forwarded to" },
+        { Payload("SetForwarding", schema: 2, forwardTo: "mary.elsewhere@example.com", forwardToId: ""), "account mail is forwarded to is not named" },
+        { Payload("SetForwarding", forwardTo: "mary.elsewhere@example.com", forwardToId: "mary.jones@example.com"), "account mail is forwarded to is not named" },
+        { Payload("SetForwarding", schema: 2, forwardTo: "mary.elsewhere@example.com", forwardToId: Mailbox), "not forwarded to itself" },
+        { Payload("SetForwarding", schema: 3, forwardTo: "mary.elsewhere@example.com", forwardToId: Holder), "version this job server does not know" },
+        { Payload("GrantAccess", schema: 2, accessKind: "FullAccess", trustee: Holder), "version this job server does not know" },
         { Payload("GrantAccess", accessKind: "Owner", trustee: Holder), "kind of access is not one of" },
         { Payload("GrantAccess", trustee: Holder), "kind of access is not one of" },
         { Payload("GrantAccess", accessKind: "FullAccess", trustee: "mary.jones@example.com"), "other account is not named" },
@@ -252,6 +260,26 @@ public class ExchangeWriteGateTests
     }
 
     [Fact]
+    public void Mail_is_forwarded_to_a_named_account_only_when_it_is_an_enabled_member_user()
+    {
+        Assert.Contains("not a user account in this organisation", ExchangeWriteGate.CheckForwardTarget(null));
+        Assert.Contains("guest", ExchangeWriteGate.CheckForwardTarget(new EntraDirectoryWriter.OwnerFacts("Guest", Enabled: true, IsMember: false)));
+        Assert.Contains("switched-off", ExchangeWriteGate.CheckForwardTarget(new EntraDirectoryWriter.OwnerFacts("Mary Jones", Enabled: false, IsMember: true)));
+        Assert.Null(ExchangeWriteGate.CheckForwardTarget(new EntraDirectoryWriter.OwnerFacts("Mary Jones", true, true)));
+
+        // Who is looked up: the holder of an access given, the account a forward names, and nobody for anything else.
+        string? Other(string json) => ExchangeWriteGate.OtherAccount(ExchangeWriteGate.Parse(json).Payload!);
+        foreach (var version in new[] { 1, 2 })
+            Assert.Equal(Holder, Other(Payload("SetForwarding", schema: version, forwardTo: "mary.elsewhere@example.com", forwardToId: Holder.ToUpperInvariant())));
+        Assert.Null(Other(Payload("SetForwarding", forwardTo: "mary.elsewhere@example.com")));
+        Assert.Equal(Holder, Other(Payload("GrantAccess", accessKind: "FullAccess", trustee: Holder)));
+        Assert.Null(Other(Payload("RemoveAccess", accessKind: "FullAccess", trustee: Holder)));
+        // It reaches the script, which reads that mailbox itself.
+        Assert.Contains("ExchangeMailboxWrite.ForwardingOf(mailbox, payload.ForwardTo!, payload.KeepCopy ?? true, payload.ForwardToObjectGuid)", Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs"));
+        Assert.Contains("ExchangeWriteGate.OtherAccount(payload) is not null ? ExchangeWriteGate.CheckForwardTarget(look.Holder) : null", Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs"));
+    }
+
+    [Fact]
     public void The_account_is_checked_after_the_switches_and_before_the_ceiling_and_before_Exchange_is_reached()
     {
         var executor = Source("src/Conduit.Web/Services/ExchangeAgentWriteExecutor.cs").Replace("\r\n", "\n");
@@ -260,7 +288,7 @@ public class ExchangeWriteGateTests
         var admit = body.IndexOf("ExchangeWriteGate.Admit(changes, access, payloadJson)", StringComparison.Ordinal);
         var credential = body.IndexOf("_credentialMap.GetTenantIdByNameAsync(connection)", StringComparison.Ordinal);
         var systemType = body.IndexOf("string.Equals(mapped.SystemType, ExchangeOnlineAdapter.Type, StringComparison.OrdinalIgnoreCase)", StringComparison.Ordinal);
-        var look = body.IndexOf("await _guard.LookAsync(mailbox, op == ExchangeWriteGate.GrantAccess ? payload.TrusteeObjectGuid : null, ct)", StringComparison.Ordinal);
+        var look = body.IndexOf("await _guard.LookAsync(mailbox, ExchangeWriteGate.OtherAccount(payload), ct)", StringComparison.Ordinal);
         var unread = body.IndexOf("return Refuse(commandId, op, mailbox, connection, asked, ExchangeWriteGate.DirectoryUnread);", StringComparison.Ordinal);
         var ceiling = body.IndexOf("if (ExchangeWriteGate.IsHandover(op) && !HandoverCeiling.TryTake(DateTime.UtcNow))", StringComparison.Ordinal);
         var writer = body.IndexOf("ExchangeOnlineMailboxWriter.Create(", StringComparison.Ordinal);
@@ -281,6 +309,7 @@ public class ExchangeWriteGateTests
         Assert.Equal("address m.jones@example.com", P(ExchangeWriteGate.AuditDetail, Payload("AddAddress", address: "m.jones@example.com")));
         Assert.Equal("hidden", P(ExchangeWriteGate.AuditDetail, Payload("SetHiddenFromAddressLists", hidden: true)));
         Assert.Equal("to mary.elsewhere@example.com, no copy kept", P(ExchangeWriteGate.AuditDetail, Payload("SetForwarding", forwardTo: "mary.elsewhere@example.com", keepCopy: false)));
+        Assert.Equal("to mary.elsewhere@example.com of " + Holder + ", copy kept", P(ExchangeWriteGate.AuditDetail, Payload("SetForwarding", schema: 2, forwardTo: "mary.elsewhere@example.com", forwardToId: Holder)));
         Assert.Equal("SendAs for " + Holder, P(ExchangeWriteGate.AuditDetail, Payload("GrantAccess", accessKind: "SendAs", trustee: Holder)));
     }
 

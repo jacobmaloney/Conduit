@@ -19,6 +19,11 @@ public sealed class ApplyExchangeWritePayload
     [JsonPropertyName("address")] public string? Address { get; set; }
     [JsonPropertyName("hidden")] public bool? Hidden { get; set; }
     [JsonPropertyName("forwardTo")] public string? ForwardTo { get; set; }
+    /// <summary>
+    /// SetForwarding: whose address <see cref="ForwardTo"/> must be, by Microsoft Entra object id. Version 2 of the
+    /// command always carries it; version 1 need not (an administrator's own forward to an address they typed).
+    /// </summary>
+    [JsonPropertyName("forwardToObjectGuid")] public string? ForwardToObjectGuid { get; set; }
     [JsonPropertyName("keepCopy")] public bool? KeepCopy { get; set; }
     /// <summary>FullAccess, SendAs or SendOnBehalf.</summary>
     [JsonPropertyName("accessKind")] public string? AccessKind { get; set; }
@@ -112,12 +117,29 @@ public static class ExchangeWriteGate
         return null;
     }
 
+    /// <summary>The live check of the account mail is forwarded to, the same as a holder's. Null when it may be; otherwise the refusal.</summary>
+    public static string? CheckForwardTarget(EntraDirectoryWriter.OwnerFacts? live)
+    {
+        if (live is null) return "ApplyExchangeWrite: refused: the account mail is forwarded to is not a user account in this organisation.";
+        if (!live.IsMember) return "ApplyExchangeWrite: refused: mail is not forwarded to a guest from here.";
+        if (!live.Enabled) return "ApplyExchangeWrite: refused: mail is not forwarded to a switched-off account.";
+        return null;
+    }
+
+    /// <summary>The other account a change is held to, by Microsoft Entra object id: who is given access, or whose address mail goes to. Null when there is none to check.</summary>
+    public static string? OtherAccount(ApplyExchangeWritePayload p) => p.Operation switch
+    {
+        GrantAccess => p.TrusteeObjectGuid,
+        SetForwarding => p.ForwardToObjectGuid,
+        _ => null
+    };
+
     /// <summary>What the audit line says was asked for, beyond the operation and the mailbox.</summary>
     public static string AuditDetail(ApplyExchangeWritePayload p) => p.Operation switch
     {
         AddAddress or RemoveAddress or SetPrimaryAddress => "address " + p.Address,
         SetHiddenFromAddressLists => p.Hidden == true ? "hidden" : "shown",
-        SetForwarding => string.Concat("to ", p.ForwardTo, p.KeepCopy == false ? ", no copy kept" : ", copy kept"),
+        SetForwarding => string.Concat("to ", p.ForwardTo, p.ForwardToObjectGuid is null ? "" : string.Concat(" of ", p.ForwardToObjectGuid), p.KeepCopy == false ? ", no copy kept" : ", copy kept"),
         GrantAccess or RemoveAccess => string.Concat(p.AccessKind, " for ", p.TrusteeObjectGuid),
         _ => "-"
     };
@@ -152,11 +174,13 @@ public static class ExchangeWriteGate
             return (null, Refused("the command could not be read."));
         }
         if (p is null) return (null, Refused("the command could not be read."));
-        if (p.SchemaVersion != 1) return (null, Refused("the command is of a version this job server does not know."));
+        if (p.SchemaVersion is not (1 or 2)) return (null, Refused("the command is of a version this job server does not know."));
         if (string.IsNullOrWhiteSpace(p.SourceConnectionName)) return (null, Refused("the command names no connection."));
         if (p.SourceConnectionName.Length > MaxConnectionNameLength || p.SourceConnectionName.Any(char.IsControl))
             return (null, Refused("the command names no connection."));
         if (p.Operation is null || !Operations.Contains(p.Operation)) return (null, Refused("that is not a change this job server makes to a mailbox."));
+        // Version 2 is a forward that says whose address it goes to, and nothing else. A job server from before it refuses it.
+        if (p.SchemaVersion == 2 && p.Operation != SetForwarding) return (null, Refused("the command is of a version this job server does not know."));
         if (!Guid.TryParse(p.MailboxObjectGuid, out var mailbox)) return (null, Refused("the mailbox is not named by its Microsoft Entra object id."));
         p.MailboxObjectGuid = mailbox.ToString("D");
 
@@ -172,6 +196,14 @@ public static class ExchangeWriteGate
             case SetForwarding:
                 p.ForwardTo = p.ForwardTo?.Trim();
                 if (!AddressListChange.IsAddress(p.ForwardTo)) return (null, Refused("the forwarding address is not an e-mail address (name@domain)."));
+                if (p.ForwardToObjectGuid is null)
+                {
+                    if (p.SchemaVersion == 2) return (null, Refused("the command does not say whose address mail is forwarded to."));
+                    break;
+                }
+                if (!Guid.TryParse(p.ForwardToObjectGuid, out var target)) return (null, Refused("the account mail is forwarded to is not named by its Microsoft Entra object id."));
+                if (target == mailbox) return (null, Refused("a mailbox is not forwarded to itself."));
+                p.ForwardToObjectGuid = target.ToString("D");
                 break;
             case GrantAccess or RemoveAccess:
                 if (p.AccessKind is null || !AccessKinds.Contains(p.AccessKind)) return (null, Refused("the kind of access is not one of full access, send as, send on behalf."));
@@ -310,12 +342,14 @@ public sealed class EntraExchangeAccountGuard : IExchangeAccountGuard
 ///      Online connection of this job server. Nothing in the payload carries or selects a credential;
 ///   3  whose mailbox it is, read live in Microsoft Entra: the mailbox of an account that holds an admin role, can
 ///      switch one on for itself, or is in a group that can be given admin roles, is never changed from here; and a mailbox is given only to an enabled member user,
-///      never a guest, a group or a switched-off account. No answer from Entra is a refusal;
+///      never a guest, a group or a switched-off account. The account a forward says it goes to is held to the same.
+///      No answer from Entra is a refusal;
 ///   4  an hourly ceiling on grants of access and forwards;
 ///   5  an address change is worked out by the one address-list rule both products use
 ///      (<see cref="AddressListChange.Apply"/>) from the list read live just before, and the script writes it
 ///      only while the mailbox still has that list;
-///   6  the writer forwards only inside the organisation's own domains, and the script refuses a synced mailbox,
+///   6  the writer forwards only inside the organisation's own domains, and, when the command says whose address it
+///      is, only to an address that account's own mailbox has at that moment; and the script refuses a synced mailbox,
 ///      a system mailbox, and any mailbox or holder whose Entra object id is not the one named;
 ///   7  never throws to the caller, never logs the payload, never passes on what Exchange itself said;
 ///   8  every change writes a structured audit line (command id, operation, mailbox, what was asked, outcome).
@@ -399,7 +433,7 @@ public sealed class ExchangeAgentWriteExecutor
         // (3) Whose mailbox it is, and who is being given it, as Microsoft Entra has them now.
         try
         {
-            var look = await _guard.LookAsync(mailbox, op == ExchangeWriteGate.GrantAccess ? payload.TrusteeObjectGuid : null, ct);
+            var look = await _guard.LookAsync(mailbox, ExchangeWriteGate.OtherAccount(payload), ct);
             // Written whether the change then goes ahead or is refused: the log shows every time this door relied
             // on that answer in place of the read.
             if (look.EligibilityNotLicensed)
@@ -407,7 +441,8 @@ public sealed class ExchangeAgentWriteExecutor
                     "AUDIT ApplyExchangeWrite {CommandId}: {Operation} on mailbox {Mailbox} through connection '{Connection}': role eligibility was not read. Microsoft Entra answered that this organisation has no licence for it, so nobody is taken as eligible.",
                     commandId, op, mailbox, connection);
             var accountRefusal = !look.DirectoryFound ? ExchangeWriteGate.NoDirectory : ExchangeWriteGate.CheckMailboxAccount(look.Mailbox, look.EligibleForRole)
-                ?? (op == ExchangeWriteGate.GrantAccess ? ExchangeWriteGate.CheckHolder(look.Holder) : null);
+                ?? (op == ExchangeWriteGate.GrantAccess ? ExchangeWriteGate.CheckHolder(look.Holder)
+                    : ExchangeWriteGate.OtherAccount(payload) is not null ? ExchangeWriteGate.CheckForwardTarget(look.Holder) : null);
             if (accountRefusal is not null) return Refuse(commandId, op, mailbox, connection, asked, accountRefusal);
         }
         catch (OperationCanceledException)
@@ -457,7 +492,7 @@ public sealed class ExchangeAgentWriteExecutor
                 var request = op switch
                 {
                     ExchangeWriteGate.SetHiddenFromAddressLists => ExchangeMailboxWrite.HiddenOf(mailbox, payload.Hidden!.Value),
-                    ExchangeWriteGate.SetForwarding => ExchangeMailboxWrite.ForwardingOf(mailbox, payload.ForwardTo!, payload.KeepCopy ?? true),
+                    ExchangeWriteGate.SetForwarding => ExchangeMailboxWrite.ForwardingOf(mailbox, payload.ForwardTo!, payload.KeepCopy ?? true, payload.ForwardToObjectGuid),
                     ExchangeWriteGate.ClearForwarding => ExchangeMailboxWrite.NoForwardingOf(mailbox),
                     _ => ExchangeMailboxWrite.AccessOf(ExchangeWriteGate.ScriptOperationFor(op, payload.AccessKind!), mailbox, payload.TrusteeObjectGuid!)
                 };

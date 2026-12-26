@@ -39,6 +39,8 @@ public sealed record ExchangeMailboxWrite
     public IReadOnlyList<string>? ExpectedAddresses { get; private init; }
     public bool? Hidden { get; private init; }
     public string? ForwardTo { get; private init; }
+    /// <summary>Whose mailbox <see cref="ForwardTo"/> must be an address of, by Microsoft Entra object id. Null when the command does not say.</summary>
+    public string? ForwardToId { get; private init; }
     public bool? KeepCopy { get; private init; }
     /// <summary>The other account, by its Microsoft Entra object id.</summary>
     public string? TrusteeId { get; private init; }
@@ -46,7 +48,7 @@ public sealed record ExchangeMailboxWrite
     public static ExchangeMailboxWrite ReadOf(string mailboxId) => new() { Operation = Read, MailboxId = mailboxId };
     public static ExchangeMailboxWrite AddressesOf(string mailboxId, IReadOnlyList<string> wholeList, IReadOnlyList<string> expectedBefore) => new() { Operation = SetAddresses, MailboxId = mailboxId, Addresses = wholeList, ExpectedAddresses = expectedBefore };
     public static ExchangeMailboxWrite HiddenOf(string mailboxId, bool hidden) => new() { Operation = SetHidden, MailboxId = mailboxId, Hidden = hidden };
-    public static ExchangeMailboxWrite ForwardingOf(string mailboxId, string forwardTo, bool keepCopy) => new() { Operation = SetForwarding, MailboxId = mailboxId, ForwardTo = forwardTo, KeepCopy = keepCopy };
+    public static ExchangeMailboxWrite ForwardingOf(string mailboxId, string forwardTo, bool keepCopy, string? forwardToId = null) => new() { Operation = SetForwarding, MailboxId = mailboxId, ForwardTo = forwardTo, KeepCopy = keepCopy, ForwardToId = forwardToId };
     public static ExchangeMailboxWrite NoForwardingOf(string mailboxId) => new() { Operation = ClearForwarding, MailboxId = mailboxId };
     public static ExchangeMailboxWrite AccessOf(string operation, string mailboxId, string trusteeId) => new() { Operation = operation, MailboxId = mailboxId, TrusteeId = trusteeId };
 }
@@ -92,7 +94,8 @@ internal sealed record ExchangeShellContext(ExchangeOnlineCredentials? Credentia
 ///
 /// The script refuses, whatever it was asked: a mailbox synced from on-premises, a mailbox the service keeps for
 /// its own work, a mailbox whose Entra object id is not the one named, and a holder that is not an enabled user
-/// mailbox of this organisation with the Entra object id named.
+/// mailbox of this organisation with the Entra object id named. A forward that says whose address it goes to is held
+/// to the same: an enabled user mailbox with that id, and the address is one of its own, read just before the write.
 /// </summary>
 public sealed class ExchangeOnlineMailboxWriter
 {
@@ -196,6 +199,12 @@ public sealed class ExchangeOnlineMailboxWriter
                 if (!ForwardAddress.IsMatch(to)) throw new ArgumentException("The forwarding address is not an e-mail address (name@domain).");
                 input["forwardTo"] = to;
                 input["keepCopy"] = request.KeepCopy ?? true;
+                if (request.ForwardToId is not null)
+                {
+                    if (!Guid.TryParse(request.ForwardToId, out var target)) throw new ArgumentException("The account mail is forwarded to is not named by its Microsoft Entra object id.");
+                    if (target == mailbox) throw new ArgumentException("A mailbox is not forwarded to itself.");
+                    input["forwardToId"] = target.ToString("D");
+                }
                 break;
             case ExchangeMailboxWrite.GrantFullAccess or ExchangeMailboxWrite.RemoveFullAccess
                 or ExchangeMailboxWrite.GrantSendAs or ExchangeMailboxWrite.RemoveSendAs
@@ -273,6 +282,12 @@ public sealed class ExchangeOnlineMailboxWriter
             case "not-that-holder": return "Exchange found a different account under that id than the one named. Nothing was changed.";
             case "holder-not-a-user-mailbox": return "Access is given only to a person's own user mailbox, not to a shared mailbox, a room or a group.";
             case "holder-disabled": return "The other account is switched off. Access is not given to a switched-off account.";
+            case "target": return "The account mail is forwarded to is not named by its Microsoft Entra object id.";
+            case "target-not-found": return "The account mail is forwarded to has no mailbox in this organisation. Nothing was changed.";
+            case "not-that-target": return "Exchange found a different account under that id than the one mail is forwarded to. Nothing was changed.";
+            case "target-not-a-user-mailbox": return "Mail is forwarded only to a person's own user mailbox, not to a shared mailbox, a room or a group.";
+            case "target-disabled": return "The account mail is forwarded to is switched off. Mail is not forwarded to a switched-off account.";
+            case "target-address": return "The forwarding address is not an address of the account mail is forwarded to. Nothing was changed.";
             case "list-changed": return "The mailbox's addresses changed in Exchange while this change was being made. Nothing was written; try again.";
             case "unknown operation": return "That is not a change this job server makes to a mailbox.";
         }
@@ -331,6 +346,18 @@ try {
         if ([string]$holder.ExternalDirectoryObjectId -ne $trustee) { throw 'not-that-holder' }
         if ([string]$holder.RecipientTypeDetails -ne 'UserMailbox') { throw 'holder-not-a-user-mailbox' }
         if ($holder.AccountDisabled) { throw 'holder-disabled' }
+    }
+    $forwardToId = [string]$in.forwardToId
+    if (($operation -eq 'setForwarding') -and $forwardToId) {
+        if ($forwardToId -notmatch $guid) { throw 'target' }
+        $target = Get-Mailbox -Identity $forwardToId -ErrorAction SilentlyContinue
+        if (-not $target) { throw 'target-not-found' }
+        if ([string]$target.ExternalDirectoryObjectId -ne $forwardToId) { throw 'not-that-target' }
+        if ([string]$target.RecipientTypeDetails -ne 'UserMailbox') { throw 'target-not-a-user-mailbox' }
+        if ($target.AccountDisabled) { throw 'target-disabled' }
+        $own = New-Object System.Collections.Generic.List[string]
+        foreach ($a in @($target.EmailAddresses)) { $own.Add([string]$a) }
+        if (-not ($own -contains ('smtp:' + [string]$in.forwardTo))) { throw 'target-address' }
     }
     switch ($operation) {
         'read' { }
