@@ -288,7 +288,8 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         string source,
         IReadOnlyList<GroupMembership> memberships,
         bool membersOutsideReadScopeExpected,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool acceptLargeRemoval = false)
     {
         if (memberships.Count == 0) return new GroupMembershipOutcome(0, 0);
 
@@ -434,8 +435,10 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         // included) and when the push began; the rows it did not refresh are marked removed there. A chunk that failed
         // leaves the groups unreconciled for this run (their rows were not all refreshed), and a reconcile that fails is
         // logged, never counted as an incomplete push: the next run reconciles again.
+        // REMOVAL-HOLD-01: the catalog keeps the memberships of a group that would lose too many at once, and says how many.
+        var groupsHeld = 0;
         if (failedChunks == 0)
-            await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), notHeldByGroup, cancellationToken);
+            groupsHeld = await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), notHeldByGroup, acceptLargeRemoval, cancellationToken);
 
         _logger.LogInformation(
             "IC group-membership emission complete (tenant={TenantId}, groups={Groups}, edgesPersisted={EdgesPersisted}, membersUnresolved={MembersUnresolved}, groupsUnresolved={GroupsUnresolved}).",
@@ -443,10 +446,15 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
 
         var membersThatShouldExist = membersOutsideReadScopeExpected ? 0 : membersUnresolvedTotal;
         if (failedChunks > 0 || membersThatShouldExist > 0 || groupsUnresolvedTotal > 0)
-            throw new InvalidOperationException(
+        {
+            var incomplete = new InvalidOperationException(
                 $"IC group-membership emission incomplete: failedChunks={failedChunks}, membersUnresolved={membersUnresolvedTotal}, groupsUnresolved={groupsUnresolvedTotal}, edgesPersisted={edgesPersistedTotal}. The prior checkpoint must be retained for replay.");
+            // REMOVAL-HOLD-01: the reconcile ran; what it held must still reach the run log, or it can never be accepted.
+            incomplete.Data[GroupMembershipOutcome.GroupsHeldDataKey] = groupsHeld;
+            throw incomplete;
+        }
 
-        return new GroupMembershipOutcome(edgesPersistedTotal, membersUnresolvedTotal);
+        return new GroupMembershipOutcome(edgesPersistedTotal, membersUnresolvedTotal, groupsHeld);
     }
 
     public async Task<ConnectorTestResult> TestConnectionAsync(CancellationToken cancellationToken)
@@ -1990,10 +1998,11 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         return counts;
     }
 
-    private async Task ReconcileGroupMembershipsAsync(
+    private async Task<int> ReconcileGroupMembershipsAsync(
         HttpClient client, string baseUrl, string source, IReadOnlyList<GroupMembership> memberships, DateTime seenSinceUtc,
-        Dictionary<string, int>? notHeldByGroup, CancellationToken ct)
+        Dictionary<string, int>? notHeldByGroup, bool acceptLargeRemoval, CancellationToken ct)
     {
+        var heldTotal = 0;
         var groupIds = memberships.Select(m => m.GroupSourceId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
         foreach (var chunk in groupIds.Chunk(1000))
         {
@@ -2005,6 +2014,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                 GroupSourceUniqueIds = chunk,
                 SeenSinceUtc = seenSinceUtc,
                 MemberCounts = MemberCountsFor(memberships, chunk, notHeldByGroup),
+                AcceptLargeRemoval = acceptLargeRemoval,
             };
             try
             {
@@ -2017,8 +2027,16 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                 }
                 var text = await resp.Content.ReadAsStringAsync(ct);
                 var removed = 0;
-                try { using var doc = JsonDocument.Parse(text); if (doc.RootElement.TryGetProperty("membershipsRemoved", out var r) && r.ValueKind == JsonValueKind.Number) removed = r.GetInt32(); } catch (JsonException) { }
-                _logger.LogInformation("IC group-membership reconcile (tenant={TenantId}, groups={Groups}): {Removed} stale row(s) marked removed.", _tenantId, chunk.Length, removed);
+                var held = 0;
+                try
+                {
+                    using var doc = JsonDocument.Parse(text);
+                    if (doc.RootElement.TryGetProperty("membershipsRemoved", out var r) && r.ValueKind == JsonValueKind.Number) removed = r.GetInt32();
+                    if (doc.RootElement.TryGetProperty("groupsHeld", out var h) && h.ValueKind == JsonValueKind.Number) held = h.GetInt32();
+                }
+                catch (JsonException) { }
+                heldTotal += held;
+                _logger.LogInformation("IC group-membership reconcile (tenant={TenantId}, groups={Groups}): {Removed} stale row(s) marked removed, {Held} group(s) held.", _tenantId, chunk.Length, removed, held);
             }
             catch (OperationCanceledException) { throw; }
             catch (Exception ex)
@@ -2026,6 +2044,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                 _logger.LogWarning(ex, "IC group-membership reconcile threw (tenant={TenantId}, groups={Groups}); stale rows wait for the next run.", _tenantId, chunk.Length);
             }
         }
+        return heldTotal;
     }
 
     private Task<HttpResponseMessage> PostJsonWithRetryAsync(

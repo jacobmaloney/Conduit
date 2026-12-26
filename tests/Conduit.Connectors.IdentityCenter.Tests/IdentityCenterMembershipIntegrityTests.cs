@@ -113,6 +113,39 @@ public class IdentityCenterMembershipIntegrityTests
         Assert.Equal(JsonValueKind.Null, olderDoc.RootElement.GetProperty("memberCounts").ValueKind);
     }
 
+    /// <summary>
+    /// REMOVAL-HOLD-01: the catalog keeps the memberships of a group that would lose too many at once and says how many
+    /// groups it held; the sink reports that, and asks the catalog to let them go only when an administrator accepted.
+    /// </summary>
+    [Fact]
+    public async Task The_reconcile_reports_groups_the_catalog_held_and_carries_an_accepted_removal()
+    {
+        static HttpResponseMessage Reconcile(int held) => new(HttpStatusCode.OK)
+        {
+            Content = new StringContent($"{{\"groupsResolved\":1,\"groupsUnresolved\":0,\"membershipsRemoved\":0,\"groupsHeld\":{held}}}")
+        };
+        var held = new CapturingHandler(call => call == 1 ? Ok(1) : Reconcile(1));
+        var outcome = await Sink(held).EmitGroupMembershipsAsync("fixture", Edges(1), membersOutsideReadScopeExpected: false, default);
+        Assert.Equal(1, outcome.GroupsHeld);
+        using (var doc = JsonDocument.Parse(held.Bodies[1]))
+            Assert.False(doc.RootElement.GetProperty("acceptLargeRemoval").GetBoolean());
+
+        var accepted = new CapturingHandler(call => call == 1 ? Ok(1) : Reconcile(0));
+        outcome = await Sink(accepted).EmitGroupMembershipsAsync("fixture", Edges(1), membersOutsideReadScopeExpected: false, default, acceptLargeRemoval: true);
+        Assert.Equal(0, outcome.GroupsHeld);
+        using (var doc = JsonDocument.Parse(accepted.Bodies[1]))
+            Assert.True(doc.RootElement.GetProperty("acceptLargeRemoval").GetBoolean());
+        // An incomplete push (a member the catalog does not hold) still says what the reconcile held.
+        var heldAndIncomplete = new CapturingHandler(call => call == 1
+            ? new(HttpStatusCode.OK) { Content = new StringContent("{\"edgesPersisted\":0,\"membersResolved\":0,\"membersUnresolved\":1,\"groupsResolved\":1,\"groupsUnresolved\":0}") }
+            : Reconcile(2));
+        var incomplete = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            Sink(heldAndIncomplete).EmitGroupMembershipsAsync("fixture", Edges(1), membersOutsideReadScopeExpected: false, default));
+        Assert.Equal(2, incomplete.Data[GroupMembershipOutcome.GroupsHeldDataKey]);
+        Assert.Equal("memberships of group", Conduit.Sync.Orchestration.RemovalHold.MembershipsOf("group"));
+        Assert.Contains("memberships of group", Conduit.Sync.Orchestration.RemovalHold.HeldClassesIn(new[] { "    Tombstoning HELD (class 'memberships of group'): 2 group(s) would lose ..." }));
+    }
+
     [Fact]
     public async Task Complete_chunks_return_the_persisted_count_and_people_target_remains_unsupported_noop()
     {

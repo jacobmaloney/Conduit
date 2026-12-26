@@ -33,6 +33,13 @@ public static class RemovalHold
     /// <summary>How a held class is named in the run log; read back by <see cref="HeldClassesIn"/>.</summary>
     public const string HeldLinePrefix = "Tombstoning HELD (class '";
 
+    /// <summary>
+    /// The name a held membership removal goes by in the run log (and in the Run dialog), for the groups of
+    /// <paramref name="objectClass"/>: one run may remove at most max(5, 10% of a group's members) of it, more is held
+    /// on the catalog's side and accepted the same way as a class.
+    /// </summary>
+    public static string MembershipsOf(string objectClass) => "memberships of " + objectClass;
+
     /// <summary>The trigger that accepts, naming the person (kept to letters, digits and @ . _ -, within the trigger's 100 characters).</summary>
     public static string AcceptTriggerFor(string? person)
     {

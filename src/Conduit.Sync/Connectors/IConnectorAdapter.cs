@@ -617,7 +617,15 @@ public interface IGroupMembershipEmittingSink
 }
 
 /// <summary>What a membership push did: the pairs the sink saved, and the pairs it left out because it does not hold the member.</summary>
-public sealed record GroupMembershipOutcome(int EdgesPersisted, int MembersNotHeld);
+/// <remarks>
+/// <c>GroupsHeld</c> (REMOVAL-HOLD-01): groups whose stale memberships the sink kept, because too many of their members
+/// went unseen at once. A member list that came back short must not strip a group in one run.
+/// </remarks>
+public sealed record GroupMembershipOutcome(int EdgesPersisted, int MembersNotHeld, int GroupsHeld = 0)
+{
+    /// <summary>The key under which an incomplete push's exception carries the groups the reconcile held (an int).</summary>
+    public const string GroupsHeldDataKey = "Conduit.GroupsHeld";
+}
 
 /// <summary>
 /// A membership sink that can be told the project reads some classes from chosen containers only.
@@ -632,7 +640,8 @@ public interface IScopeAwareGroupMembershipEmittingSink : IGroupMembershipEmitti
         string source,
         IReadOnlyList<GroupMembership> memberships,
         bool membersOutsideReadScopeExpected,
-        CancellationToken cancellationToken);
+        CancellationToken cancellationToken,
+        bool acceptLargeRemoval = false);
 }
 
 /// <summary>The one place that decides whether members outside the read scope are expected.</summary>

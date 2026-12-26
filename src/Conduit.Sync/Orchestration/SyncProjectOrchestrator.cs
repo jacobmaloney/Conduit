@@ -591,6 +591,21 @@ public sealed class SyncProjectOrchestrator
     /// left out), so the limit is a share of what was looked at.
     /// Says why in the run log either way.
     /// </summary>
+    /// <summary>
+    /// REMOVAL-HOLD-01 for memberships: the catalog keeps the memberships of a group that would lose too many at once
+    /// (IdentityCenter MembershipRemovalHold) and says how many groups it held. Written as a held line, so the Run dialog
+    /// offers the accept; not counted as a failure, so a delta cursor still moves (the next whole read compares again).
+    /// </summary>
+    private async Task LogMembershipHoldAsync(Guid run, string objectClass, bool accepted, int groupsHeld)
+    {
+        if (accepted)
+            await Log(run, "Warning",
+                $"    Group memberships (class '{objectClass}'): an administrator accepted the membership removals the last run held; groups losing many members at once lose them on this run.");
+        else if (groupsHeld > 0)
+            await Log(run, "Error",
+                $"    {RemovalHold.HeldLinePrefix}{RemovalHold.MembershipsOf(objectClass)}'): {groupsHeld} group(s) would lose more than a tenth of their members (and more than five) at once. Their memberships were kept; the next run compares again, and members that come back are simply kept. If they really left those groups, run this project by hand and accept the held removal.");
+    }
+
     private async Task<bool> HoldLargeRemovalAsync(Guid run, string objectClass, IReadOnlyList<string> disappeared, int priorCount, bool accepted)
     {
         var percent = RemovalHold.MaxPercent(_config);
@@ -1956,10 +1971,14 @@ public sealed class SyncProjectOrchestrator
                 if (memSink is IScopeAwareGroupMembershipEmittingSink scopeAwareSink)
                 {
                     var otherNarrowedScopes = step is null ? 0 : await _workflowRepo.CountOtherNarrowedScopesAsync(project.Id, step.Id);
+                    var membershipsKey = RemovalHold.MembershipsOf(objectClass);
+                    var acceptMemberships = ctx.AcceptedClasses?.Contains(membershipsKey) == true;
                     var outcome = await scopeAwareSink.EmitGroupMembershipsAsync(
-                        icUpsertSource, groupMembershipBuffer, MemberScopeRule.MembersOutsideReadScopeExpected(otherNarrowedScopes), ct);
+                        icUpsertSource, groupMembershipBuffer, MemberScopeRule.MembersOutsideReadScopeExpected(otherNarrowedScopes), ct,
+                        acceptLargeRemoval: acceptMemberships);
                     edges = outcome.EdgesPersisted;
                     membersNotHeld = outcome.MembersNotHeld;
+                    await LogMembershipHoldAsync(run, objectClass, acceptMemberships, outcome.GroupsHeld);
                 }
                 else
                 {
@@ -1978,6 +1997,9 @@ public sealed class SyncProjectOrchestrator
             {
                 failed++;
                 await Log(run, "Error", $"    Group-membership emission threw: {ex.Message}. Upsert results stand.");
+                // The reconcile may have run before the push was found incomplete: what it held is still said.
+                if (ex.Data[GroupMembershipOutcome.GroupsHeldDataKey] is int heldOnThrow)
+                    await LogMembershipHoldAsync(run, objectClass, ctx.AcceptedClasses?.Contains(RemovalHold.MembershipsOf(objectClass)) == true, heldOnThrow);
             }
         }
 
