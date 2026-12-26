@@ -32,7 +32,19 @@ internal sealed record ScanVisibility(
 {
     /// <summary>False when the list of databases itself could not be read (SCAN-DATABASES-NOT-READ-01).</summary>
     public bool DatabasesRead { get; init; } = true;
+
+    /// <summary>SQL-MAY-CHANGE-01: what the scan account may change; null when the server did not say.</summary>
+    public ScanMayChange? MayChange { get; init; }
 }
+
+/// <summary>
+/// SQL-MAY-CHANGE-01 (walk 2026-12-26): what the job server's account may change on this server, read by the scan,
+/// so IdentityCenter offers only what the server will do. A null answer means the server did not say.
+/// </summary>
+internal sealed record ScanMayChange(bool? Logins, IReadOnlyList<string>? ServerRoles, IReadOnlyList<DatabaseMayChange> Databases);
+
+/// <summary>What the account may change in one database it opened.</summary>
+internal sealed record DatabaseMayChange(string Name, bool? Users, bool? Roles);
 
 /// <summary>
 /// SQL-SERVER-PAGE-01. Seen on a server scanned as the machine account with only VIEW SERVER STATE: every database was
@@ -90,8 +102,36 @@ internal static class SqlScanReport
             lastBackupType = db.LastBackupType
         }));
 
+    /// <summary>
+    /// SQL-MAY-CHANGE-01: the fixed server roles whose members the account may change. Seen on the lab (rolled-back
+    /// probe, 2026-12-26): a member of securityadmin was refused on every fixed role but its own, so the rule is the
+    /// server's: a member of the role, or a sysadmin for all of them. Null when the server did not say.
+    /// </summary>
+    internal static IReadOnlyList<string>? ChangeableServerRoles(bool? isSysadmin, IReadOnlyList<(string Role, bool? Member)> fixedRoles)
+    {
+        if (isSysadmin == true) return fixedRoles.Select(r => r.Role).ToList();
+        if (isSysadmin is null || fixedRoles.Count == 0 || fixedRoles.All(r => r.Member is null)) return null;
+        return fixedRoles.Where(r => r.Member == true).Select(r => r.Role).ToList();
+    }
+
+    /// <summary>
+    /// SQL-MAY-CHANGE-01: what the account may change in one database. Users need ALTER ANY USER. A fixed database
+    /// role's members need db_owner (or a sysadmin, who is the owner): on the lab a db_securityadmin was refused on
+    /// every fixed role, db_datareader included.
+    /// </summary>
+    internal static DatabaseMayChange InDatabase(string name, bool? isSysadmin, bool? alterAnyUser, bool? isOwner) =>
+        new(name, isSysadmin == true ? true : alterAnyUser, isSysadmin == true ? true : isOwner);
+
+    private static object? MayChangeJsonObject(ScanMayChange? m) => m is null ? null : new
+    {
+        logins = m.Logins,
+        serverRoles = m.ServerRoles,
+        databases = m.Databases.Select(d => new { name = d.Name, users = d.Users, roles = d.Roles }).ToList()
+    };
+
     internal static object VisibilityJsonObject(ScanVisibility v) => new
     {
+        mayChange = MayChangeJsonObject(v.MayChange),
         scanLogin = v.ScanLogin,
         databasesRead = v.DatabasesRead,
         isSysadmin = v.IsSysadmin,

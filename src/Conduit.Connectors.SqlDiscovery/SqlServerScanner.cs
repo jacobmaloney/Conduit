@@ -631,6 +631,30 @@ SELECT SYSTEM_USER,
             }
         }
         catch (SqlException) { /* the server did not say; the report carries nulls */ }
+
+        // SQL-MAY-CHANGE-01: what this account may change, so IdentityCenter offers only what the server will do.
+        bool? changesLogins = null;
+        var fixedServerRoles = new List<(string Role, bool? Member)>();
+        try
+        {
+            const string maySql = @"
+SELECT N'', HAS_PERMS_BY_NAME(NULL, NULL, 'ALTER ANY LOGIN')
+UNION ALL
+SELECT name, IS_SRVROLEMEMBER(name) FROM sys.server_principals
+WHERE type = 'R' AND is_fixed_role = 1 AND name <> 'public' AND name NOT LIKE '##%';";
+            await using var cmd = new SqlCommand(maySql, conn);
+            await using var reader = await cmd.ExecuteReaderAsync(ct);
+            while (await reader.ReadAsync(ct))
+            {
+                var name = reader.IsDBNull(0) ? string.Empty : reader.GetString(0);
+                bool? answer = reader.IsDBNull(1) ? null : Convert.ToInt32(reader.GetValue(1), CultureInfo.InvariantCulture) == 1;
+                if (name.Length == 0) changesLogins = answer;
+                else fixedServerRoles.Add((name, answer));
+            }
+        }
+        catch (SqlException) { /* the server did not say; the page then leaves the decision to the server */ }
+        var databasesMayChange = new List<DatabaseMayChange>();
+
         var notOpened = new List<string>();
         var opened = 0;
 
@@ -719,6 +743,21 @@ ORDER BY r.name, dp.name;");
 
             try
             {
+                // SQL-MAY-CHANGE-01: users need ALTER ANY USER; fixed roles need db_owner.
+                var maySql = string.Concat(usePrefix,
+                    "SELECT HAS_PERMS_BY_NAME(DB_NAME(), 'DATABASE', 'ALTER ANY USER'), IS_ROLEMEMBER('db_owner');");
+                await using var cmd = new SqlCommand(maySql, conn);
+                await using var reader = await cmd.ExecuteReaderAsync(ct);
+                if (await reader.ReadAsync(ct))
+                {
+                    bool? Flag(int i) => reader.IsDBNull(i) ? null : Convert.ToInt32(reader.GetValue(i), CultureInfo.InvariantCulture) == 1;
+                    databasesMayChange.Add(SqlScanReport.InDatabase(db, isSysadmin, Flag(0), Flag(1)));
+                }
+            }
+            catch (SqlException) { databasesMayChange.Add(new DatabaseMayChange(db, false, false)); /* not opened: nothing changes in it */ }
+
+            try
+            {
                 // Orphaned users: a SQL/Windows DB principal whose SID has no
                 // matching server login.
                 var orphanSql = string.Concat(usePrefix, @"
@@ -760,7 +799,12 @@ WHERE dp.name = 'guest' AND dperm.permission_name = 'CONNECT' AND dperm.state_de
             guestEnabledDatabases = guestEnabledDbs,
             sysadmins,
             visibility = SqlScanReport.VisibilityJsonObject(
-                new ScanVisibility(scanLogin, isSysadmin, seesEveryLogin, sizesRead, backupsRead, opened, notOpened) { DatabasesRead = databasesRead })
+                new ScanVisibility(scanLogin, isSysadmin, seesEveryLogin, sizesRead, backupsRead, opened, notOpened)
+                {
+                    DatabasesRead = databasesRead,
+                    MayChange = new ScanMayChange(isSysadmin == true ? true : changesLogins,
+                        SqlScanReport.ChangeableServerRoles(isSysadmin, fixedServerRoles), databasesMayChange)
+                })
         });
     }
 
