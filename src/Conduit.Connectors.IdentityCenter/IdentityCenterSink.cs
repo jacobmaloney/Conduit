@@ -35,7 +35,7 @@ namespace Conduit.Connectors.IdentityCenter;
 /// write-back path back to the source directory. Stamping it here in Phase C is what
 /// makes that Phase D dispatch possible.
 /// </summary>
-public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink, IScopeAwareGroupMembershipEmittingSink
+public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink, IAcceptedRemovalTombstoneSink, IScopeAwareGroupMembershipEmittingSink
 {
     private readonly Guid _tenantId;
     private readonly IHttpClientFactory _httpFactory;
@@ -129,14 +129,32 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
     /// (<c>"Conduit"</c>) so IC resolves the SAME auto-seeded SourceConnectionId it
     /// upserts into — that resolution + IC's SourceConnectionId SQL guard is what
     /// gives per-connection scoping. IC enforces a 50% cap (returns Aborted=true
-    /// rather than deleting) unless Override is set; Conduit does NOT set Override.
+    /// rather than deleting) unless Override is set; Conduit sets it only for a removal an administrator accepted
+    /// after the job server held it (<see cref="EmitAcceptedTombstonesAsync"/>).
     ///
     /// IC caps a single request at 1000 ids; we chunk to stay under it. The caller
     /// (orchestrator) has already gated this on WasCompleteRead()==true.
     /// </summary>
-    public async Task<TombstoneEmitResult> EmitTombstonesAsync(
+    public Task<TombstoneEmitResult> EmitTombstonesAsync(
         string source,
         IReadOnlyList<string> sourceUniqueIds,
+        CancellationToken cancellationToken) =>
+        EmitTombstonesCoreAsync(source, sourceUniqueIds, overrideShareCap: false, cancellationToken);
+
+    /// <summary>
+    /// REMOVAL-HOLD-01: an administrator accepted this held removal on this run (the orchestrator calls this only
+    /// then), so IdentityCenter's share cap is told to let it pass; it records the override.
+    /// </summary>
+    public Task<TombstoneEmitResult> EmitAcceptedTombstonesAsync(
+        string source,
+        IReadOnlyList<string> sourceUniqueIds,
+        CancellationToken cancellationToken) =>
+        EmitTombstonesCoreAsync(source, sourceUniqueIds, overrideShareCap: true, cancellationToken);
+
+    private async Task<TombstoneEmitResult> EmitTombstonesCoreAsync(
+        string source,
+        IReadOnlyList<string> sourceUniqueIds,
+        bool overrideShareCap,
         CancellationToken cancellationToken)
     {
         var distinct = new List<string>(sourceUniqueIds.Count);
@@ -185,7 +203,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                         BatchId = Guid.NewGuid(),
                         KeyField = "employeeId",
                         KeyValues = slice,
-                        Override = false   // never override the IC 50% cap from Conduit
+                        Override = overrideShareCap   // only an administrator's accepted held removal
                     }
                     : new
                     {
@@ -194,7 +212,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                         SourceJobServerId = ConduitInstanceIdentity.JobServerIdFor(creds.BaseUrl),
                         SourceJobServerName = ConduitInstanceIdentity.Name,
                         SourceUniqueIds = slice,
-                        Override = false   // never override the IC 50% cap from Conduit
+                        Override = overrideShareCap   // only an administrator's accepted held removal
                     };
 
                 using var resp = await PostJsonWithRetryAsync(

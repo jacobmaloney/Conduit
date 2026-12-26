@@ -59,5 +59,20 @@ public class HrGoneFromSourceTests
         Assert.Equal("/api/objects/tombstones", handler.LastUri!.AbsolutePath);
         using var doc = JsonDocument.Parse(handler.LastBody!);
         Assert.Equal("guid-1", JsonCI.Prop(doc.RootElement, "SourceUniqueIds")[0].GetString());
+        Assert.False(JsonCI.Prop(doc.RootElement, "Override").GetBoolean());   // an ordinary run never passes the cap
+    }
+
+    /// <summary>REMOVAL-HOLD-01: only a removal an administrator accepted after the job server held it asks the catalog to pass its share cap.</summary>
+    [Fact]
+    public async Task Only_an_accepted_removal_asks_the_catalog_to_pass_its_share_cap()
+    {
+        var objects = new CapturingHandler(Processed);
+        await BuildSink(objects, "Objects").EmitAcceptedTombstonesAsync("Conduit", new[] { "guid-1" }, CancellationToken.None);
+        using (var doc = JsonDocument.Parse(objects.LastBody!))
+            Assert.True(JsonCI.Prop(doc.RootElement, "Override").GetBoolean());
+        var people = new CapturingHandler(Processed);
+        await BuildSink(people, "Identities").EmitAcceptedTombstonesAsync("Conduit", new[] { "GC10041" }, CancellationToken.None);
+        using (var doc = JsonDocument.Parse(people.LastBody!))
+            Assert.True(JsonCI.Prop(doc.RootElement, "Override").GetBoolean());
     }
 }

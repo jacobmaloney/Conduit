@@ -1803,7 +1803,12 @@ public sealed class SyncProjectOrchestrator
 
                     try
                     {
-                        var emit = await tombstoneSink.EmitTombstonesAsync(icUpsertSource, disappeared, ct);
+                        // REMOVAL-HOLD-01: an administrator accepted this class's held removal on this run, so the sink's
+                        // own share cap is told to let it pass (that cap is a second hold no one could lift).
+                        var acceptedHere = ctx.AcceptedClasses?.Contains(objectClass) == true;
+                        var emit = acceptedHere && tombstoneSink is IAcceptedRemovalTombstoneSink acceptingSink
+                            ? await acceptingSink.EmitAcceptedTombstonesAsync(icUpsertSource, disappeared, ct)
+                            : await tombstoneSink.EmitTombstonesAsync(icUpsertSource, disappeared, ct);
                         if (!emit.Succeeded)
                         {
                             failed++;

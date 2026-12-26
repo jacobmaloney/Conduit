@@ -99,7 +99,10 @@ public class RemovalHoldTests
         // The hold sits between "nothing disappeared" and the emission, so a held class reaches no sink.
         var none = engine.IndexOf("complete read, no disappeared records. Nothing to delete.", StringComparison.Ordinal);
         var hold = engine.IndexOf("else if (await HoldLargeRemovalAsync(run, objectClass, disappeared, priorIdsForDelete.Count - notSpokenFor,\n                             ctx.AcceptedClasses?.Contains(objectClass) == true))", StringComparison.Ordinal);
-        var emit = engine.IndexOf("var emit = await tombstoneSink.EmitTombstonesAsync(icUpsertSource, disappeared, ct);", StringComparison.Ordinal);
+        var emit = engine.IndexOf("var emit = acceptedHere && tombstoneSink is IAcceptedRemovalTombstoneSink acceptingSink\n                            ? await acceptingSink.EmitAcceptedTombstonesAsync(icUpsertSource, disappeared, ct)\n                            : await tombstoneSink.EmitTombstonesAsync(icUpsertSource, disappeared, ct);", StringComparison.Ordinal);
+        // Only the accepted class passes the sink's own cap; a source's own "deleted" never does.
+        Assert.Contains("var acceptedHere = ctx.AcceptedClasses?.Contains(objectClass) == true;", engine);
+        Assert.Single(System.Text.RegularExpressions.Regex.Matches(engine, "EmitAcceptedTombstonesAsync"));
         Assert.True(none > 0 && none < hold && hold < emit);
         Assert.Contains("ctx.AcceptedClasses?.Contains(objectClass) == true))\n                {\n                    // REMOVAL-HOLD-01: held, not failed: but the run says it did not finish its work, so it is seen.\n                    failed++;\n                }", engine);
         // Accepted only from the run's own trigger, only for the classes the previous run held, for both kinds of run.

@@ -580,6 +580,21 @@ public interface ITombstoneEmittingSink
 }
 
 /// <summary>
+/// REMOVAL-HOLD-01: a tombstone sink with its own share cap (IdentityCenter refuses more than half of a connection's
+/// live records in one request) that an administrator's accepted removal may pass. The job server's own hold already
+/// stopped the removal and an administrator, named in the run's trigger, accepted exactly this class on this run; a
+/// second cap that no one can lift would keep a small class's real removal waiting for ever. Used ONLY for an accepted
+/// held removal, never for an ordinary run and never for a source's own "deleted" statement.
+/// </summary>
+public interface IAcceptedRemovalTombstoneSink : ITombstoneEmittingSink
+{
+    Task<TombstoneEmitResult> EmitAcceptedTombstonesAsync(
+        string source,
+        IReadOnlyList<string> sourceUniqueIds,
+        CancellationToken cancellationToken);
+}
+
+/// <summary>
 /// One group→members edge to push to the sink. <see cref="GroupSourceId"/> is the
 /// group's source-side stable id (the SAME value used as the group object's
 /// SourceUniqueId on the upsert path); <see cref="MemberSourceIds"/> are the
