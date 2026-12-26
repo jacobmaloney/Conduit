@@ -1501,6 +1501,16 @@ public static class AttributeTemplateCatalog
             E("hasArchive", "hasArchive", false, "Boolean", sourceOnly: true),
             E("archiveName", "archiveName", sourceOnly: true),
             E("autoExpandingArchiveEnabled", "autoExpandingArchiveEnabled", false, "Boolean", sourceOnly: true),
+            // MAILBOX-HYGIENE-01: Exchange's mailbox statistics and quotas, from the same read. Absent when not answered.
+            E("mailboxStatisticsRead", "mailboxStatisticsRead", false, "Boolean", sourceOnly: true),
+            E("mailboxSizeBytes", "mailboxSizeBytes", false, "Integer", sourceOnly: true),
+            E("mailboxSize", "mailboxSize", sourceOnly: true),
+            E("mailboxItemCount", "mailboxItemCount", false, "Integer", sourceOnly: true),
+            E("lastUserActionTime", "lastUserActionTime", false, "DateTime", sourceOnly: true),
+            E("sendQuotaBytes", "sendQuotaBytes", false, "Integer", sourceOnly: true),
+            E("warningQuotaBytes", "warningQuotaBytes", false, "Integer", sourceOnly: true),
+            E("percentOfSendQuota", "percentOfSendQuota", false, "Integer", sourceOnly: true),
+            E("pastWarningQuota", "pastWarningQuota", false, "Boolean", sourceOnly: true),
         };
         // One row per (mailbox, kind, holder). permissionKind is SendOnBehalf today; FullAccess and SendAs use the
         // same row when a reader for them exists.

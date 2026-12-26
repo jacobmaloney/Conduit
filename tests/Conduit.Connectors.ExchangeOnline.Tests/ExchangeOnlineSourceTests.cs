@@ -518,7 +518,7 @@ public class ExchangeOnlineSourceTests
         Assert.Equal(new[]
         {
             "Connect-ExchangeOnline", "ConvertFrom-Json", "ConvertTo-Json", "Disconnect-ExchangeOnline",
-            "Get-DistributionGroup", "Get-EXOMailbox", "Get-Item", "Get-MailboxPermission", "Get-Recipient",
+            "Get-DistributionGroup", "Get-EXOMailbox", "Get-EXOMailboxStatistics", "Get-Item", "Get-MailboxPermission", "Get-Recipient",
             "Get-RecipientPermission", "Import-Module", "New-Object", "Select-Object"
         }, cmdlets);
 
@@ -634,9 +634,9 @@ public class ExchangeOnlineSourceTests
 
     private static readonly string MailboxFactsOutput =
         "{\"ok\":true,\"failed\":0,\"rows\":["
-        + $"{{\"m\":\"{JohnId}\",\"lh\":true,\"lhd\":\"2026-03-04T15:30:00Z\",\"lho\":\"Mary Jones\",\"lhu\":\"Unlimited\",\"ast\":\"Active\",\"an\":\"In-Place Archive -John Smith\",\"aex\":true,\"fs\":\"smtp:john.elsewhere@example.net\",\"fa\":\"\",\"df\":true}},"
-        + $"{{\"m\":\"{MaryId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"\",\"df\":false}},"
-        + $"{{\"m\":\"{SalesId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"Mary Jones\",\"df\":false}},"
+        + $"{{\"m\":\"{JohnId}\",\"lh\":true,\"lhd\":\"2026-03-04T15:30:00Z\",\"lho\":\"Mary Jones\",\"lhu\":\"Unlimited\",\"ast\":\"Active\",\"an\":\"In-Place Archive -John Smith\",\"aex\":true,\"fs\":\"smtp:john.elsewhere@example.net\",\"fa\":\"\",\"df\":true,\"st\":true,\"sz\":9500000000,\"ic\":120,\"lua\":\"2026-12-20T09:00:00Z\",\"pq\":10000000000,\"wq\":9000000000}},"
+        + $"{{\"m\":\"{MaryId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"\",\"df\":false,\"st\":true,\"sz\":1048576,\"ic\":3,\"lua\":\"2026-05-01T00:00:00Z\",\"pq\":null,\"wq\":null}},"
+        + $"{{\"m\":\"{SalesId}\",\"lh\":false,\"lhd\":null,\"lho\":\"\",\"lhu\":\"Unlimited\",\"ast\":\"None\",\"an\":\"\",\"aex\":false,\"fs\":\"\",\"fa\":\"Mary Jones\",\"df\":false,\"st\":false,\"sz\":null,\"ic\":null,\"lua\":null,\"pq\":10000000000,\"wq\":9000000000}},"
         + "{\"m\":\"\",\"lh\":true}"
         + "]}";
 
@@ -667,6 +667,56 @@ public class ExchangeOnlineSourceTests
         await foreach (var obj in result.Objects) objects.Add(obj);
         return (objects, result.WasCompleteRead());
     }
+
+    /// <summary>
+    /// MAILBOX-HYGIENE-01: the mailbox statistics and quotas from the same read. What Exchange did not answer is left
+    /// out, and so is what would be worked out from it: no "unused" without a last action, no "near its limit" on an
+    /// unlimited quota or without a size.
+    /// </summary>
+    [Fact]
+    public async Task Mailbox_size_use_and_quota_arrive_on_the_mailbox_and_nothing_is_guessed()
+    {
+        var (objects, _) = await RunAskingAsync(WithSignInDomain(), ShellFor(mailboxes: MailboxFactsOutput), "mailbox");
+
+        var john = One(objects, $"mailbox/{JohnId}");
+        Assert.Equal(true, john.Attributes["mailboxStatisticsRead"]);
+        Assert.Equal(9500000000L, john.Attributes["mailboxSizeBytes"]);
+        Assert.Equal("8.8 GB", john.Attributes["mailboxSize"]);
+        Assert.Equal(120L, john.Attributes["mailboxItemCount"]);
+        Assert.Equal("2026-12-20T09:00:00Z", john.Attributes["lastUserActionTime"]);
+        Assert.Equal(10000000000L, john.Attributes["sendQuotaBytes"]);
+        Assert.Equal(95, john.Attributes["percentOfSendQuota"]);
+        Assert.Equal(true, john.Attributes["pastWarningQuota"]);
+
+        var mary = One(objects, $"mailbox/{MaryId}");
+        Assert.Equal("1.0 MB", mary.Attributes["mailboxSize"]);
+        Assert.Equal("2026-05-01T00:00:00Z", mary.Attributes["lastUserActionTime"]);
+        // An unlimited quota: no percentage and no "past the warning".
+        Assert.False(mary.Attributes.ContainsKey("sendQuotaBytes"));
+        Assert.False(mary.Attributes.ContainsKey("percentOfSendQuota"));
+        Assert.False(mary.Attributes.ContainsKey("pastWarningQuota"));
+
+        // Statistics refused for this mailbox: it says so, keeps its quota, and claims no size or use.
+        var sales = One(objects, $"mailbox/{SalesId}");
+        Assert.Equal(false, sales.Attributes["mailboxStatisticsRead"]);
+        Assert.False(sales.Attributes.ContainsKey("mailboxSizeBytes"));
+        Assert.False(sales.Attributes.ContainsKey("lastUserActionTime"));
+        Assert.False(sales.Attributes.ContainsKey("percentOfSendQuota"));
+        Assert.False(sales.Attributes.ContainsKey("pastWarningQuota"));
+
+        // Not asked: no statistics attribute at all.
+        var room = One(objects, $"mailbox/{RoomId}");
+        Assert.False(room.Attributes.ContainsKey("mailboxStatisticsRead"));
+    }
+
+    [Theory]
+    [InlineData(0L, "0 bytes")]
+    [InlineData(1023L, "1023 bytes")]
+    [InlineData(1536L, "1.5 KB")]
+    [InlineData(5L * 1024 * 1024 * 1024, "5.0 GB")]
+    [InlineData(150L * 1024 * 1024 * 1024, "150 GB")]
+    public void A_mailbox_size_reads_as_people_write_it(long bytes, string words) =>
+        Assert.Equal(words, ExchangeOnlineMapping.SizeWords(bytes));
 
     [Fact]
     public async Task Litigation_hold_archive_and_mailbox_forwarding_arrive_on_the_mailbox_when_the_connection_asks()

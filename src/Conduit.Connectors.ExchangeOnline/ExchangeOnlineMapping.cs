@@ -103,6 +103,7 @@ internal static class ExchangeOnlineMapping
                 Put(attrs, "litigationHoldOwner", facts.LitigationHoldOwner);
                 Put(attrs, "litigationHoldDuration", facts.LitigationHoldDuration);
             }
+            PutStatistics(attrs, facts);
         }
 
         attrs["inboxRulesRead"] = rules is not null;
@@ -125,6 +126,44 @@ internal static class ExchangeOnlineMapping
         }
 
         return new ConnectorObject { SourceId = SourceIdFor(MailboxClass, self.Key), ObjectClass = MailboxClass, Attributes = attrs };
+    }
+
+    /// <summary>
+    /// MAILBOX-HYGIENE-01: the mailbox's size and use, and how near it is to the size at which Exchange stops it
+    /// sending. A figure Exchange did not give is left out, and so is anything worked out from it: a mailbox whose
+    /// statistics were not read is never "unused", and one whose quota is unlimited is never "near its limit".
+    /// </summary>
+    private static void PutStatistics(Dictionary<string, object?> attrs, MailboxFacts facts)
+    {
+        if (facts.StatisticsRead is { } read) attrs["mailboxStatisticsRead"] = read;
+        if (facts.SizeBytes is { } size)
+        {
+            attrs["mailboxSizeBytes"] = size;
+            attrs["mailboxSize"] = SizeWords(size);
+        }
+        if (facts.ItemCount is { } items) attrs["mailboxItemCount"] = items;
+        Put(attrs, "lastUserActionTime", facts.LastUserActionTime);
+        if (facts.SendQuotaBytes is { } send and > 0)
+        {
+            attrs["sendQuotaBytes"] = send;
+            if (facts.SizeBytes is { } used) attrs["percentOfSendQuota"] = (int)Math.Min(100, used * 100 / send);
+        }
+        if (facts.WarningQuotaBytes is { } warn and > 0)
+        {
+            attrs["warningQuotaBytes"] = warn;
+            // Exchange's own line: past it, Exchange starts warning the user that the mailbox is nearly full.
+            if (facts.SizeBytes is { } used) attrs["pastWarningQuota"] = used >= warn;
+        }
+    }
+
+    /// <summary>A size as people read it: 512 KB, 3.4 MB, 12.1 GB.</summary>
+    internal static string SizeWords(long bytes)
+    {
+        string[] units = { "bytes", "KB", "MB", "GB", "TB" };
+        double value = bytes;
+        var unit = 0;
+        while (value >= 1024 && unit < units.Length - 1) { value /= 1024; unit++; }
+        return unit == 0 ? $"{bytes} bytes" : value.ToString(value >= 100 ? "0" : "0.0", System.Globalization.CultureInfo.InvariantCulture) + " " + units[unit];
     }
 
     /// <summary>

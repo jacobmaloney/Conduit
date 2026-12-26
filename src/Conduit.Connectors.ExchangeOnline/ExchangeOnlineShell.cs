@@ -37,11 +37,16 @@ internal sealed record AccessRead(IReadOnlyList<AccessGrant>? Grants, string? Fa
 /// <summary>
 /// What only Exchange PowerShell says about one mailbox: litigation hold, the archive, and forwarding set on the
 /// mailbox itself. A null member was not answered; it is never turned into "no".
+/// MAILBOX-HYGIENE-01: also its size, item count and the last time its user did anything in it (Exchange's mailbox
+/// statistics), and the sizes at which Exchange warns and stops it sending. <paramref name="StatisticsRead"/> says
+/// whether the statistics were answered for this mailbox.
 /// </summary>
 internal sealed record MailboxFacts(
     bool? LitigationHoldEnabled, string? LitigationHoldDate, string? LitigationHoldOwner, string? LitigationHoldDuration,
     string? ArchiveStatus, string? ArchiveName, bool? AutoExpandingArchiveEnabled,
-    string? ForwardingSmtpAddress, string? ForwardingAddress, bool? DeliverToMailboxAndForward);
+    string? ForwardingSmtpAddress, string? ForwardingAddress, bool? DeliverToMailboxAndForward,
+    bool? StatisticsRead = null, long? SizeBytes = null, long? ItemCount = null, string? LastUserActionTime = null,
+    long? SendQuotaBytes = null, long? WarningQuotaBytes = null);
 
 /// <summary>An owner of a distribution list. The Entra object id is there when Exchange could say which recipient the owner is.</summary>
 internal sealed record ListOwner(string? EntraObjectId, string Name, string? Address);
@@ -159,7 +164,8 @@ internal static class ExchangeOnlineShellReads
             facts[id.ToString("D")] = new MailboxFacts(
                 Flag(row, "lh"), ExchangeOnlineMapping.Str(row, "lhd"), ExchangeOnlineMapping.Str(row, "lho"), ExchangeOnlineMapping.Str(row, "lhu"),
                 ExchangeOnlineMapping.Str(row, "ast"), ExchangeOnlineMapping.Str(row, "an"), Flag(row, "aex"),
-                ExchangeOnlineMapping.SmtpOf(ExchangeOnlineMapping.Str(row, "fs")), ExchangeOnlineMapping.Str(row, "fa"), Flag(row, "df"));
+                ExchangeOnlineMapping.SmtpOf(ExchangeOnlineMapping.Str(row, "fs")), ExchangeOnlineMapping.Str(row, "fa"), Flag(row, "df"),
+                Flag(row, "st"), Whole(row, "sz"), Whole(row, "ic"), ExchangeOnlineMapping.Str(row, "lua"), Whole(row, "pq"), Whole(row, "wq"));
         }
         return facts;
     }
@@ -245,6 +251,10 @@ internal static class ExchangeOnlineShellReads
             ? v.ValueKind == JsonValueKind.True ? true : v.ValueKind == JsonValueKind.False ? false : null
             : null;
 
+    /// <summary>A whole number the script wrote, or null when it wrote none (or something that is not one).</summary>
+    private static long? Whole(JsonElement row, string name) =>
+        ExchangeOnlineMapping.TryProp(row, name, out var v) && v.ValueKind == JsonValueKind.Number && v.TryGetInt64(out var n) && n >= 0 ? n : null;
+
     /// <summary>The script's own failure, as a sentence an administrator can act on. The raw text is passed on only in a bounded form.</summary>
     internal static string Explain(string? error)
     {
@@ -321,17 +331,29 @@ try {
             }
         }
         'mailboxes' {
-            $wanted = 'ExternalDirectoryObjectId','LitigationHoldEnabled','LitigationHoldDate','LitigationHoldOwner','LitigationHoldDuration','ArchiveStatus','ArchiveName','AutoExpandingArchiveEnabled','ForwardingSmtpAddress','ForwardingAddress','DeliverToMailboxAndForward'
+            $wanted = 'ExternalDirectoryObjectId','ExchangeGuid','LitigationHoldEnabled','LitigationHoldDate','LitigationHoldOwner','LitigationHoldDuration','ArchiveStatus','ArchiveName','AutoExpandingArchiveEnabled','ForwardingSmtpAddress','ForwardingAddress','DeliverToMailboxAndForward','ProhibitSendQuota','IssueWarningQuota'
             foreach ($x in @(Get-EXOMailbox -ResultSize Unlimited -Properties $wanted)) {
                 $id = [string]$x.ExternalDirectoryObjectId
                 if (-not $id) { continue }
                 $since = $null
                 if ($x.LitigationHoldDate) { $since = ([datetime]$x.LitigationHoldDate).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                $stats = $null
+                try { $stats = Get-EXOMailboxStatistics -ExchangeGuid $x.ExchangeGuid -Properties LastUserActionTime } catch { $stats = $null }
+                $size = $null; $items = $null; $used = $null
+                if ($stats) {
+                    if (([string]$stats.TotalItemSize) -match '\(([0-9,]+) bytes\)') { $size = [int64]($Matches[1] -replace ',', '') }
+                    if ($null -ne $stats.ItemCount) { $items = [int64]$stats.ItemCount }
+                    if ($stats.LastUserActionTime) { $used = ([datetime]$stats.LastUserActionTime).ToUniversalTime().ToString('yyyy-MM-ddTHH:mm:ssZ') }
+                }
+                $send = $null; $warn = $null
+                if (([string]$x.ProhibitSendQuota) -match '\(([0-9,]+) bytes\)') { $send = [int64]($Matches[1] -replace ',', '') }
+                if (([string]$x.IssueWarningQuota) -match '\(([0-9,]+) bytes\)') { $warn = [int64]($Matches[1] -replace ',', '') }
                 $rows.Add([pscustomobject]@{
                     m = $id
                     lh = [bool]$x.LitigationHoldEnabled; lhd = $since; lho = [string]$x.LitigationHoldOwner; lhu = [string]$x.LitigationHoldDuration
                     ast = [string]$x.ArchiveStatus; an = (@($x.ArchiveName) -join '; '); aex = [bool]$x.AutoExpandingArchiveEnabled
                     fs = [string]$x.ForwardingSmtpAddress; fa = [string]$x.ForwardingAddress; df = [bool]$x.DeliverToMailboxAndForward
+                    st = [bool]($null -ne $stats); sz = $size; ic = $items; lua = $used; pq = $send; wq = $warn
                 })
             }
         }
