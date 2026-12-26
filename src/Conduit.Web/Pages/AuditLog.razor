@@ -126,8 +126,9 @@
     private int totalPages = 1;
 
     // Filters
-    private DateTime? startDate = DateTime.Today.AddDays(-7);
-    private DateTime? endDate = DateTime.Today.AddDays(1);
+    // AUDIT-DAYS-UTC-01: the last seven UTC days, today included (entries are stamped and shown in UTC).
+    private DateTime? startDate = DateTime.UtcNow.Date.AddDays(-7);
+    private DateTime? endDate = DateTime.UtcNow.Date;
     private string? selectedAction = "";
     private string? selectedResourceType = "";
     private string? userId = "";

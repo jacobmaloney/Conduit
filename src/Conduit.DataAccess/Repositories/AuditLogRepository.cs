@@ -35,7 +35,7 @@ public class AuditLogRepository : BaseRepository
                 SELECT *, ROW_NUMBER() OVER (ORDER BY Timestamp DESC) AS RowNum
                 FROM AuditLogs
                 WHERE (@StartDate IS NULL OR Timestamp >= @StartDate)
-                AND (@EndDate IS NULL OR Timestamp <= @EndDate)
+                AND (@EndDate IS NULL OR Timestamp < @EndDate)
                 AND (@Action IS NULL OR Action = @Action)
                 AND (@ResourceType IS NULL OR ResourceType = @ResourceType)
                 AND (@UserId IS NULL OR UserId = @UserId)
@@ -45,7 +45,7 @@ public class AuditLogRepository : BaseRepository
             SELECT COUNT(*)
             FROM AuditLogs
             WHERE (@StartDate IS NULL OR Timestamp >= @StartDate)
-            AND (@EndDate IS NULL OR Timestamp <= @EndDate)
+            AND (@EndDate IS NULL OR Timestamp < @EndDate)
             AND (@Action IS NULL OR Action = @Action)
             AND (@ResourceType IS NULL OR ResourceType = @ResourceType)
             AND (@UserId IS NULL OR UserId = @UserId);";
@@ -77,19 +77,19 @@ public class AuditLogRepository : BaseRepository
                 AVG(DATEDIFF(MILLISECOND, '00:00:00', Duration)) as AvgDurationMs
             FROM AuditLogs
             WHERE (@StartDate IS NULL OR Timestamp >= @StartDate)
-            AND (@EndDate IS NULL OR Timestamp <= @EndDate);
+            AND (@EndDate IS NULL OR Timestamp < @EndDate);
 
             SELECT Action, COUNT(*) as Count
             FROM AuditLogs
             WHERE (@StartDate IS NULL OR Timestamp >= @StartDate)
-            AND (@EndDate IS NULL OR Timestamp <= @EndDate)
+            AND (@EndDate IS NULL OR Timestamp < @EndDate)
             GROUP BY Action
             ORDER BY Count DESC;
 
             SELECT ResourceType, COUNT(*) as Count
             FROM AuditLogs
             WHERE (@StartDate IS NULL OR Timestamp >= @StartDate)
-            AND (@EndDate IS NULL OR Timestamp <= @EndDate)
+            AND (@EndDate IS NULL OR Timestamp < @EndDate)
             GROUP BY ResourceType
             ORDER BY Count DESC;";
 

@@ -54,7 +54,15 @@ namespace Conduit.Web.Services
         private Task InsertLogAsync(AuditLog log) => _repository.InsertAsync(log);
 
         /// <summary>
-        /// Gets audit logs with filtering and pagination
+        /// AUDIT-DAYS-UTC-01: the days a person picks as the range, as the instants the log is read between. Entries
+        /// are stamped in UTC and shown in UTC, so a day is a UTC day; the last day counts in full (the read ends
+        /// before the next day begins). The server's own calendar plays no part.
+        /// </summary>
+        public static (DateTime? From, DateTime? Before) UtcDays(DateTime? firstDay, DateTime? lastDay) =>
+            (firstDay?.Date, lastDay?.Date.AddDays(1));
+
+        /// <summary>
+        /// Gets audit logs with filtering and pagination, from the start of the first day to the end of the last (UTC days).
         /// </summary>
         public async Task<(List<AuditLog> Logs, int TotalCount)> GetLogsAsync(
             DateTime? startDate = null,
@@ -68,8 +76,9 @@ namespace Conduit.Web.Services
             var startRow = (page - 1) * pageSize + 1;
             var endRow = page * pageSize;
 
+            var (from, before) = UtcDays(startDate, endDate);
             return await _repository.GetPagedAsync(
-                startDate, endDate, action, resourceType, userId, startRow, endRow);
+                from, before, action, resourceType, userId, startRow, endRow);
         }
 
         /// <summary>
@@ -77,8 +86,9 @@ namespace Conduit.Web.Services
         /// </summary>
         public async Task<AuditLogStatistics> GetStatisticsAsync(DateTime? startDate = null, DateTime? endDate = null)
         {
+            var (from, before) = UtcDays(startDate, endDate);
             var (stats, actionCounts, resourceCounts) =
-                await _repository.GetStatisticsAsync(startDate, endDate);
+                await _repository.GetStatisticsAsync(from, before);
 
             return new AuditLogStatistics
             {
