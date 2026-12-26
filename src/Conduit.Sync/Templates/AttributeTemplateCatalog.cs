@@ -1414,6 +1414,20 @@ public static class AttributeTemplateCatalog
             E("size", "size"),
             E("vCores", "vCores"),
             E("sqlEdition", "sqlEdition"),   // AZURE-ACCESS-01: SQL VM image edition or Arc SQL edition
+            // AZURE-IDENTITY-CERT-01: the resource's managed identity (identityPrincipalId is its Entra service
+            // principal's object id), a certificate's dates and issuer, and the host names a site or certificate serves.
+            E("kind", "kind"),
+            E("identityType", "identityType"),
+            E("identityPrincipalId", "identityPrincipalId"),
+            E("identityClientId", "identityClientId"),
+            E("userAssignedIdentities", "userAssignedIdentities"),
+            E("userAssignedIdentityCount", "userAssignedIdentityCount", false, "Integer"),
+            E("hostNames", "hostNames"),
+            E("certificateSubject", "certificateSubject"),
+            E("certificateIssuer", "certificateIssuer"),
+            E("certificateIssued", "certificateIssued", false, "DateTime"),
+            E("certificateExpires", "certificateExpires", false, "DateTime"),
+            E("certificateThumbprint", "certificateThumbprint"),
         };
         // AZURE-ACCESS-01: one row per Azure role assignment. Like azureresource it has no IdentityCenter template,
         // so every row passes through under its own name into ObjectAttributes. principalId is the Entra object id of

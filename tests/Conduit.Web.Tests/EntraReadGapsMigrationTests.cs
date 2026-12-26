@@ -22,12 +22,26 @@ public class EntraReadGapsMigrationTests
     public void Migration_49_is_the_one_migration_a_schema_at_48_needs()
     {
         var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
-        var m49 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 48 }));
+        var m49 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 48 }), m => m.Version == 49);
         Assert.Equal(49, m49.Version);
         Assert.Contains("('user', 'employeeLeaveDateTime', 'employeeLeaveDateTime', 1)", m49.SqlScript);
         Assert.Contains("('user', 'customSecurityAttributes', 'customSecurityAttributes', 2)", m49.SqlScript);
         Assert.Contains("('user', 'customSecurityAttributeCount', 'customSecurityAttributeCount', 3)", m49.SqlScript);
         Assert.Contains("WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source)", m49.SqlScript);
+    }
+
+    // AZURE-IDENTITY-CERT-01: 50 is the newest, the only one a schema at 49 needs, and it touches only Azure resource steps.
+    [Fact]
+    public void Migration_50_is_the_one_migration_a_schema_at_49_needs()
+    {
+        var migrator = new DatabaseMigrator("Server=offline;Database=offline;", NullLogger<DatabaseMigrator>.Instance);
+        var m50 = Assert.Single(migrator.GetRequiredMigrations(new SchemaAnalysisResult { CurrentVersion = 49 }));
+        Assert.Equal(50, m50.Version);
+        Assert.Contains("t.SystemType = 'AzureResourceGraph'", m50.SqlScript);
+        Assert.Contains("('azureresource', 'identityPrincipalId', 'identityPrincipalId', 3)", m50.SqlScript);
+        Assert.Contains("('azureresource', 'certificateExpires', 'certificateExpires', 11)", m50.SqlScript);
+        Assert.DoesNotContain("pfxBlob", m50.SqlScript);
+        Assert.Contains("WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source)", m50.SqlScript);
     }
 
     [Fact]

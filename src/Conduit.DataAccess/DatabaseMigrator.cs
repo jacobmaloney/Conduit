@@ -1993,6 +1993,45 @@ JOIN (VALUES
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
             });
 
+            // AZURE-IDENTITY-CERT-01: the resource's managed identity, a certificate's dates and issuer, and host names,
+            // added to existing Azure resource steps the same way as 47 to 49.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 50,
+                Name = "Azure resource steps map managed identities, certificates and host names",
+                Description = "Adds the AZURE-IDENTITY-CERT-01 mappings to every existing Azure resource step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId, ws.ObjectClass
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.StepType = 'Mapping' AND t.SystemType = 'AzureResourceGraph'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+JOIN (VALUES
+    ('azureresource', 'kind', 'kind', 1),
+    ('azureresource', 'identityType', 'identityType', 2),
+    ('azureresource', 'identityPrincipalId', 'identityPrincipalId', 3),
+    ('azureresource', 'identityClientId', 'identityClientId', 4),
+    ('azureresource', 'userAssignedIdentities', 'userAssignedIdentities', 5),
+    ('azureresource', 'userAssignedIdentityCount', 'userAssignedIdentityCount', 6),
+    ('azureresource', 'hostNames', 'hostNames', 7),
+    ('azureresource', 'certificateSubject', 'certificateSubject', 8),
+    ('azureresource', 'certificateIssuer', 'certificateIssuer', 9),
+    ('azureresource', 'certificateIssued', 'certificateIssued', 10),
+    ('azureresource', 'certificateExpires', 'certificateExpires', 11),
+    ('azureresource', 'certificateThumbprint', 'certificateThumbprint', 12)
+) a(Class, Source, Sink, Ord) ON a.Class = s.ObjectClass
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

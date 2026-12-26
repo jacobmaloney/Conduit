@@ -64,8 +64,101 @@ public class AzureResourceGraphSourceTests
     public void Resources_kql_is_the_expected_constant()
     {
         Assert.Equal(
-            "Resources | project id, name, type, location, subscriptionId, resourceGroup, sku, tags, properties",
+            "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob'])) "
+            + "| project id, name, type, kind, location, subscriptionId, resourceGroup, sku, tags, identity, properties",
             AzureResourceGraphSource.ResourcesKql);
+    }
+
+    // AZURE-IDENTITY-CERT-01: every secret property name is removed in the query itself, so it never leaves Azure.
+    [Fact]
+    public void Every_certificate_secret_is_removed_inside_the_query()
+    {
+        foreach (var name in AzureResourceGraphSource.SecretPropertyNames)
+            Assert.Contains("'" + name + "'", AzureResourceGraphSource.ResourcesKql);
+        Assert.StartsWith("Resources | extend properties = bag_remove_keys(properties, ", AzureResourceGraphSource.ResourcesKql);
+    }
+
+    [Fact]
+    public async Task A_web_app_names_its_managed_identity_and_host_names()
+    {
+        const string page = """
+        { "data": [ {
+            "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/sites/app1",
+            "name": "app1", "type": "microsoft.web/sites", "kind": "app",
+            "identity": { "type": "SystemAssigned, UserAssigned", "principalId": "11111111-1111-1111-1111-111111111111",
+                          "userAssignedIdentities": {
+                              "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/zeta": {},
+                              "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/alpha": {} } },
+            "properties": { "hostNames": [ "www.example.com", "example.com", "WWW.example.com" ] }
+        } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+
+        Assert.Equal("app", o.Attributes["kind"]);
+        Assert.Equal("SystemAssigned, UserAssigned", o.Attributes["identityType"]);
+        Assert.Equal("11111111-1111-1111-1111-111111111111", o.Attributes["identityPrincipalId"]);
+        Assert.Equal("alpha; zeta", o.Attributes["userAssignedIdentities"]);
+        Assert.Equal("2", o.Attributes["userAssignedIdentityCount"]);
+        Assert.Equal("www.example.com; example.com", o.Attributes["hostNames"]);
+    }
+
+    [Fact]
+    public async Task A_resource_whose_identity_is_None_says_nothing_about_one()
+    {
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Communication/communicationServices/c1",
+            "name": "c1", "type": "microsoft.communication/communicationservices", "identity": { "type": "None" }, "properties": {} } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+        Assert.False(o.Attributes.ContainsKey("identityType"));
+        Assert.False(o.Attributes.ContainsKey("identityPrincipalId"));
+    }
+
+    [Fact]
+    public async Task A_user_assigned_identity_names_its_own_principal()
+    {
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.ManagedIdentity/userAssignedIdentities/alpha",
+            "name": "alpha", "type": "microsoft.managedidentity/userassignedidentities",
+            "properties": { "principalId": "22222222-2222-2222-2222-222222222222", "clientId": "33333333-3333-3333-3333-333333333333",
+                            "tenantId": "44444444-4444-4444-4444-444444444444" } } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+        Assert.Equal("User-assigned identity", o.Attributes["identityType"]);
+        Assert.Equal("22222222-2222-2222-2222-222222222222", o.Attributes["identityPrincipalId"]);
+        Assert.Equal("33333333-3333-3333-3333-333333333333", o.Attributes["identityClientId"]);
+    }
+
+    [Fact]
+    public async Task A_certificate_gives_its_dates_and_issuer_and_never_its_file_or_password()
+    {
+        // Even if Azure sent them anyway, the job server reads none of the secret properties.
+        const string page = """
+        { "data": [ { "id": "/subscriptions/s/resourceGroups/rg/providers/Microsoft.Web/certificates/c1",
+            "name": "c1", "type": "microsoft.web/certificates",
+            "properties": { "subjectName": "www.example.com", "hostNames": [ "www.example.com" ], "issuer": "Example CA",
+                            "issueDate": "2026-06-15T00:00:00Z", "expirationDate": "2027-06-15T23:59:59Z", "thumbprint": "ABC123",
+                            "pfxBlob": "SECRET-FILE", "password": "SECRET-PASSWORD", "cerBlob": "SECRET-CER" } } ] }
+        """;
+        var handler = new StubHandler(_ => Json(page));
+        using var http = new HttpClient(handler);
+        var o = Assert.Single(await DrainAsync(NewSource(handler), http, AzureResourceGraphSource.ResourcesKql,
+            AzureResourceGraphSource.ResourceClass));
+        Assert.Equal("www.example.com", o.Attributes["certificateSubject"]);
+        Assert.Equal("Example CA", o.Attributes["certificateIssuer"]);
+        Assert.Equal("2026-06-15T00:00:00Z", o.Attributes["certificateIssued"]);
+        Assert.Equal("2027-06-15T23:59:59Z", o.Attributes["certificateExpires"]);
+        Assert.Equal("ABC123", o.Attributes["certificateThumbprint"]);
+        Assert.DoesNotContain(o.Attributes.Values, v => v is string t && t.Contains("SECRET"));
     }
 
     [Fact]

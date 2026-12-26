@@ -48,8 +48,12 @@ public sealed class AzureResourceGraphSource : IConnectorSource
     // back as objects. Never interpolate into these.
     internal const string SubscriptionsKql =
         "ResourceContainers | where type =~ 'microsoft.resources/subscriptions' | project id, name, subscriptionId, tenantId, properties";
+    // AZURE-IDENTITY-CERT-01: an App Service certificate's properties carry the certificate file and its password
+    // (pfxBlob, password, cerBlob). They are removed inside Azure Resource Graph, so they never reach the job server.
+    internal static readonly string[] SecretPropertyNames = { "pfxBlob", "password", "cerBlob" };
     internal const string ResourcesKql =
-        "Resources | project id, name, type, location, subscriptionId, resourceGroup, sku, tags, properties";
+        "Resources | extend properties = bag_remove_keys(properties, dynamic(['pfxBlob','password','cerBlob'])) "
+        + "| project id, name, type, kind, location, subscriptionId, resourceGroup, sku, tags, identity, properties";
 
     // AZURE-ACCESS-01: who holds which Azure role, and where. One row per role assignment, with the role's name
     // joined in. Built-in role definitions live at the tenant root and custom ones under a subscription, so the
@@ -684,6 +688,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         };
         Set(attrs, "name", GetString(row, "name"));
         Set(attrs, "resourceType", GetString(row, "type"));
+        Set(attrs, "kind", GetString(row, "kind"));
         Set(attrs, "location", GetString(row, "location"));
         Set(attrs, "subscriptionId", GetString(row, "subscriptionId"));
         Set(attrs, "resourceGroup", GetString(row, "resourceGroup"));
@@ -709,9 +714,13 @@ public sealed class AzureResourceGraphSource : IConnectorSource
             if (!string.IsNullOrEmpty(flat)) attrs["tags"] = flat;
         }
 
+        ManagedIdentity(attrs, row);
+
         // ── Azure Hybrid Benefit extraction (RAW — no core-count math) ──
         if (row.TryGetProperty("properties", out var props) && props.ValueKind == JsonValueKind.Object)
         {
+            Certificate(attrs, props);
+
             // AZURE-ACCESS-01: SQL Server on an Azure VM keeps its license in sqlServerLicenseType (PAYG, AHUB, DR);
             // Arc-connected SQL Server uses licenseType (Paid, PAYG, LicenseOnly) like the PaaS resources.
             var licenseType = GetString(props, "licenseType") ?? GetString(props, "sqlServerLicenseType");
@@ -751,6 +760,70 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         }
 
         return new ConnectorObject { SourceId = id, ObjectClass = ResourceClass, Attributes = attrs };
+    }
+
+    /// <summary>
+    /// AZURE-IDENTITY-CERT-01: the resource's own managed identity. identityPrincipalId is the object id of the
+    /// identity's service principal in Microsoft Entra ID, the same value IdentityCenter keeps as that service
+    /// principal's SourceUniqueId. A user-assigned identity is itself a resource: its principal is in its properties.
+    /// </summary>
+    internal static void ManagedIdentity(Dictionary<string, object?> attrs, JsonElement row)
+    {
+        if (string.Equals(GetString(row, "type"), "microsoft.managedidentity/userassignedidentities", StringComparison.OrdinalIgnoreCase)
+            && row.TryGetProperty("properties", out var own) && own.ValueKind == JsonValueKind.Object)
+        {
+            attrs["identityType"] = "User-assigned identity";
+            Set(attrs, "identityPrincipalId", GetString(own, "principalId"));
+            Set(attrs, "identityClientId", GetString(own, "clientId"));
+            return;
+        }
+
+        if (!row.TryGetProperty("identity", out var identity) || identity.ValueKind != JsonValueKind.Object) return;
+        var type = GetString(identity, "type");
+        if (string.IsNullOrEmpty(type) || string.Equals(type, "None", StringComparison.OrdinalIgnoreCase)) return;
+        attrs["identityType"] = type;   // SystemAssigned, UserAssigned, or "SystemAssigned, UserAssigned"
+        Set(attrs, "identityPrincipalId", GetString(identity, "principalId"));
+
+        if (identity.TryGetProperty("userAssignedIdentities", out var assigned) && assigned.ValueKind == JsonValueKind.Object)
+        {
+            // Keys are the identities' resource ids; the name is the last segment.
+            var names = assigned.EnumerateObject()
+                .Select(p => p.Name.TrimEnd('/'))
+                .Select(id => id[(id.LastIndexOf('/') + 1)..])
+                .Where(n => n.Length > 0)
+                .OrderBy(n => n, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (names.Count > 0)
+            {
+                attrs["userAssignedIdentities"] = string.Join("; ", names);
+                attrs["userAssignedIdentityCount"] = names.Count.ToString(System.Globalization.CultureInfo.InvariantCulture);
+            }
+        }
+    }
+
+    /// <summary>
+    /// AZURE-IDENTITY-CERT-01: what a certificate is and when it runs out, and the host names a web app or a
+    /// certificate answers for. Never the certificate file or its password: those are named in
+    /// <see cref="SecretPropertyNames"/>, removed in the query and never read here.
+    /// </summary>
+    internal static void Certificate(Dictionary<string, object?> attrs, JsonElement props)
+    {
+        Set(attrs, "certificateExpires", GetString(props, "expirationDate"));
+        Set(attrs, "certificateIssued", GetString(props, "issueDate"));
+        Set(attrs, "certificateIssuer", GetString(props, "issuer"));
+        Set(attrs, "certificateSubject", GetString(props, "subjectName"));
+        Set(attrs, "certificateThumbprint", GetString(props, "thumbprint"));
+
+        if (props.TryGetProperty("hostNames", out var hosts) && hosts.ValueKind == JsonValueKind.Array)
+        {
+            var names = hosts.EnumerateArray()
+                .Where(h => h.ValueKind == JsonValueKind.String)
+                .Select(h => h.GetString()!)
+                .Where(h => h.Length > 0)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (names.Count > 0) attrs["hostNames"] = string.Join("; ", names);
+        }
     }
 
     /// <summary>
