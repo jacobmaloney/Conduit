@@ -159,6 +159,7 @@
                                     <strong>Make Microsoft Entra changes from IdentityCenter on this job server</strong>
                                 </label>
                             </div>
+                            @SettingReadNote(entraWritesRead)
 
                             @if (entraWritesState.Enabled)
                             {
@@ -310,6 +311,7 @@
                                     <strong>Carry out Intune device actions from IdentityCenter on this job server</strong>
                                 </label>
                             </div>
+                            @SettingReadNote(intuneActionsRead)
 
                             @if (intuneActionsState.Enabled)
                             {
@@ -426,6 +428,7 @@
                                 </div>
                             </div>
                             <div class="icb-form-help">A whole number from 1 to 100. The next run uses it.</div>
+                            @SettingReadNote(removalLimitsRead)
                             <div class="mt-2">
                                 <button type="button" class="ic-btn ic-btn-primary" disabled="@(removalLimitsSaving || !removalLimitsRead)" @onclick="SaveRemovalLimitsAsync">Save limits</button>
                             </div>
@@ -466,6 +469,7 @@
                                     <strong>Make Exchange Online mailbox changes from IdentityCenter on this job server</strong>
                                 </label>
                             </div>
+                            @SettingReadNote(exchangeWritesRead)
 
                             @if (exchangeWritesState.Enabled)
                             {
@@ -558,6 +562,7 @@
                                     <strong>Run scripts from IdentityCenter on this job server</strong>
                                 </label>
                             </div>
+                            @SettingReadNote(scriptsRead)
 
                             @if (scriptsState.Enabled)
                             {
@@ -952,14 +957,40 @@
         }
 
         icAgentEndpoints = IcAgentStatus.Snapshot();
-        await TestDatabaseConnection();
-        await LoadScriptsAsync();
-        await LoadEntraWritesAsync();
-        await LoadIntuneActionsAsync();
-        await LoadExtensionAttributesAsync();
-        await LoadRemovalLimitsAsync();
-        await LoadExchangeWritesAsync();
+        try
+        {
+            await TestDatabaseConnection();
+            await LoadScriptsAsync();
+            await LoadEntraWritesAsync();
+            await LoadIntuneActionsAsync();
+            await LoadExtensionAttributesAsync();
+            await LoadRemovalLimitsAsync();
+            await LoadExchangeWritesAsync();
+        }
+        finally
+        {
+            settingsLoaded = true;
+        }
     }
+
+    // SETTING-READ-NOTE-01 (walk 2026-12-26): for the first seconds an ON switch was drawn off and disabled, and a setting
+    // that could not be read looked the same as one that is off. Each switch now says which of the two it is.
+    private bool settingsLoaded;
+
+    private RenderFragment SettingReadNote(bool read) => __builder =>
+    {
+        if (!settingsLoaded)
+        {
+            <div class="icb-form-help mb-2" role="status">Reading the current setting...</div>
+        }
+        else if (!read)
+        {
+            <div class="icb-notice icb-notice-warning mb-2" role="status">
+                <i class="oi oi-warning" aria-hidden="true"></i>
+                <div class="icb-notice-body">The current setting could not be read, so it cannot be changed here now. Until it can be read, the job server treats it as off. Reload the page to try again.</div>
+            </div>
+        }
+    };
 
     // REMOVAL-HOLD-01: the two limits on what one sync run may remove.
     private int removalRecordPercent = Conduit.Sync.Orchestration.RemovalHold.DefaultMaxPercent;
