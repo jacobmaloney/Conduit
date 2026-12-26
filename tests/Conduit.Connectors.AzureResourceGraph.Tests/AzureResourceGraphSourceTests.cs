@@ -441,7 +441,7 @@ public class AzureResourceGraphSourceTests
             if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA));
             Assert.Contains($"/subscriptions/{SubA}/providers/Microsoft.CostManagement/query", url);
             bodies.Add(body);
-            return body.Contains("TheLastMonth")
+            return body.Contains("\"timeframe\":\"Custom\"")
                 ? Json(CostPage($"[[ 123.456, \"{vm}\", \"USD\" ]]"))
                 : Json(CostPage($"[[ 40.1, \"{vm}\", \"USD\" ]]"));
         });
@@ -463,6 +463,20 @@ public class AzureResourceGraphSourceTests
 
         Assert.All(bodies, b => Assert.Contains("\"type\":\"ActualCost\"", b));
         Assert.All(bodies, b => Assert.Contains("\"name\":\"ResourceId\"", b));
+        // Cost Management answers 400 to "TheLastMonth"; last month goes as November's exact range.
+        Assert.All(bodies, b => Assert.DoesNotContain("TheLastMonth", b));
+        Assert.Contains(bodies, b => b.Contains("\"timePeriod\":{\"from\":\"2026-11-01T00:00:00Z\",\"to\":\"2026-11-30T23:59:59Z\"}"));
+        Assert.Contains(bodies, b => b.Contains("\"timeframe\":\"MonthToDate\""));
+    }
+
+    [Fact]
+    public void Last_month_in_January_is_the_previous_December()
+    {
+        var body = AzureResourceGraphSource.BuildCostQueryBody(
+            new DateTime(2026, 12, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(2027, 1, 1, 0, 0, 0, DateTimeKind.Utc).AddSeconds(-1));
+        Assert.Contains("\"from\":\"2026-12-01T00:00:00Z\",\"to\":\"2026-12-31T23:59:59Z\"", body);
+        using var doc = System.Text.Json.JsonDocument.Parse(body);   // the hand-built body is valid JSON
+        Assert.Equal("Custom", doc.RootElement.GetProperty("timeframe").GetString());
     }
 
     [Fact]
@@ -494,7 +508,7 @@ public class AzureResourceGraphSourceTests
             var url = req.RequestUri!.ToString();
             var body = req.Content!.ReadAsStringAsync().GetAwaiter().GetResult();
             if (url.Contains("ResourceGraph")) return Json(SubscriptionsPage(SubA));
-            if (!body.Contains("TheLastMonth")) return Json(CostPage("[]"));
+            if (!body.Contains("\"timeframe\":\"Custom\"")) return Json(CostPage("[]"));
             return url.Contains("skiptoken")
                 ? Json(CostPage("[[ 2, \"/subscriptions/x/resourceGroups/rg/providers/p/t/b\", \"USD\" ]]"))
                 : Json(CostPage("[[ 1, \"/subscriptions/x/resourceGroups/rg/providers/p/t/a\", \"USD\" ]]", next));

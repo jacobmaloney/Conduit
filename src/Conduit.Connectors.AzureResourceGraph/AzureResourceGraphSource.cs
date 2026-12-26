@@ -159,10 +159,14 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         }
 
         var thisMonth = new DateTime(utcNow.Year, utcNow.Month, 1, 0, 0, 0, DateTimeKind.Utc);
+        // AZURE-COST-LASTMONTH-01: Cost Management refuses the "TheLastMonth" timeframe with a 400 ("currently not
+        // supported", seen against a live subscription), so last month is asked for as an explicit range from its
+        // first day to its last second. Month to date is still accepted as a named timeframe.
+        var lastMonth = thisMonth.AddMonths(-1);
         var periods = new[]
         {
-            (Timeframe: "TheLastMonth", Month: thisMonth.AddMonths(-1), Label: "Last month"),
-            (Timeframe: "MonthToDate", Month: thisMonth, Label: "Month to date")
+            (Body: BuildCostQueryBody(lastMonth, thisMonth.AddSeconds(-1)), Month: lastMonth, Label: "Last month"),
+            (Body: BuildCostQueryBody("MonthToDate"), Month: thisMonth, Label: "Month to date")
         };
 
         var emitted = 0;
@@ -171,7 +175,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
             foreach (var period in periods)
             {
                 string? url = $"https://management.azure.com/subscriptions/{subscriptionId}/providers/Microsoft.CostManagement/query?api-version={CostApiVersion}";
-                var body = BuildCostQueryBody(period.Timeframe);
+                var body = period.Body;
                 var pages = 0;
                 while (url is not null && pages++ < MaxPages)
                 {
@@ -210,7 +214,16 @@ public sealed class AzureResourceGraphSource : IConnectorSource
 
     /// <summary>Actual cost summed per resource id over one timeframe. Static: nothing from outside goes into it.</summary>
     internal static string BuildCostQueryBody(string timeframe) =>
-        "{\"type\":\"ActualCost\",\"timeframe\":\"" + timeframe + "\",\"dataset\":{\"granularity\":\"None\","
+        "{\"type\":\"ActualCost\",\"timeframe\":\"" + timeframe + "\"," + CostDataset;
+
+    /// <summary>Actual cost summed per resource id between two UTC instants (a "Custom" timeframe).</summary>
+    internal static string BuildCostQueryBody(DateTime fromUtc, DateTime toUtc) =>
+        "{\"type\":\"ActualCost\",\"timeframe\":\"Custom\",\"timePeriod\":{\"from\":\""
+        + fromUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture) + "\",\"to\":\""
+        + toUtc.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", System.Globalization.CultureInfo.InvariantCulture) + "\"}," + CostDataset;
+
+    private const string CostDataset =
+        "\"dataset\":{\"granularity\":\"None\","
         + "\"aggregation\":{\"totalCost\":{\"name\":\"Cost\",\"function\":\"Sum\"}},"
         + "\"grouping\":[{\"type\":\"Dimension\",\"name\":\"ResourceId\"}]}}";
 
