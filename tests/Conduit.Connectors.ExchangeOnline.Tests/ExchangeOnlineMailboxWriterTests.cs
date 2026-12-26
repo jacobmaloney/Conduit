@@ -90,7 +90,7 @@ public class ExchangeOnlineMailboxWriterTests
             At("switch ($operation)"),
             At("if ($operation -ne 'read') { $changed = $true }"),
             At("$after = Get-Mailbox -Identity $mailbox"),
-            At("[pscustomobject]@{ ok = $false; changed = $changed; error = [string]$_.Exception.Message }"),
+            At("[pscustomobject]@{ ok = $false; begun = $begun; changed = $changed; error = [string]$_.Exception.Message }"),
             At("finally {"),
         };
         Assert.Equal(order.OrderBy(i => i), order);
@@ -100,6 +100,10 @@ public class ExchangeOnlineMailboxWriterTests
         // Signing out cannot change the answer: it happens once, after it, and its failure is swallowed.
         Assert.Single(Regex.Matches(script, "Disconnect-ExchangeOnline"));
         Assert.True(script.IndexOf("Disconnect-ExchangeOnline", StringComparison.Ordinal) > order[^1]);
+        // Each of the ten commands that change something is run right after the flag that says so, and the flag is set nowhere else.
+        Assert.Equal(10, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
+        Assert.Equal(10, Regex.Matches(script, @"\$begun = \$true").Count);
+        Assert.Equal(10, Regex.Matches(script, @"(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
         // Ten changes and the sign-out.
         Assert.Equal(11, Regex.Matches(script, @"-Confirm:\$false").Count);
     }
@@ -293,6 +297,52 @@ public class ExchangeOnlineMailboxWriterTests
         Assert.Equal(exchangeSaid, result.Detail);
     }
 
+    /// <summary>
+    /// The same error before the change and from it on. A job server that does not say which answers as it always did;
+    /// one that knows says so, whatever words the error has.
+    /// </summary>
+    [Theory]
+    [InlineData("UnAuthorized", "Exchange PowerShell refused the sign-in.", false)]
+    [InlineData("The request failed, id 4031-77.", "Exchange PowerShell refused the sign-in.", false)]
+    [InlineData("The specified module 'ExchangeOnlineManagement' was not loaded because no valid module file was found.", "The ExchangeOnlineManagement PowerShell module is not installed", false)]
+    [InlineData("Keyset does not exist", "Exchange PowerShell cannot use this certificate's key.", false)]
+    [InlineData("", "Exchange PowerShell failed without saying why.", false)]
+    [InlineData("The object couldn't be found on 'server-17'.", "Exchange did not find that mailbox or account.", false)]
+    [InlineData("The connection was closed.", null, false)]
+    [InlineData("The file is already in use.", "That address is already in use in this organisation.", false)]
+    [InlineData("It is outside your write scope.", "The app's Exchange role does not allow this change.", true)]
+    public async Task What_is_known_of_the_change_is_said_by_whether_it_was_begun(string error, string? why, bool refusedForCertain)
+    {
+        async Task<string> SaidAsync(string json) => (await Writer(json).Writer.RunAsync(ExchangeMailboxWrite.AccessOf(ExchangeMailboxWrite.GrantFullAccess, SalesId, MaryId), CancellationToken.None)).Failure!;
+
+        var before = await SaidAsync(JsonSerializer.Serialize(new { ok = false, begun = false, changed = false, error }));
+        Assert.StartsWith(why ?? "Something failed before the change.", before);
+        Assert.EndsWith(ExchangeOnlineMailboxWriter.NothingSent, before);
+        Assert.DoesNotContain("may or may not", before);
+
+        var after = await SaidAsync(JsonSerializer.Serialize(new { ok = false, begun = true, changed = false, error }));
+        Assert.StartsWith(why ?? ExchangeOnlineMailboxWriter.NotSaid, after);
+        Assert.Equal(!refusedForCertain, after.EndsWith(ExchangeOnlineMailboxWriter.MayHaveBeenMade, StringComparison.Ordinal));
+        Assert.DoesNotContain("Nothing was", after);
+
+        // Without the flag: the words of before, whole.
+        Assert.Equal(ExchangeOnlineMailboxWriter.Explain(error), await SaidAsync(JsonSerializer.Serialize(new { ok = false, changed = false, error })));
+    }
+
+    [Fact]
+    public async Task An_address_Exchange_refuses_is_refused_for_certain_and_a_check_of_the_script_says_it_once()
+    {
+        var (writer, _) = Writer("{\"ok\":false,\"begun\":true,\"changed\":false,\"error\":\"The proxy address is already being used.\"}");
+        var list = new[] { "SMTP:mary.jones@example.com" };
+        Assert.Equal("That address is already in use in this organisation.", (await writer.RunAsync(ExchangeMailboxWrite.AddressesOf(MaryId, list, list), CancellationToken.None)).Failure);
+
+        (writer, _) = Writer("{\"ok\":false,\"begun\":true,\"changed\":false,\"error\":\"It is not an accepted domain.\"}");
+        Assert.Equal("That address's domain is not one of this organisation's accepted domains.", (await writer.RunAsync(ExchangeMailboxWrite.AddressesOf(MaryId, list, list), CancellationToken.None)).Failure);
+
+        (writer, _) = Writer("{\"ok\":false,\"begun\":false,\"changed\":false,\"error\":\"not-that-holder\"}");
+        Assert.Equal("Exchange found a different account under that id than the one named. Nothing was changed.", (await writer.RunAsync(ExchangeMailboxWrite.NoForwardingOf(MaryId), CancellationToken.None)).Failure);
+    }
+
     [Fact]
     public async Task A_change_that_was_made_but_could_not_be_read_back_is_a_success_with_nothing_to_record()
     {
@@ -359,6 +409,7 @@ public class ExchangeOnlineMailboxWriterTests
 
         Assert.True(refused == (answer.TryGetProperty("error", out var error) ? error.GetString() : null), why + ": " + answer);
         Assert.Equal(refused is null, answer.GetProperty("ok").GetBoolean());
+        if (refused is not null) Assert.False(answer.GetProperty("begun").GetBoolean());
         Assert.Equal(refused is null ? new[] { "SET " + forwardTo } : Array.Empty<string>(), set);
     }
 
@@ -370,7 +421,20 @@ public class ExchangeOnlineMailboxWriterTests
         Assert.Equal(new[] { "SET anybody@example.com" }, set);
     }
 
-    private static async Task<(JsonElement Answer, string[] Set)> RunWithStandInsAsync(string target, ExchangeMailboxWrite request)
+    /// <summary>The script itself: where it fails decides what it says of the change, with the same error each time.</summary>
+    [Theory]
+    [InlineData("function Import-Module { [CmdletBinding()] param($Name) throw 'the call failed' }", false)]
+    [InlineData("function Connect-ExchangeOnline { throw 'the call failed' }", false)]
+    [InlineData("function Get-Mailbox { throw 'the call failed' }", false)]
+    [InlineData("function Set-Mailbox { throw 'the call failed' }", true)]
+    public async Task The_script_says_whether_it_had_begun_the_change(string failing, bool begun)
+    {
+        var (answer, _) = await RunWithStandInsAsync("$null", ExchangeMailboxWrite.ForwardingOf(MaryId, "anybody@example.com", true), failing);
+        Assert.Equal("the call failed", answer.GetProperty("error").GetString());
+        Assert.Equal((false, begun, false), (answer.GetProperty("ok").GetBoolean(), answer.GetProperty("begun").GetBoolean(), answer.GetProperty("changed").GetBoolean()));
+    }
+
+    private static async Task<(JsonElement Answer, string[] Set)> RunWithStandInsAsync(string target, ExchangeMailboxWrite request, string failing = "")
     {
         // A function is found before a command of the same name, so nothing of Exchange or the certificate store is reached.
         var standIns = $$"""
@@ -385,7 +449,7 @@ public class ExchangeOnlineMailboxWriterTests
 
             """;
         var start = new System.Diagnostics.ProcessStartInfo("powershell.exe") { RedirectStandardInput = true, RedirectStandardOutput = true, RedirectStandardError = true, UseShellExecute = false, CreateNoWindow = true };
-        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(standIns + ExchangeOnlineWriteScript.Text)) })
+        foreach (var argument in new[] { "-NoProfile", "-NonInteractive", "-OutputFormat", "Text", "-EncodedCommand", Convert.ToBase64String(System.Text.Encoding.Unicode.GetBytes(standIns + failing + "\n" + ExchangeOnlineWriteScript.Text)) })
             start.ArgumentList.Add(argument);
         using var run = System.Diagnostics.Process.Start(start)!;
         var output = run.StandardOutput.ReadToEndAsync();

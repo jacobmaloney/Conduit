@@ -4,6 +4,8 @@ All notable changes to Conduit. Format roughly follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+- A change to an Exchange Online mailbox that fails says whether anything was sent. The write script sets a flag right before the one command that changes the mailbox and reports it as `begun`; an error before it (the sign-in, the module, the certificate's key, a read) is answered with "Nothing was sent to change the mailbox.", one from it on with "The change may or may not have been made; read the mailbox again.", except what Exchange refuses before it writes (the app's role; for an address list, an address in use or a domain that is not accepted). The rest of each sentence is as it was.
+
 - A script step from IdentityCenter can run as its own Windows account instead of this service's. The account's password arrives sealed to this job server's script key (P-256, kept protected at rest, announced to IdentityCenter only while scripts are switched on) and bound to the account, the script text, the function and the command's time limit; it is opened only for that run and never stored here. The process is started with a batch sign-in in its own environment, inherits only its three pipes, and runs in a job that ends everything it started when the run ends. The Configuration page shows the key's id so an administrator can approve the same key in IdentityCenter.
 
 ### Added — scripts from IdentityCenter, the job server's side (RUN-SCRIPT-01)

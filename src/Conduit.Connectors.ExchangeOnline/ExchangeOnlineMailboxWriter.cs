@@ -160,7 +160,7 @@ public sealed class ExchangeOnlineMailboxWriter
         var run = await _shell.RunWriteAsync(input, Timeout, cancellationToken);
         if (!run.Started) return ExchangeMailboxWriteResult.Failed("Windows PowerShell could not be started on this job server.");
         if (run.TimedOut) return ExchangeMailboxWriteResult.Failed($"Exchange PowerShell did not finish within {Timeout.TotalMinutes:0} minutes. The change may or may not have been made; read the mailbox again.");
-        return Parse(run.StdOut);
+        return Parse(run.StdOut, request.Operation);
     }
 
     /// <summary>The JSON the write script reads. Throws <see cref="ArgumentException"/> with a sentence for anything not shaped as it must be.</summary>
@@ -218,7 +218,7 @@ public sealed class ExchangeOnlineMailboxWriter
     }
 
     /// <summary>The last JSON line the script printed, as the mailbox after the change; anything else is a failure in words.</summary>
-    internal static ExchangeMailboxWriteResult Parse(string? stdout)
+    internal static ExchangeMailboxWriteResult Parse(string? stdout, string? operation = null)
     {
         var line = (stdout ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
             .LastOrDefault(l => l.StartsWith('{'));
@@ -233,7 +233,7 @@ public sealed class ExchangeOnlineMailboxWriter
                 // The change went through and only the read after it failed: a success with nothing to record.
                 return Flag(root, "changed") == true
                     ? ExchangeMailboxWriteResult.MadeButNotReadBack(said)
-                    : ExchangeMailboxWriteResult.Failed(Explain(said), said);
+                    : ExchangeMailboxWriteResult.Failed(WithWhatIsKnown(Explain(said), Flag(root, "begun"), operation), said);
             }
 
             var addresses = ExchangeOnlineMapping.Strings(root, "addresses");
@@ -253,6 +253,28 @@ public sealed class ExchangeOnlineMailboxWriter
 
     private static bool? Flag(JsonElement root, string name) =>
         root.TryGetProperty(name, out var v) ? v.ValueKind == JsonValueKind.True ? true : v.ValueKind == JsonValueKind.False ? false : null : null;
+
+    /// <summary>Added to why, when the script failed before it ran the command that changes the mailbox. IdentityCenter reads these words.</summary>
+    public const string NothingSent = "Nothing was sent to change the mailbox.";
+    /// <summary>Added to why, when it failed from that command on: the error of a change that was made can arrive the same way.</summary>
+    public const string MayHaveBeenMade = "The change may or may not have been made; read the mailbox again.";
+    private const string FailedBefore = "Something failed before the change. This job server's log has what it said.";
+
+    /// <summary>
+    /// The sentence with what is known of the change itself. The script sets a flag right before the one command that
+    /// changes the mailbox, so this does not have to be guessed from an error's words. Null: the script did not say.
+    /// </summary>
+    internal static string WithWhatIsKnown(string why, bool? begun, string? operation) => begun switch
+    {
+        false => why == NotSaid ? string.Concat(FailedBefore, " ", NothingSent)
+            : why.Contains("Nothing was ", StringComparison.Ordinal) ? why : string.Concat(why, " ", NothingSent),
+        true => RefusedForCertain(why, operation) ? why : string.Concat(why, " ", MayHaveBeenMade),
+        _ => why
+    };
+
+    /// <summary>What Exchange checks before it writes: the app's role, and, for an address list, whose each address is and its domain.</summary>
+    private static bool RefusedForCertain(string why, string? operation) => why == Explain("write scope")
+        || (operation == ExchangeMailboxWrite.SetAddresses && (why == Explain("is already in use") || why == Explain("accepted domain")));
 
     public const string NotSaid = "Exchange refused or failed the change. This job server's log has what it said.";
 
@@ -317,6 +339,7 @@ public static class ExchangeOnlineWriteScript
     public const string Text = @"
 $ErrorActionPreference = 'Stop'
 $connected = $false
+$begun = $false
 $changed = $false
 try {
     $in = [Console]::In.ReadToEnd() | ConvertFrom-Json
@@ -370,17 +393,18 @@ try {
             foreach ($a in $expected) { if (-not ($now -ccontains $a)) { throw 'list-changed' } }
             $list = New-Object System.Collections.Generic.List[string]
             foreach ($a in @($in.addresses)) { $list.Add([string]$a) }
+            $begun = $true
             Set-Mailbox -Identity $mailbox -EmailAddresses $list.ToArray() -Confirm:$false
         }
-        'setHidden' { Set-Mailbox -Identity $mailbox -HiddenFromAddressListsEnabled ([bool]$in.hidden) -Confirm:$false }
-        'setForwarding' { Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress ([string]$in.forwardTo) -ForwardingAddress $null -DeliverToMailboxAndForward ([bool]$in.keepCopy) -Confirm:$false }
-        'clearForwarding' { Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress $null -ForwardingAddress $null -DeliverToMailboxAndForward $false -Confirm:$false }
-        'grantFullAccess' { Add-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false | Out-Null }
-        'removeFullAccess' { Remove-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false }
-        'grantSendAs' { Add-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false | Out-Null }
-        'removeSendAs' { Remove-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false }
-        'grantSendOnBehalf' { Set-Mailbox -Identity $mailbox -GrantSendOnBehalfTo @{ add = $trustee } -Confirm:$false }
-        'removeSendOnBehalf' { Set-Mailbox -Identity $mailbox -GrantSendOnBehalfTo @{ remove = $trustee } -Confirm:$false }
+        'setHidden' { $begun = $true; Set-Mailbox -Identity $mailbox -HiddenFromAddressListsEnabled ([bool]$in.hidden) -Confirm:$false }
+        'setForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress ([string]$in.forwardTo) -ForwardingAddress $null -DeliverToMailboxAndForward ([bool]$in.keepCopy) -Confirm:$false }
+        'clearForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress $null -ForwardingAddress $null -DeliverToMailboxAndForward $false -Confirm:$false }
+        'grantFullAccess' { $begun = $true; Add-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false | Out-Null }
+        'removeFullAccess' { $begun = $true; Remove-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false }
+        'grantSendAs' { $begun = $true; Add-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false | Out-Null }
+        'removeSendAs' { $begun = $true; Remove-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false }
+        'grantSendOnBehalf' { $begun = $true; Set-Mailbox -Identity $mailbox -GrantSendOnBehalfTo @{ add = $trustee } -Confirm:$false }
+        'removeSendOnBehalf' { $begun = $true; Set-Mailbox -Identity $mailbox -GrantSendOnBehalfTo @{ remove = $trustee } -Confirm:$false }
         default { throw 'unknown operation' }
     }
     if ($operation -ne 'read') { $changed = $true }
@@ -398,7 +422,7 @@ try {
     } | ConvertTo-Json -Compress -Depth 4
 }
 catch {
-    [pscustomobject]@{ ok = $false; changed = $changed; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
+    [pscustomobject]@{ ok = $false; begun = $begun; changed = $changed; error = [string]$_.Exception.Message } | ConvertTo-Json -Compress
 }
 finally {
     if ($connected) { try { Disconnect-ExchangeOnline -Confirm:$false } catch { } }
