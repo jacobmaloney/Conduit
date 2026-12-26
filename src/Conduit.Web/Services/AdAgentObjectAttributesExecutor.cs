@@ -25,14 +25,16 @@ public sealed class AdAgentObjectAttributesExecutor
     private readonly SinkConnectionCredentialMapRepository _credentialMap;
     private readonly TenantRepository _tenants;
     private readonly ILogger<AdAgentObjectAttributesExecutor> _logger;
+    private readonly DirectoryExtensionAttributes? _extensionAttributes;
 
     public AdAgentObjectAttributesExecutor(IEnumerable<IConnectorAdapter> adapters, SinkConnectionCredentialMapRepository credentialMap,
-        TenantRepository tenants, ILogger<AdAgentObjectAttributesExecutor> logger)
+        TenantRepository tenants, ILogger<AdAgentObjectAttributesExecutor> logger, DirectoryExtensionAttributes? extensionAttributes = null)
     {
         _adapters = adapters;
         _credentialMap = credentialMap;
         _tenants = tenants;
         _logger = logger;
+        _extensionAttributes = extensionAttributes;
     }
 
     public async Task<(bool Success, string Message, string? ResultJson)> ExecuteAsync(Guid commandId, string? payloadJson, CancellationToken ct)
@@ -69,6 +71,7 @@ public sealed class AdAgentObjectAttributesExecutor
             var reading = new ObjectAttributesReading { DistinguishedName = read.Value.DistinguishedName };
             foreach (var (name, raw) in read.Value.Attributes.OrderBy(a => a.Key, StringComparer.OrdinalIgnoreCase))
                 reading.Attributes.Add(ObjectAttributesReading.Row(name, raw));
+            reading.ExtensionsRefused = await ExtensionsRefusedAsync(adapter, tenantId.Value, reading, ct);
 
             // Within the size IdentityCenter takes: the attribute with the most text gives up its values first.
             var json = JsonSerializer.Serialize(reading);
@@ -90,6 +93,30 @@ public sealed class AdAgentObjectAttributesExecutor
         {
             _logger.LogError(ex, "{Operation} {CommandId} threw.", ObjectAttributesReading.Operation, commandId);
             return Fail(AdAgentCreateExecutor.SanitizeLdapError(ex.Message));
+        }
+    }
+
+    /// <summary>
+    /// EXTENSION-PENCIL-01: the attributes of the object's own class that a change would be refused on now, by the
+    /// one rule the write applies (<see cref="DirectoryAttributeWriteRule.RefusedExtensions"/>) with the list as it is
+    /// stored now. Null when the class or its schema cannot be read: the read still answers, and the write still refuses.
+    /// </summary>
+    private async Task<List<string>?> ExtensionsRefusedAsync(IConnectorAdapter adapter, Guid tenantId, ObjectAttributesReading reading, CancellationToken ct)
+    {
+        var objectClass = reading.Attributes.FirstOrDefault(a => string.Equals(a.Name, "objectClass", StringComparison.OrdinalIgnoreCase))?.Values.LastOrDefault();
+        var reader = adapter.CreateSchemaReader(tenantId);
+        if (string.IsNullOrWhiteSpace(objectClass) || reader is null) return null;
+        try
+        {
+            var ofClass = (await reader.ReadAsync(new[] { objectClass }, ct))?.FirstOrDefault();
+            if (ofClass is null || ofClass.Attributes.Count == 0) return null;
+            var named = _extensionAttributes is null ? Array.Empty<string>() : await _extensionAttributes.ReadNamedAsync();
+            return DirectoryAttributeWriteRule.RefusedExtensions(ofClass.Attributes.Select(a => (a.Name, a.Shipped)), named);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "{Operation}: the schema of class {ObjectClass} could not be read; the read does not say which extension attributes are refused.", ObjectAttributesReading.Operation, objectClass);
+            return null;
         }
     }
 

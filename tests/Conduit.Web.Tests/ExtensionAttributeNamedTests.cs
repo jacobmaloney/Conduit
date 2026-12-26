@@ -68,4 +68,40 @@ public class ExtensionAttributeNamedTests
         Assert.Contains("return Array.Empty<string>();", list);   // unreadable is empty
         Assert.Contains("builder.Services.AddScoped<Conduit.Web.Services.DirectoryExtensionAttributes>();", Source("Conduit.Web/Program.cs"));
     }
+
+    // ── EXTENSION-PENCIL-01: a read of an object says which of its class's attributes the job server refuses now ──
+
+    [Fact]
+    public void The_read_names_each_refused_extension_once_and_no_shipped_or_named_one()
+    {
+        var refused = DirectoryAttributeWriteRule.RefusedExtensions(new[]
+        {
+            ("exampleSshKey", false), ("division", true), ("exampleCostCentre", false), ("EXAMPLESSHKEY", false), ("exampleBadge", false), ("", false),
+        }, DirectoryAttributeWriteRule.ParseNamedExtensions("examplecostcentre"));
+        Assert.Equal(new[] { "exampleBadge", "exampleSshKey" }, refused);
+        Assert.Empty(DirectoryAttributeWriteRule.RefusedExtensions(new[] { ("division", true) }, Array.Empty<string>()));
+    }
+
+    [Fact]
+    public void The_reading_carries_the_list_and_without_it_says_nothing_either_way()
+    {
+        var json = System.Text.Json.JsonSerializer.Serialize(new ObjectAttributesReading { ExtensionsRefused = new() { "exampleSshKey" } });
+        Assert.Contains("\"extensionsRefused\":[\"exampleSshKey\"]", json);
+        var back = System.Text.Json.JsonSerializer.Deserialize<ObjectAttributesReading>(json)!;
+        Assert.True(back.RefusesExtension("EXAMPLESSHKEY"));
+        Assert.False(back.RefusesExtension("division"));
+        Assert.False(back.RefusesExtension(null));
+        // An older job server's answer has no list: nothing is said to be refused, and the write still checks.
+        Assert.False(System.Text.Json.JsonSerializer.Deserialize<ObjectAttributesReading>("{\"attributes\":[]}")!.RefusesExtension("exampleSshKey"));
+    }
+
+    [Fact]
+    public void The_object_read_asks_the_one_rule_with_the_stored_list_and_answers_without_it_when_the_schema_fails()
+    {
+        var executor = Source("Conduit.Web/Services/AdAgentObjectAttributesExecutor.cs");
+        Assert.Contains("reading.ExtensionsRefused = await ExtensionsRefusedAsync(adapter, tenantId.Value, reading, ct);", executor);
+        Assert.Contains("var named = _extensionAttributes is null ? Array.Empty<string>() : await _extensionAttributes.ReadNamedAsync();", executor);
+        Assert.Contains("return DirectoryAttributeWriteRule.RefusedExtensions(ofClass.Attributes.Select(a => (a.Name, a.Shipped)), named);", executor);
+        Assert.Contains("catch (Exception ex) when (ex is not OperationCanceledException)", executor);
+    }
 }

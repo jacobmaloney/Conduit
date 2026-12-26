@@ -165,6 +165,14 @@ public static class DirectoryAttributeWriteRule
             : "it is an extension of the directory's schema, added by your organisation or another product, and is not on this job server's list of extension attributes that may be changed. An administrator names it on the job server's Configuration page.";
     }
 
+    /// <summary>
+    /// EXTENSION-PENCIL-01: of a class's attributes, the ones <see cref="WhyExtensionRefused"/> refuses now, each once.
+    /// Handed to IdentityCenter with a read of an object so its attribute page offers no change the job server would refuse.
+    /// </summary>
+    public static List<string> RefusedExtensions(IEnumerable<(string Name, bool Shipped)> attributes, IReadOnlyCollection<string> named) =>
+        attributes.Where(a => !string.IsNullOrWhiteSpace(a.Name) && WhyExtensionRefused(a.Name, a.Shipped, named) is not null)
+            .Select(a => a.Name).Distinct(StringComparer.OrdinalIgnoreCase).OrderBy(n => n, StringComparer.OrdinalIgnoreCase).ToList();
+
     /// <summary>The stored list as names: one per line or comma, only well-formed attribute names, no duplicates.</summary>
     public static IReadOnlyList<string> ParseNamedExtensions(string? stored) =>
         (stored ?? string.Empty).Split(new[] { ',', ';', '\n', '\r', ' ', '\t' }, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)

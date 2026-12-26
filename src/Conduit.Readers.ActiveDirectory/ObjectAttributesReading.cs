@@ -32,6 +32,18 @@ public sealed class ObjectAttributesReading
     [JsonPropertyName("incomplete")] public bool Incomplete { get; set; }
     [JsonPropertyName("ldapError")] public string? LdapError { get; set; }
 
+    /// <summary>
+    /// EXTENSION-PENCIL-01: the attributes of the object's class that the job server refuses to change at the time of
+    /// this read, because they extend the directory's schema and are not on its list of extension attributes that may be
+    /// changed (<see cref="DirectoryAttributeWriteRule.RefusedExtensions"/>). Null when the job server did not say (an
+    /// older one, or its schema could not be read); the job server still refuses such a change when it is sent.
+    /// </summary>
+    [JsonPropertyName("extensionsRefused")] public List<string>? ExtensionsRefused { get; set; }
+
+    /// <summary>True when this read says the job server refuses to change the attribute (<see cref="ExtensionsRefused"/>).</summary>
+    public bool RefusesExtension(string? name) =>
+        name is not null && ExtensionsRefused is { } refused && refused.Contains(name, StringComparer.OrdinalIgnoreCase);
+
     /// <summary>Names that hold no secret although they say "password" or "pwd": times, counts, lengths and settings.</summary>
     private static readonly HashSet<string> NotSecret = new(StringComparer.OrdinalIgnoreCase)
     {
