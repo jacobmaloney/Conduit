@@ -22,6 +22,11 @@ public sealed record AdDeleteNode(
     /// <summary>The most specific class (AD lists objectClass from top down).</summary>
     public string PrimaryClass => ObjectClasses.Count == 0 ? "object" : ObjectClasses[^1];
 
+    /// <summary>userAccountControl ACCOUNTDISABLE. An account whose control value could not be read is not known to be off.</summary>
+    public const int AccountDisabled = 0x0002;
+
+    public bool IsDisabled => (UserAccountControl & AccountDisabled) != 0;
+
     public bool IsDomainControllerAccount => (UserAccountControl & ServerTrustAccount) != 0;
 
     /// <summary>How deep the DN sits: its unescaped commas. A child is always deeper than its parent.</summary>
@@ -152,8 +157,9 @@ public static class AdObjectDeletePlan
     /// target, turned protected, or gained objects under it (the directory refuses a non-leaf delete). An object
     /// already gone is passed over.
     /// </summary>
+    /// <param name="mustBeDisabled">DELETE-WHILE-OFF-01: the account was off when its delete was asked for; one that is on now is kept.</param>
     public static AdDeleteRun Run(IAdDeleteDirectory directory, AdDeletePlan plan, IReadOnlyList<string> namingContexts,
-        Func<string, bool> isPermitted, CancellationToken ct = default)
+        Func<string, bool> isPermitted, CancellationToken ct = default, bool mustBeDisabled = false)
     {
         var deleted = new List<AdDeleteNode>();
         var targetDn = plan.Target.DistinguishedName.Trim();
@@ -162,7 +168,7 @@ public static class AdObjectDeletePlan
             if (ct.IsCancellationRequested) return new AdDeleteRun(deleted, "the run was cancelled.");
             try
             {
-                if (Step(directory, plan, listed, namingContexts, isPermitted, targetDn, deleted) is { } stop)
+                if (Step(directory, plan, listed, namingContexts, isPermitted, targetDn, deleted, mustBeDisabled) is { } stop)
                     return new AdDeleteRun(deleted, stop);
             }
             catch (Exception ex)
@@ -177,7 +183,7 @@ public static class AdObjectDeletePlan
 
     /// <summary>One object of a run: null to go on, else why the run stops.</summary>
     private static string? Step(IAdDeleteDirectory directory, AdDeletePlan plan, AdDeleteNode listed, IReadOnlyList<string> namingContexts,
-        Func<string, bool> isPermitted, string targetDn, List<AdDeleteNode> deleted)
+        Func<string, bool> isPermitted, string targetDn, List<AdDeleteNode> deleted, bool mustBeDisabled)
     {
         {
             var isTarget = listed.ObjectGuid == plan.Target.ObjectGuid;
@@ -188,13 +194,16 @@ public static class AdObjectDeletePlan
                 return string.Concat(fresh.DistinguishedName, " moved since it was listed; the run stopped there.");
             if (Protection(fresh, namingContexts) is { } why)
                 return string.Concat(fresh.DistinguishedName, " ", why, " now; the run stopped there.");
+            if (isTarget && mustBeDisabled && !fresh.IsDisabled)
+                return NotDisabled(fresh.DistinguishedName);
             var outcome = directory.Delete(fresh.ObjectGuid);
             switch (outcome.Kind)
             {
                 case AdDeleteOutcomeKind.NotLeaf:
                     return string.Concat(fresh.DistinguishedName, " has objects under it that were not listed; the run stopped there.");
                 case AdDeleteOutcomeKind.Gone:
-                    return null;
+                    // This run did not delete the target, so it does not say it did.
+                    return isTarget ? string.Concat(listed.DistinguishedName, " is no longer in the directory.") : null;
                 case AdDeleteOutcomeKind.Refused:
                     return string.Concat("the directory refused deleting ", fresh.DistinguishedName, ": ", outcome.Message);
             }
@@ -202,6 +211,10 @@ public static class AdObjectDeletePlan
             return null;
         }
     }
+
+    /// <summary>DELETE-WHILE-OFF-01: why a delete that asks for a disabled account keeps this one. IdentityCenter shows it as it stands.</summary>
+    public static string NotDisabled(string distinguishedName) => string.Concat(distinguishedName,
+        " is not disabled in the directory now. It was when the delete was asked for, so somebody enabled it since; it was not deleted.");
 
     /// <summary>Why the directory must keep this object, or null: critical system object, AdminSDHolder, a domain controller.</summary>
     public static string? Protection(AdDeleteNode node, IReadOnlyList<string> namingContexts)
@@ -310,6 +323,34 @@ public static class AdObjectDeletion
     internal static string ChildrenText(int count) =>
         count > AdObjectDeletion.ChildCountCap ? string.Concat("more than ", AdObjectDeletion.ChildCountCap.ToString("N0"), " children")
         : count == 1 ? "1 child" : string.Concat(count.ToString("N0"), " children");
+
+    /// <summary>
+    /// DELETE-PROOF-01: what a job server adds to "resolved to no AD object" when the directory itself shows the object
+    /// among its deleted ones. IdentityCenter takes an account as deleted on these words alone: a server that is behind
+    /// and a credential that may not read the object answer "no such object" just the same.
+    /// </summary>
+    public const string DeletedProof = "The directory lists it among its deleted objects.";
+
+    /// <summary>True only when the directory returns the object by GUID, marked isDeleted. Anything else, an error among them, proves nothing.</summary>
+    public static bool IsListedAsDeleted(Func<DirectoryRequest, DirectoryResponse> send, Guid objectGuid)
+    {
+        try
+        {
+            var request = new SearchRequest($"<GUID={objectGuid}>", "(objectClass=*)", SearchScope.Base, "objectGUID", "isDeleted");
+            request.Controls.Add(new ShowDeletedControl());
+            if (send(request) is not SearchResponse { Entries.Count: 1 } found) return false;
+            return IsDeletedEntry(ToNode(found.Entries[0]).ObjectGuid, Strings(found.Entries[0].Attributes, "isDeleted").FirstOrDefault(), objectGuid);
+        }
+        catch (Exception) { return false; }
+    }
+
+    /// <summary>The entry is the object asked for and carries the directory's own deleted mark.</summary>
+    public static bool IsDeletedEntry(Guid found, string? isDeleted, Guid asked) =>
+        asked != Guid.Empty && found == asked && string.Equals(isDeleted?.Trim(), "TRUE", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>The refusal for a delete whose object did not resolve, with the proof when the directory gave one.</summary>
+    public static string NotFound(string prefix, string? objectGuid, bool listedAsDeleted) =>
+        string.Concat(prefix, ": objectGuid ", objectGuid, " resolved to no AD object.", listedAsDeleted ? string.Concat(" ", DeletedProof) : string.Empty);
 
     internal static AdDeleteNode? ReadNode(LdapConnection conn, Guid objectGuid)
     {

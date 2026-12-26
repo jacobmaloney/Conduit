@@ -622,7 +622,8 @@ public sealed class ActiveDirectorySink : IConnectorSink
     /// Re-resolve a target by objectGUID on this connection and report its actual
     /// AD object class set, distinguishedName, sAMAccountName, name, and objectSid.
     /// The executor validates class + privileged-group identity against THIS read,
-    /// never against the payload. Returns null if the GUID resolves to nothing.
+    /// never against the payload. Returns null if the GUID resolves to nothing. Throws when the directory
+    /// cannot be read: that says nothing about the object.
     /// </summary>
     public async Task<AdResolvedObject?> ResolveByGuidAsync(string objectGuid, CancellationToken cancellationToken)
     {
@@ -1301,7 +1302,13 @@ public sealed class ActiveDirectorySink : IConnectorSink
     /// needs to validate class + privileged-group identity. Filter is built from
     /// the GUID's binary form only — no client string is interpolated.
     /// </summary>
-    private static AdResolvedObject? ResolveByGuid(LdapConnection conn, string objectGuid)
+    private static AdResolvedObject? ResolveByGuid(LdapConnection conn, string objectGuid) => ResolveByGuid(conn.SendRequest, objectGuid);
+
+    /// <summary>
+    /// DELETE-PROOF-01: null means the directory answered that it has no such object, and nothing else. A timeout, a
+    /// lost connection or a refused read throws: IdentityCenter reads "resolved to no AD object" as an object that is gone.
+    /// </summary>
+    public static AdResolvedObject? ResolveByGuid(Func<DirectoryRequest, DirectoryResponse> send, string objectGuid)
     {
         if (!Guid.TryParse(objectGuid, out var g)) return null;
         // Bind directly on AD's extended GUID DN with Base scope. An empty-base
@@ -1314,8 +1321,8 @@ public sealed class ActiveDirectorySink : IConnectorSink
             searchScope: SearchScope.Base,
             attributeList: new[] { "distinguishedName", "objectClass", "sAMAccountName", "name", "objectSid" });
         SearchResponse resp;
-        try { resp = (SearchResponse)conn.SendRequest(req); }
-        catch { return null; }
+        try { resp = (SearchResponse)send(req); }
+        catch (DirectoryOperationException ex) when (ex.Response?.ResultCode == ResultCode.NoSuchObject) { return null; }
         if (resp.Entries.Count == 0) return null;
         var e = resp.Entries[0];
 

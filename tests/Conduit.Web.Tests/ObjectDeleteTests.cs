@@ -281,6 +281,103 @@ public class ObjectDeleteTests
         Assert.Null(AdAgentWriteExecutor.ReadDeleteRequest(payload.Replace("DeleteObject", "MoveObject")));
     }
 
+    // ── DELETE-PROOF-01, DELETE-WHILE-OFF-01 ────────────────────────────────
+
+    private static readonly Guid Asked = Guid.Parse("0786a4f0-5555-4555-8555-000000000011");
+
+    private static System.DirectoryServices.Protocols.DirectoryOperationException Answered(System.DirectoryServices.Protocols.ResultCode code)
+    {
+        var ctor = typeof(System.DirectoryServices.Protocols.SearchResponse).GetConstructors(System.Reflection.BindingFlags.Instance | System.Reflection.BindingFlags.NonPublic)
+            .Single(c => c.GetParameters().Length == 5);
+        return new((System.DirectoryServices.Protocols.DirectoryResponse)ctor.Invoke(new object?[] { "", null, code, code.ToString(), null }), code.ToString());
+    }
+
+    [Theory]
+    [InlineData(System.DirectoryServices.Protocols.ResultCode.InsufficientAccessRights)]
+    [InlineData(System.DirectoryServices.Protocols.ResultCode.Busy)]
+    [InlineData(System.DirectoryServices.Protocols.ResultCode.OperationsError)]
+    public void Only_the_directory_saying_no_such_object_means_the_object_was_not_found(System.DirectoryServices.Protocols.ResultCode code)
+    {
+        Assert.Null(ActiveDirectorySink.ResolveByGuid(_ => throw Answered(System.DirectoryServices.Protocols.ResultCode.NoSuchObject), Asked.ToString()));
+        Assert.Throws<System.DirectoryServices.Protocols.DirectoryOperationException>(() => ActiveDirectorySink.ResolveByGuid(_ => throw Answered(code), Asked.ToString()));
+        Assert.Throws<System.DirectoryServices.Protocols.LdapException>(() => ActiveDirectorySink.ResolveByGuid(_ => throw new System.DirectoryServices.Protocols.LdapException(85, "The operation timed out."), Asked.ToString()));
+    }
+
+    [Fact]
+    public void An_object_counts_as_deleted_only_on_the_directorys_own_mark()
+    {
+        Assert.True(AdObjectDeletion.IsDeletedEntry(Asked, "TRUE", Asked));
+        Assert.False(AdObjectDeletion.IsDeletedEntry(Asked, null, Asked));
+        Assert.False(AdObjectDeletion.IsDeletedEntry(Asked, "FALSE", Asked));
+        Assert.False(AdObjectDeletion.IsDeletedEntry(Guid.NewGuid(), "TRUE", Asked));
+        Assert.False(AdObjectDeletion.IsListedAsDeleted(_ => throw Answered(System.DirectoryServices.Protocols.ResultCode.NoSuchObject), Asked));
+        Assert.False(AdObjectDeletion.IsListedAsDeleted(_ => throw new System.DirectoryServices.Protocols.LdapException(85, "The operation timed out."), Asked));
+        System.DirectoryServices.Protocols.SearchRequest? sent = null;
+        AdObjectDeletion.IsListedAsDeleted(r => { sent = (System.DirectoryServices.Protocols.SearchRequest)r; throw new InvalidOperationException(); }, Asked);
+        Assert.IsType<System.DirectoryServices.Protocols.ShowDeletedControl>(Assert.Single(sent!.Controls.Cast<object>()));
+        Assert.Equal($"<GUID={Asked}>", sent.DistinguishedName);
+
+        // The words IdentityCenter reads. Without the second sentence nothing counts as deleted.
+        Assert.Equal($"DeleteObject: objectGuid {Asked} resolved to no AD object.", AdObjectDeletion.NotFound("DeleteObject", Asked.ToString(), false));
+        Assert.Equal($"DeleteObject: objectGuid {Asked} resolved to no AD object. The directory lists it among its deleted objects.", AdObjectDeletion.NotFound("DeleteObject", Asked.ToString(), true));
+    }
+
+    [Theory]
+    [InlineData(0x202, true)]
+    [InlineData(0x200, false)]
+    [InlineData(0, false)]   // the control value could not be read
+    public void A_delete_that_asks_for_a_disabled_account_reads_it_again_just_before(int uac, bool deleted)
+    {
+        var target = Node("CN=Ana Rios," + Ou, uac: 0x202);
+        var (plan, _) = AdObjectDeletePlan.Decide(Facts(target), false, null, Permitted);
+        var dir = new FakeDirectory(new[] { target }) { OnRead = n => n with { UserAccountControl = uac } };
+        var run = AdObjectDeletePlan.Run(dir, plan!, Contexts, Permitted, mustBeDisabled: true);
+        Assert.Equal(deleted, run.Complete);
+        Assert.Equal(deleted ? 1 : 0, dir.DeleteCalls.Count);
+        if (!deleted) Assert.Contains("is not disabled in the directory now", run.StoppedReason);
+        // Without the condition the same account goes, as before.
+        Assert.True(AdObjectDeletePlan.Run(new FakeDirectory(new[] { target }) { OnRead = n => n with { UserAccountControl = uac } }, plan!, Contexts, Permitted).Complete);
+    }
+
+    [Fact]
+    public void A_target_that_went_between_the_read_and_the_delete_is_not_reported_as_deleted()
+    {
+        var target = Node("CN=Ana Rios," + Ou);
+        var (plan, _) = AdObjectDeletePlan.Decide(Facts(target), false, null, Permitted);
+        var dir = new FakeDirectory(new[] { target });
+        dir.OnRead = n => { dir.Objects.Remove(n.ObjectGuid); return n; };
+        var run = AdObjectDeletePlan.Run(dir, plan!, Contexts, Permitted);
+        Assert.False(run.Complete);
+        Assert.Empty(run.Deleted);
+        Assert.Contains("is no longer in the directory", run.StoppedReason);
+    }
+
+    [Fact]
+    public void The_disabled_condition_travels_as_version_2_so_a_job_server_that_does_not_know_it_refuses()
+    {
+        var executor = File.ReadAllText(Src("src/Conduit.Web/Services/AdAgentWriteExecutor.cs"));
+        var gate = executor.IndexOf("if (p.SchemaVersion != 1 && !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject", StringComparison.Ordinal);
+        Assert.True(gate >= 0 && gate < executor.IndexOf("ResolveByGuidAsync(p.ObjectGuid!, ct)", StringComparison.Ordinal));
+        Assert.Contains("if (p.SchemaVersion == 1 && p.RequireDisabled == true)", executor);
+        Assert.Contains("if (mustBeDisabled && includeSubtree)", executor);
+    }
+
+    [Theory]
+    [InlineData(false, false, true)]    // a system delete as it always was
+    [InlineData(false, true, false)]    // a planned deletion of an account the plan disabled: read again just before, like a person's
+    [InlineData(true, false, false)]
+    [InlineData(true, true, false)]
+    public void A_system_delete_that_must_find_the_account_disabled_is_read_again_just_before(bool interactive, bool mustBeDisabled, bool deletedUnread)
+    {
+        Assert.Equal(deletedUnread, AdAgentWriteExecutor.DeletesWithoutReadingAgain(interactive, mustBeDisabled));
+        var executor = File.ReadAllText(Src("src/Conduit.Web/Services/AdAgentWriteExecutor.cs"));
+        var body = executor[executor.IndexOf("private async Task<(bool, string)> DoDeleteObjectAsync", StringComparison.Ordinal)..];
+        // The class list of a system delete stands before either way.
+        var classes = body.IndexOf("only user, group, computer, or contact objects may be deleted", StringComparison.Ordinal);
+        var unread = body.IndexOf("if (DeletesWithoutReadingAgain(interactive, mustBeDisabled))", StringComparison.Ordinal);
+        Assert.True(classes >= 0 && classes < unread && unread < body.IndexOf("IsPermitted, ct, mustBeDisabled)", StringComparison.Ordinal));
+    }
+
     private static string Src(string relative, [CallerFilePath] string thisFile = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative.Replace('/', Path.DirectorySeparatorChar)));
 
@@ -295,7 +392,7 @@ public class ObjectDeleteTests
         Assert.Contains("only user, group, computer, or contact objects may be deleted through this channel.", body);
         var strict = body.IndexOf("BaseDnContainment.IsStrictlyBelow(dn, permitted)", StringComparison.Ordinal);
         var decided = body.IndexOf("AdObjectDeletePlan.Decide(facts, includeSubtree, p.ConfirmedCount, IsPermitted)", StringComparison.Ordinal);
-        var run = body.IndexOf("AdObjectDeletePlan.Run(new LdapDeleteDirectory(conn), plan, facts.NamingContexts, IsPermitted, ct)", StringComparison.Ordinal);
+        var run = body.IndexOf("AdObjectDeletePlan.Run(new LdapDeleteDirectory(conn), plan, facts.NamingContexts, IsPermitted, ct, mustBeDisabled)", StringComparison.Ordinal);
         Assert.True(strict >= 0 && decided > strict && run > decided);
         Assert.DoesNotContain("BaseDnContainment.IsContained", body);
     }

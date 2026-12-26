@@ -203,8 +203,12 @@ public sealed class AdAgentWriteExecutor
         if (p is null)
             return (false, "ApplyObjectWrite: payload deserialized to null.");
 
-        if (p.SchemaVersion != 1)
+        // DELETE-WHILE-OFF-01: a delete that must find the account disabled is version 2, so a job server that does not
+        // know the condition refuses the command instead of deleting without looking. Version 2 is that and nothing else.
+        if (p.SchemaVersion != 1 && !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject, StringComparison.Ordinal)))
             return (false, $"ApplyObjectWrite: unsupported schemaVersion {p.SchemaVersion}.");
+        if (p.SchemaVersion == 1 && p.RequireDisabled == true)
+            return (false, "ApplyObjectWrite: requireDisabled is only taken in a delete of schemaVersion 2.");
 
         // ── (2) operation allow-list (closed set) — before any LDAP call ─────
         var operation = p.Operation?.Trim();
@@ -251,7 +255,8 @@ public sealed class AdAgentWriteExecutor
             //        advisory ONLY and is never used as a write target. ────────
             var target = await sink.ResolveByGuidAsync(p.ObjectGuid!, ct);
             if (target is null)
-                return (false, $"ApplyObjectWrite: objectGuid {p.ObjectGuid} resolved to no AD object.");
+                return (false, AdObjectDeletion.NotFound("ApplyObjectWrite", p.ObjectGuid,
+                    operation == OpDeleteObject && await IsListedAsDeletedAsync(sink, objGuid, ct)));
 
             return operation switch
             {
@@ -288,6 +293,12 @@ public sealed class AdAgentWriteExecutor
         }
     }
 
+    private static async Task<bool> IsListedAsDeletedAsync(ActiveDirectorySink sink, Guid objectGuid, CancellationToken ct)
+    {
+        using var conn = await sink.OpenConnectionAsync();
+        return await Task.Run(() => AdObjectDeletion.IsListedAsDeleted(conn.SendRequest, objectGuid), ct);
+    }
+
     // ── DeleteObject ─────────────────────────────────────────────────────────
     /// <summary>
     /// Permanently delete a directory object. Every delete: the target's CURRENT DN strictly BELOW a permitted base DN
@@ -322,7 +333,11 @@ public sealed class AdAgentWriteExecutor
         if (guarded)
             return (false, $"DeleteObject refused: {reason}");
 
-        if (!interactive)
+        var mustBeDisabled = p.RequireDisabled == true;
+        if (mustBeDisabled && includeSubtree)
+            return (false, "DeleteObject refused: only a delete of one account can require it to be disabled.");
+
+        if (DeletesWithoutReadingAgain(interactive, mustBeDisabled))
         {
             // The original system delete, unchanged; the result names the object so IdentityCenter settles its row.
             var r = await sink.DeleteAsync(target.DistinguishedName, ct);
@@ -336,13 +351,13 @@ public sealed class AdAgentWriteExecutor
         using var conn = await sink.OpenConnectionAsync();
         var facts = await Task.Run(() => AdObjectDeletion.ReadFacts(conn, Guid.Parse(p.ObjectGuid!), includeSubtree, ct), ct);
         if (facts is null)
-            return (false, $"DeleteObject: objectGuid {p.ObjectGuid} resolved to no AD object.");
+            return (false, AdObjectDeletion.NotFound("DeleteObject", p.ObjectGuid, await IsListedAsDeletedAsync(sink, Guid.Parse(p.ObjectGuid!), ct)));
 
         var (plan, refusal) = AdObjectDeletePlan.Decide(facts, includeSubtree, p.ConfirmedCount, IsPermitted);
         if (plan is null)
             return (false, $"DeleteObject refused: {facts.Target.DistinguishedName} was not deleted because {refusal}");
 
-        var run = await Task.Run(() => AdObjectDeletePlan.Run(new LdapDeleteDirectory(conn), plan, facts.NamingContexts, IsPermitted, ct), ct);
+        var run = await Task.Run(() => AdObjectDeletePlan.Run(new LdapDeleteDirectory(conn), plan, facts.NamingContexts, IsPermitted, ct, mustBeDisabled), ct);
         LastResultJson = AdObjectDeletePlan.ResultJson(plan.Target, run);
         if (!run.Complete)
             return (false, $"DeleteObject stopped after deleting {run.Deleted.Count} of {plan.Order.Count} object(s): {run.StoppedReason}");
@@ -351,13 +366,20 @@ public sealed class AdAgentWriteExecutor
             : $"Deleted {plan.Target.DistinguishedName} ({plan.Target.PrimaryClass}).");
     }
 
+    /// <summary>
+    /// The original system delete goes by the DN that was just resolved. One that must find the account disabled (a planned
+    /// deletion of an account its plan had disabled) takes the way of a person's delete, which reads the object again right
+    /// before it is deleted and judges it by the same protections.
+    /// </summary>
+    public static bool DeletesWithoutReadingAgain(bool interactive, bool mustBeDisabled) => !interactive && !mustBeDisabled;
+
     /// <summary>OBJECT-DELETE-01: the delete inputs read from an IdentityCenter payload by the same strict parse the executor uses; null when it is not a well-formed DeleteObject.</summary>
     public static (Guid ObjectGuid, bool IncludeSubtree, bool Interactive, int? ConfirmedCount)? ReadDeleteRequest(string payloadJson)
     {
         try
         {
             var p = JsonSerializer.Deserialize<ApplyObjectWritePayload>(payloadJson, StrictJson);
-            if (p is null || p.SchemaVersion != 1 || !string.Equals(p.Operation?.Trim(), OpDeleteObject, StringComparison.Ordinal)
+            if (p is null || p.SchemaVersion is not (1 or 2) || !string.Equals(p.Operation?.Trim(), OpDeleteObject, StringComparison.Ordinal)
                 || !Guid.TryParse(p.ObjectGuid, out var guid) || guid == Guid.Empty)
                 return null;
             return (guid, p.IncludeSubtree == true, p.Interactive == true, p.ConfirmedCount);
@@ -1456,5 +1478,7 @@ public sealed class AdAgentWriteExecutor
         [JsonPropertyName("interactive")] public bool? Interactive { get; set; }
         // OBJECT-DELETE-01: how many objects under the target the person saw; a larger listed subtree is refused.
         [JsonPropertyName("confirmedCount")] public int? ConfirmedCount { get; set; }
+        // DELETE-WHILE-OFF-01: delete only while the directory says the account is disabled, read just before the delete (schemaVersion 2).
+        [JsonPropertyName("requireDisabled")] public bool? RequireDisabled { get; set; }
     }
 }
