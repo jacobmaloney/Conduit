@@ -657,6 +657,8 @@ builder.Services.AddScoped<Conduit.Web.Services.EntraWriteSwitch>();
 builder.Services.AddScoped<Conduit.Web.Services.IntuneActionSwitch>();
 builder.Services.AddScoped<Conduit.Connectors.SqlDiscovery.ISqlScannedHostStore, Conduit.Web.Services.SqlScannedHostSettings>();
 builder.Services.AddScoped<Conduit.Web.Services.DirectoryExtensionAttributes>();
+// REMOVAL-HOLD-01: the limits on what one sync run may remove, set on the Configuration page.
+builder.Services.AddScoped<Conduit.Web.Services.RemovalHoldSettings>();
 builder.Services.AddScoped<Conduit.Web.Services.EntraAgentWriteExecutor>();
 // EXCHANGE-ONLINE-WRITE-01: mailbox changes from IdentityCenter, off until switched on here.
 builder.Services.AddScoped<Conduit.Web.Services.ExchangeOnlineWriteSwitch>();

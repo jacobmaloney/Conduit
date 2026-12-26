@@ -307,7 +307,8 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         IReadOnlyList<GroupMembership> memberships,
         bool membersOutsideReadScopeExpected,
         CancellationToken cancellationToken,
-        bool acceptLargeRemoval = false)
+        bool acceptLargeRemoval = false,
+        int? membershipRemovalPercent = null)
     {
         if (memberships.Count == 0) return new GroupMembershipOutcome(0, 0);
 
@@ -456,7 +457,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
         // REMOVAL-HOLD-01: the catalog keeps the memberships of a group that would lose too many at once, and says how many.
         var groupsHeld = 0;
         if (failedChunks == 0)
-            groupsHeld = await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), notHeldByGroup, acceptLargeRemoval, cancellationToken);
+            groupsHeld = await ReconcileGroupMembershipsAsync(client, creds.BaseUrl, sanitizedSource, memberships, pushBeganUtc.AddMinutes(-15), notHeldByGroup, acceptLargeRemoval, membershipRemovalPercent, cancellationToken);
 
         _logger.LogInformation(
             "IC group-membership emission complete (tenant={TenantId}, groups={Groups}, edgesPersisted={EdgesPersisted}, membersUnresolved={MembersUnresolved}, groupsUnresolved={GroupsUnresolved}).",
@@ -2018,7 +2019,7 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
 
     private async Task<int> ReconcileGroupMembershipsAsync(
         HttpClient client, string baseUrl, string source, IReadOnlyList<GroupMembership> memberships, DateTime seenSinceUtc,
-        Dictionary<string, int>? notHeldByGroup, bool acceptLargeRemoval, CancellationToken ct)
+        Dictionary<string, int>? notHeldByGroup, bool acceptLargeRemoval, int? membershipRemovalPercent, CancellationToken ct)
     {
         var heldTotal = 0;
         var groupIds = memberships.Select(m => m.GroupSourceId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
@@ -2033,6 +2034,9 @@ public sealed class IdentityCenterSink : IConnectorSink, ITombstoneEmittingSink,
                 SeenSinceUtc = seenSinceUtc,
                 MemberCounts = MemberCountsFor(memberships, chunk, notHeldByGroup),
                 AcceptLargeRemoval = acceptLargeRemoval,
+                // REMOVAL-HOLD-01: the share of a group's members one run may remove, as set on this job server's
+                // Configuration page. Left out, the catalog uses its own default.
+                MaxRemovalPercent = membershipRemovalPercent,
             };
             try
             {

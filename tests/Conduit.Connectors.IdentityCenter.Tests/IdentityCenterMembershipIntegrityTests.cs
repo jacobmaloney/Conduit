@@ -135,6 +135,13 @@ public class IdentityCenterMembershipIntegrityTests
         Assert.Equal(0, outcome.GroupsHeld);
         using (var doc = JsonDocument.Parse(accepted.Bodies[1]))
             Assert.True(doc.RootElement.GetProperty("acceptLargeRemoval").GetBoolean());
+        // The percentage set on the Configuration page travels with the reconcile; without one the catalog uses its default.
+        var withPercent = new CapturingHandler(call => call == 1 ? Ok(1) : Reconcile(0));
+        await Sink(withPercent).EmitGroupMembershipsAsync("fixture", Edges(1), membersOutsideReadScopeExpected: false, default, membershipRemovalPercent: 25);
+        using (var doc = JsonDocument.Parse(withPercent.Bodies[1]))
+            Assert.Equal(25, doc.RootElement.GetProperty("maxRemovalPercent").GetInt32());
+        using (var doc = JsonDocument.Parse(held.Bodies[1]))
+            Assert.True(!doc.RootElement.TryGetProperty("maxRemovalPercent", out var none) || none.ValueKind == JsonValueKind.Null);
         // An incomplete push (a member the catalog does not hold) still says what the reconcile held.
         var heldAndIncomplete = new CapturingHandler(call => call == 1
             ? new(HttpStatusCode.OK) { Content = new StringContent("{\"edgesPersisted\":0,\"membersResolved\":0,\"membersUnresolved\":1,\"groupsResolved\":1,\"groupsUnresolved\":0}") }

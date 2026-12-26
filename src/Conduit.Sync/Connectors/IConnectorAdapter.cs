@@ -656,7 +656,8 @@ public interface IScopeAwareGroupMembershipEmittingSink : IGroupMembershipEmitti
         IReadOnlyList<GroupMembership> memberships,
         bool membersOutsideReadScopeExpected,
         CancellationToken cancellationToken,
-        bool acceptLargeRemoval = false);
+        bool acceptLargeRemoval = false,
+        int? membershipRemovalPercent = null);
 }
 
 /// <summary>The one place that decides whether members outside the read scope are expected.</summary>

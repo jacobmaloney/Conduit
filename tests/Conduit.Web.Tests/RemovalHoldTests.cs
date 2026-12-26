@@ -25,6 +25,41 @@ public class RemovalHoldTests
     public void The_limit_is_the_configured_percentage_or_ten(string? configured, int expected) =>
         Assert.Equal(expected, RemovalHold.MaxPercent(Config(configured)));
 
+    /// <summary>
+    /// The percentage set on the Configuration page wins over the settings file; one not set, or not a whole number
+    /// from 1 to 100, falls back to the file's and then to 10. Members of a group have only the page's value or 10.
+    /// </summary>
+    [Theory]
+    [InlineData(null, null, 10, 10)]
+    [InlineData(null, "25", 25, 10)]
+    [InlineData("30", "25", 30, 30)]
+    [InlineData("100", null, 100, 100)]
+    [InlineData("0", "25", 25, 10)]     // out of range: never "no limit"
+    [InlineData("101", null, 10, 10)]
+    [InlineData("-5", null, 10, 10)]
+    [InlineData("1.5", null, 10, 10)]
+    [InlineData(" 20 ", null, 20, 20)]
+    [InlineData("", "25", 25, 10)]
+    public void A_percentage_set_on_the_page_wins_and_a_bad_one_falls_back(string? stored, string? file, int records, int members)
+    {
+        Assert.Equal(records, RemovalHold.RecordPercent(stored, Config(file)));
+        Assert.Equal(members, RemovalHold.MembershipPercent(stored));
+    }
+
+    /// <summary>The page and the run read the same keys; a renamed key would silently stop the page's setting applying.</summary>
+    [Fact]
+    public void The_page_and_the_run_read_the_same_stored_keys()
+    {
+        var page = Source(Path.Combine("src", "Conduit.Web", "Services", "RemovalHoldSettings.cs"));
+        var engine = Source(Path.Combine("src", "Conduit.Sync", "Orchestration", "SyncProjectOrchestrator.cs"));
+        foreach (var key in new[] { "RemovalHold.StoredRecordPercentKey", "RemovalHold.StoredMembershipPercentKey" })
+        {
+            Assert.Contains(key, page, StringComparison.Ordinal);
+            Assert.Contains(key, engine, StringComparison.Ordinal);
+        }
+        Assert.Contains("membershipRemovalPercent: membershipPercent", engine, StringComparison.Ordinal);
+    }
+
     [Theory]
     [InlineData(0, 5)]         // a class that held nothing may still lose its floor
     [InlineData(1, 5)]         // a one-record class may lose its one record

@@ -35,8 +35,8 @@ public static class RemovalHold
 
     /// <summary>
     /// The name a held membership removal goes by in the run log (and in the Run dialog), for the groups of
-    /// <paramref name="objectClass"/>: one run may remove at most max(5, 10% of a group's members) of it, more is held
-    /// on the catalog's side and accepted the same way as a class.
+    /// <paramref name="objectClass"/>: one run may remove at most max(5, <see cref="StoredMembershipPercentKey"/>% of a
+    /// group's members) of it, more is held on the catalog's side and accepted the same way as a class.
     /// </summary>
     public static string MembershipsOf(string objectClass) => "memberships of " + objectClass;
 
@@ -63,9 +63,35 @@ public static class RemovalHold
         return held;
     }
 
+    /// <summary>
+    /// The percentage an administrator set on the Configuration page (SystemConfiguration table) for records of a
+    /// class. Wins over <see cref="MaxPercentKey"/> in the server's settings file.
+    /// </summary>
+    public const string StoredRecordPercentKey = "Sync.RemovalHold.RecordPercent";
+
+    /// <summary>The percentage of a group's active members one run may remove; sent to the catalog with each reconcile.</summary>
+    public const string StoredMembershipPercentKey = "Sync.RemovalHold.MembershipPercent";
+
+    /// <summary>Who last changed the two percentages on the Configuration page, and when.</summary>
+    public const string StoredLastChangeKey = "Sync.RemovalHold.LastChange";
+
     /// <summary>The configured percentage, or <see cref="DefaultMaxPercent"/> when missing or outside 1-100.</summary>
     public static int MaxPercent(IConfiguration? config) =>
         int.TryParse(config?[MaxPercentKey], out var p) && p is >= 1 and <= 100 ? p : DefaultMaxPercent;
+
+    /// <summary>A stored percentage when it is a whole number from 1 to 100; otherwise null (not set, or not usable).</summary>
+    public static int? ParseStoredPercent(string? stored) =>
+        int.TryParse(stored?.Trim(), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var p)
+        && p is >= 1 and <= 100 ? p : null;
+
+    /// <summary>
+    /// The percentage for records: the one set on the Configuration page, else the settings file's, else
+    /// <see cref="DefaultMaxPercent"/>.
+    /// </summary>
+    public static int RecordPercent(string? stored, IConfiguration? config) => ParseStoredPercent(stored) ?? MaxPercent(config);
+
+    /// <summary>The percentage for group members: the one set on the Configuration page, else <see cref="DefaultMaxPercent"/>.</summary>
+    public static int MembershipPercent(string? stored) => ParseStoredPercent(stored) ?? DefaultMaxPercent;
 
     /// <summary>How many of <paramref name="priorCount"/> earlier records one run may report gone.</summary>
     public static int Limit(int priorCount, int percent) => PartitionGroupFinalizer.DeleteCap(priorCount, percent);

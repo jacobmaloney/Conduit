@@ -55,6 +55,7 @@ public sealed class SyncProjectOrchestrator
     private readonly IPartitionGroupRepository _partitionGroups;
     private readonly Microsoft.Extensions.Configuration.IConfiguration _config;
     private readonly ILogger<SyncProjectOrchestrator> _logger;
+    private readonly Conduit.DataAccess.Repositories.SystemConfigurationRepository? _settings;
 
     public SyncProjectOrchestrator(
         SyncProjectRepository projectRepo,
@@ -68,7 +69,8 @@ public sealed class SyncProjectOrchestrator
         SyncCancellationRegistry cancellation,
         IPartitionGroupRepository partitionGroups,
         Microsoft.Extensions.Configuration.IConfiguration config,
-        ILogger<SyncProjectOrchestrator> logger)
+        ILogger<SyncProjectOrchestrator> logger,
+        Conduit.DataAccess.Repositories.SystemConfigurationRepository? settings = null)
     {
         _projectRepo = projectRepo;
         _runRepo = runRepo;
@@ -82,6 +84,23 @@ public sealed class SyncProjectOrchestrator
         _partitionGroups = partitionGroups;
         _config = config;
         _logger = logger;
+        _settings = settings;
+    }
+
+    /// <summary>
+    /// REMOVAL-HOLD-01: the stored percentage under <paramref name="key"/> (set on the Configuration page), or null when
+    /// none is set or the table cannot be read. Unreadable falls back to the settings file and the default, which is the
+    /// stricter limit unless an administrator lowered it.
+    /// </summary>
+    private async Task<string?> ReadStoredRemovalSettingAsync(string key)
+    {
+        if (_settings is null) return null;
+        try { return await _settings.GetValueAsync(key); }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "The removal hold setting {Key} could not be read; the settings file's value or the default applies.", key);
+            return null;
+        }
     }
 
     /// <summary>
@@ -585,30 +604,30 @@ public sealed class SyncProjectOrchestrator
     }
 
     /// <summary>
-    /// REMOVAL-HOLD-01: true when this run must not report <paramref name="disappeared"/> gone, because more of the class
-    /// went unseen at once than <see cref="RemovalHold.Limit"/> allows and no administrator accepted it on this run.
-    /// <paramref name="priorCount"/> is the earlier records this read could have seen (those it did not ask for are
-    /// left out), so the limit is a share of what was looked at.
-    /// Says why in the run log either way.
-    /// </summary>
-    /// <summary>
     /// REMOVAL-HOLD-01 for memberships: the catalog keeps the memberships of a group that would lose too many at once
     /// (IdentityCenter MembershipRemovalHold) and says how many groups it held. Written as a held line, so the Run dialog
     /// offers the accept; not counted as a failure, so a delta cursor still moves (the next whole read compares again).
     /// </summary>
-    private async Task LogMembershipHoldAsync(Guid run, string objectClass, bool accepted, int groupsHeld)
+    private async Task LogMembershipHoldAsync(Guid run, string objectClass, bool accepted, int groupsHeld, int percent)
     {
         if (accepted)
             await Log(run, "Warning",
                 $"    Group memberships (class '{objectClass}'): an administrator accepted the membership removals the last run held; groups losing many members at once lose them on this run.");
         else if (groupsHeld > 0)
             await Log(run, "Error",
-                $"    {RemovalHold.HeldLinePrefix}{RemovalHold.MembershipsOf(objectClass)}'): {groupsHeld} group(s) would lose more than a tenth of their members (and more than five) at once. Their memberships were kept; the next run compares again, and members that come back are simply kept. If they really left those groups, run this project by hand and accept the held removal.");
+                $"    {RemovalHold.HeldLinePrefix}{RemovalHold.MembershipsOf(objectClass)}'): {groupsHeld} group(s) would lose more than {percent}% of their members (and more than {PartitionGroupFinalizer.MinimumDeleteCap}) at once. Their memberships were kept; the next run compares again, and members that come back are simply kept. If they really left those groups, run this project by hand and accept the held removal.");
     }
 
+    /// <summary>
+    /// REMOVAL-HOLD-01: true when this run must not report <paramref name="disappeared"/> gone, because more of the class
+    /// went unseen at once than <see cref="RemovalHold.Limit"/> allows and no administrator accepted it on this run.
+    /// <paramref name="priorCount"/> is the earlier records this read could have seen (those it did not ask for are
+    /// left out), so the limit is a share of what was looked at.
+    /// Says why in the run log either way.
+    /// </summary>
     private async Task<bool> HoldLargeRemovalAsync(Guid run, string objectClass, IReadOnlyList<string> disappeared, int priorCount, bool accepted)
     {
-        var percent = RemovalHold.MaxPercent(_config);
+        var percent = RemovalHold.RecordPercent(await ReadStoredRemovalSettingAsync(RemovalHold.StoredRecordPercentKey), _config);
         var limit = RemovalHold.Limit(priorCount, percent);
         if (disappeared.Count <= limit) return false;
         var sample = string.Join(", ", disappeared.OrderBy(id => id, StringComparer.Ordinal).Take(PartitionGroupFinalizer.SampleSize));
@@ -1966,6 +1985,7 @@ public sealed class SyncProjectOrchestrator
                     $"    Group memberships (class '{objectClass}'): source is ActiveDirectory — member values are DNs. IC resolves them via its Objects.DN fallback (the member objects are upserted with their DN this same run). Memberships resolve like cloud sources.");
             }
 
+            var membershipPercent = RemovalHold.DefaultMaxPercent;
             try
             {
                 // A project that reads some classes from chosen containers only (accounts from two OUs, groups
@@ -1978,12 +1998,13 @@ public sealed class SyncProjectOrchestrator
                     var otherNarrowedScopes = step is null ? 0 : await _workflowRepo.CountOtherNarrowedScopesAsync(project.Id, step.Id);
                     var membershipsKey = RemovalHold.MembershipsOf(objectClass);
                     var acceptMemberships = ctx.AcceptedClasses?.Contains(membershipsKey) == true;
+                    membershipPercent = RemovalHold.MembershipPercent(await ReadStoredRemovalSettingAsync(RemovalHold.StoredMembershipPercentKey));
                     var outcome = await scopeAwareSink.EmitGroupMembershipsAsync(
                         icUpsertSource, groupMembershipBuffer, MemberScopeRule.MembersOutsideReadScopeExpected(otherNarrowedScopes), ct,
-                        acceptLargeRemoval: acceptMemberships);
+                        acceptLargeRemoval: acceptMemberships, membershipRemovalPercent: membershipPercent);
                     edges = outcome.EdgesPersisted;
                     membersNotHeld = outcome.MembersNotHeld;
-                    await LogMembershipHoldAsync(run, objectClass, acceptMemberships, outcome.GroupsHeld);
+                    await LogMembershipHoldAsync(run, objectClass, acceptMemberships, outcome.GroupsHeld, membershipPercent);
                 }
                 else
                 {
@@ -2004,7 +2025,7 @@ public sealed class SyncProjectOrchestrator
                 await Log(run, "Error", $"    Group-membership emission threw: {ex.Message}. Upsert results stand.");
                 // The reconcile may have run before the push was found incomplete: what it held is still said.
                 if (ex.Data[GroupMembershipOutcome.GroupsHeldDataKey] is int heldOnThrow)
-                    await LogMembershipHoldAsync(run, objectClass, ctx.AcceptedClasses?.Contains(RemovalHold.MembershipsOf(objectClass)) == true, heldOnThrow);
+                    await LogMembershipHoldAsync(run, objectClass, ctx.AcceptedClasses?.Contains(RemovalHold.MembershipsOf(objectClass)) == true, heldOnThrow, membershipPercent);
             }
         }
 
