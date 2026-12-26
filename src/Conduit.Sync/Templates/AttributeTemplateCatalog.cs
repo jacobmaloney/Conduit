@@ -855,6 +855,10 @@ public static class AttributeTemplateCatalog
             E("licenseErrors", "licenseErrors", sourceOnly: true),
             E("onPremisesProvisioningErrorCount", "onPremisesProvisioningErrorCount", false, "Integer", sourceOnly: true),
             E("serviceProvisioningErrorCount", "serviceProvisioningErrorCount", false, "Integer", sourceOnly: true),
+            // ENTRA-LEAVE-DATE-01: read since 2026-12-26, once their permissions were granted. Read only.
+            E("employeeLeaveDateTime", "employeeLeaveDateTime", false, "DateTime", sourceOnly: true),
+            E("customSecurityAttributes", "customSecurityAttributes", sourceOnly: true),
+            E("customSecurityAttributeCount", "customSecurityAttributeCount", false, "Integer", sourceOnly: true),
         };
         c[(Systems.EntraID, "Group")] = new[]
         {

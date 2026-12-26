@@ -1963,6 +1963,36 @@ JOIN (VALUES
 WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
             });
 
+            // ENTRA-LEAVE-DATE-01: the leave date and custom security attributes, read once their permissions were granted,
+            // added to existing Entra user steps the same way as 47 and 48.
+            migrations.Add(new SchemaMigration
+            {
+                Version = 49,
+                Name = "Entra user steps map the leave date and custom security attributes",
+                Description = "Adds the ENTRA-LEAVE-DATE-01 mappings to every existing Entra user step that has mappings.",
+                SqlScript = @"
+;WITH steps AS (
+    SELECT ws.Id AS StepId, w.SyncProjectId, ws.ObjectClass
+    FROM   dbo.WorkflowSteps ws
+    JOIN   dbo.Workflows w    ON w.Id = ws.WorkflowId
+    JOIN   dbo.SyncProjects p ON p.Id = w.SyncProjectId
+    JOIN   dbo.Tenants t      ON t.Id = p.SourceTenantId
+    WHERE  ws.StepType = 'Mapping' AND t.SystemType = 'EntraID'
+      AND  EXISTS (SELECT 1 FROM dbo.AttributeMappings m WHERE m.WorkflowStepId = ws.Id)
+)
+INSERT INTO dbo.AttributeMappings (Id, SyncProjectId, SourceAttribute, SinkAttribute, TransformExpr, IsRequired, SortOrder, WorkflowStepId)
+SELECT NEWID(), s.SyncProjectId, a.Source, a.Sink, NULL, 0,
+       ISNULL((SELECT MAX(x.SortOrder) FROM dbo.AttributeMappings x WHERE x.WorkflowStepId = s.StepId), 0) + a.Ord,
+       s.StepId
+FROM   steps s
+JOIN (VALUES
+    ('user', 'employeeLeaveDateTime', 'employeeLeaveDateTime', 1),
+    ('user', 'customSecurityAttributes', 'customSecurityAttributes', 2),
+    ('user', 'customSecurityAttributeCount', 'customSecurityAttributeCount', 3)
+) a(Class, Source, Sink, Ord) ON a.Class = s.ObjectClass
+WHERE  NOT EXISTS (SELECT 1 FROM dbo.AttributeMappings y WHERE y.WorkflowStepId = s.StepId AND y.SourceAttribute = a.Source);"
+            });
+
             // Filter migrations that haven't been applied yet
             return migrations.Where(m => m.Version > analysis.CurrentVersion).OrderBy(m => m.Version).ToList();
         }

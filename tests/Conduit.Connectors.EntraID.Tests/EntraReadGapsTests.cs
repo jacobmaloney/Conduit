@@ -180,7 +180,8 @@ public class EntraReadGapsTests
         Assert.Contains("req.QueryParameters.Select = GroupCoreFields;", source);
         Assert.Contains("req.QueryParameters.Select = GroupCoreDeltaFields;", source);
         // Profile fields served one person at a time, and anything that needs another permission, are not asked for.
-        foreach (var notAsked in new[] { "aboutMe", "birthday", "skills", "mailboxSettings", "employeeLeaveDateTime", "customSecurityAttributes", "passwordProfile" })
+        // ENTRA-LEAVE-DATE-01: the leave date and custom security attributes are asked for since their permissions were granted.
+        foreach (var notAsked in new[] { "aboutMe", "birthday", "skills", "mailboxSettings", "passwordProfile" })
             Assert.DoesNotContain(notAsked, EntraIDSource.UserSelectFields);
         foreach (var singleGroupOnly in new[] { "hideFromAddressLists", "allowExternalSenders", "autoSubscribeNewMembers", "unseenCount" })
             Assert.DoesNotContain(singleGroupOnly, EntraIDSource.GroupSelectFields);

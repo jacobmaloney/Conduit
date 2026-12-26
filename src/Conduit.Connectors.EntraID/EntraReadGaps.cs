@@ -57,6 +57,13 @@ internal static class EntraReadGaps
         },
     };
 
+    /// <summary>
+    /// ENTRA-LEAVE-DATE-01 (Jacob granted User-LifeCycleInfo.Read.All on 2026-12-26; CustomSecAttributeAssignment was
+    /// already granted): a person's leave date and their custom security attributes. Kept apart from <see cref="Names"/>
+    /// because migration 49, not 48, adds them to existing steps.
+    /// </summary>
+    internal static readonly string[] UserLifecycleNames = { "employeeLeaveDateTime", "customSecurityAttributes", "customSecurityAttributeCount" };
+
     internal static void Apply(Dictionary<string, object?> attrs, Application a)
     {
         if (a.RequiredResourceAccess is { Count: > 0 } required)
@@ -167,7 +174,55 @@ internal static class EntraReadGaps
         }
         if (u.OnPremisesProvisioningErrors is { } onPremisesErrors) attrs["onPremisesProvisioningErrorCount"] = onPremisesErrors.Count;
         if (u.ServiceProvisioningErrors is { } serviceErrors) attrs["serviceProvisioningErrorCount"] = serviceErrors.Count;
+        When(attrs, "employeeLeaveDateTime", u.EmployeeLeaveDateTime);
+        SecurityAttributes(attrs, u.CustomSecurityAttributes?.AdditionalData);
     }
+
+    // Custom security attributes come as attribute sets, each a bag of named values beside its "@odata.type" markers:
+    // { "Engineering": { "Project@odata.type": "#Collection(String)", "Project": ["Baker", "Cascade"], "Level": 3 } }.
+    // Each value is said as Set.Attribute=value (a list joined with commas), and the count says how many were read.
+    // A person Graph sent no attributes for is left out, so an absent value never reads as "none".
+    internal static void SecurityAttributes(Dictionary<string, object?> attrs, IDictionary<string, object>? sets)
+    {
+        if (sets is null) return;
+        var pairs = new List<string>();
+        foreach (var (setName, setValue) in sets)
+        {
+            if (setName.Contains('@')) continue;
+            foreach (var (attribute, value) in Members(setValue))
+            {
+                if (attribute.Contains('@')) continue;
+                var said = string.Join(",", Values(value).Where(v => !string.IsNullOrWhiteSpace(v)));
+                if (said.Length > 0) pairs.Add(string.Concat(setName, ".", attribute, "=", said));
+            }
+        }
+        attrs["customSecurityAttributeCount"] = pairs.Count;
+        if (pairs.Count > 0) attrs["customSecurityAttributes"] = string.Join(";", pairs.OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
+    }
+
+    private static IEnumerable<(string Name, object? Value)> Members(object? value) => value switch
+    {
+        Microsoft.Kiota.Abstractions.Serialization.UntypedObject o => o.GetValue().Select(kv => (kv.Key, (object?)kv.Value)),
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Object } json => json.EnumerateObject().Select(p => (p.Name, (object?)p.Value)),
+        IDictionary<string, object> plain => plain.Select(kv => (kv.Key, (object?)kv.Value)),
+        _ => Enumerable.Empty<(string, object?)>()
+    };
+
+    private static IEnumerable<string?> Values(object? value) => value switch
+    {
+        null => Enumerable.Empty<string?>(),
+        Microsoft.Kiota.Abstractions.Serialization.UntypedArray array => array.GetValue().SelectMany(Values),
+        Microsoft.Kiota.Abstractions.Serialization.UntypedString s => new[] { s.GetValue() },
+        Microsoft.Kiota.Abstractions.Serialization.UntypedBoolean b => new[] { b.GetValue() ? "true" : "false" },
+        Microsoft.Kiota.Abstractions.Serialization.UntypedInteger i => new[] { i.GetValue().ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        Microsoft.Kiota.Abstractions.Serialization.UntypedLong l => new[] { l.GetValue().ToString(System.Globalization.CultureInfo.InvariantCulture) },
+        System.Text.Json.JsonElement { ValueKind: System.Text.Json.JsonValueKind.Array } json => json.EnumerateArray().SelectMany(e => Values(e)),
+        System.Text.Json.JsonElement json => new[] { json.ValueKind == System.Text.Json.JsonValueKind.String ? json.GetString() : json.GetRawText() },
+        string text => new[] { text },
+        IEnumerable<string> list => list,
+        bool flag => new[] { flag ? "true" : "false" },
+        _ => new[] { System.Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) }
+    };
 
     internal static void Apply(Dictionary<string, object?> attrs, Group g)
     {

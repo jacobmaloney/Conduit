@@ -649,7 +649,8 @@ public sealed class EntraIDSource : IConnectorSource
     /// <summary>
     /// The first page of users. ENTRA-SYNC-FIDELITY-01: without Entra ID P1/P2 Graph refuses the WHOLE user read when
     /// signInActivity is selected, so users are read without the last sign-in time. ENTRA-READ-GAPS-01: when Microsoft
-    /// answers that the wider list of fields is not valid (400), users are read with the fields read before it. Each
+    /// answers that the wider list of fields is not valid (400) or not permitted (403, ENTRA-LEAVE-DATE-01), users are
+    /// read with the fields read before it. Each
     /// step down is said in the run log; any other refusal is not hidden.
     /// </summary>
     private async Task<Microsoft.Graph.Models.UserCollectionResponse?> FirstUserPageAsync(
@@ -677,13 +678,18 @@ public sealed class EntraIDSource : IConnectorSource
                 await SourceRunLogContext.LogAsync("Warning", $"EntraID: {reason}.");
                 withoutSignIn = true;
             }
-            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (!coreOnly && ex.ResponseStatusCode == 400)
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (!coreOnly && UserFieldListRefused(ex))
             {
                 await WiderListRefusedAsync("user", ex);
                 coreOnly = true;
             }
         }
     }
+
+    // ENTRA-LEAVE-DATE-01: the wider user list holds the leave date and the custom security attributes, which need their
+    // own permissions. A tenant that has not granted them is refused with 403, not 400, so the user read steps down on
+    // either. A refusal of the fields read before is still not hidden: the second read fails as it always did.
+    internal static bool UserFieldListRefused(Microsoft.Graph.Models.ODataErrors.ODataError ex) => ex.ResponseStatusCode is 400 or 403;
 
     private async Task WiderListRefusedAsync(string objectClass, Microsoft.Graph.Models.ODataErrors.ODataError ex)
     {
@@ -1099,7 +1105,7 @@ public sealed class EntraIDSource : IConnectorSource
                     req.QueryParameters.Select = UserDeltaSelectFields;
                 }, cancellationToken);
             }
-            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (ex.ResponseStatusCode == 400)
+            catch (Microsoft.Graph.Models.ODataErrors.ODataError ex) when (UserFieldListRefused(ex))
             {
                 // ENTRA-READ-GAPS-01: the changes read keeps the fields read before when Microsoft refuses the wider list.
                 await WiderListRefusedAsync("user", ex);
@@ -1347,14 +1353,17 @@ public sealed class EntraIDSource : IConnectorSource
     // ENTRA-READ-GAPS-01 (Jacob 2026-12-25: "compare to what microsoft uses"): what Microsoft documents for a user and
     // the sync did not ask for, readable with User.Read.All. Left out on purpose: the profile fields Microsoft serves
     // one person at a time (aboutMe, birthday, skills, interests, schools, pastProjects, responsibilities, mySite),
-    // employeeLeaveDateTime (it needs User-LifeCycleInfo.Read.All), mailboxSettings (it needs MailboxSettings.Read),
-    // customSecurityAttributes (it needs CustomSecAttributeAssignment.Read.All) and passwordProfile (never read).
+    // mailboxSettings (Microsoft serves it one person at a time) and passwordProfile (never read). employeeLeaveDateTime
+    // and customSecurityAttributes are read since ENTRA-LEAVE-DATE-01, once their permissions were granted.
     internal static readonly string[] UserMoreFields = new[]
     {
         "otherMails", "identities", "passwordPolicies", "onPremisesLastSyncDateTime", "onPremisesDomainName",
         "onPremisesUserPrincipalName", "onPremisesSecurityIdentifier", "securityIdentifier", "imAddresses", "ageGroup",
         "preferredDataLocation", "externalUserStateChangeDateTime", "signInSessionsValidFromDateTime",
-        "assignedLicenses", "licenseAssignmentStates", "onPremisesProvisioningErrors", "serviceProvisioningErrors"
+        "assignedLicenses", "licenseAssignmentStates", "onPremisesProvisioningErrors", "serviceProvisioningErrors",
+        // ENTRA-LEAVE-DATE-01 (2026-12-26): User-LifeCycleInfo.Read.All is granted now, and CustomSecAttributeAssignment
+        // was already. Among the wider fields, so a tenant that has not granted them still reads its people.
+        "employeeLeaveDateTime", "customSecurityAttributes"
     };
 
     internal static readonly string[] UserSelectFields = UserCoreFields.Concat(UserMoreFields).ToArray();
