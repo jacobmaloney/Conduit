@@ -572,6 +572,34 @@ public class AzureResourceGraphSourceTests
         Assert.Equal("Custom", doc.RootElement.GetProperty("timeframe").GetString());
     }
 
+    // AZURE-COST-THROTTLE-01: Cost Management's 429 carries no Retry-After, only its own per-quota wait headers.
+    [Fact]
+    public void A_cost_management_429_waits_as_long_as_its_longest_quota_header_says()
+    {
+        using var r = new HttpResponseMessage((HttpStatusCode)429);
+        r.Headers.TryAddWithoutValidation("x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after", "30");
+        r.Headers.TryAddWithoutValidation("x-ms-ratelimit-microsoft.costmanagement-entity-retry-after", "12");
+        r.Headers.TryAddWithoutValidation("x-ms-ratelimit-remaining-microsoft.costmanagement-tenant-requests", "DefaultQuota:19");
+        Assert.Equal(TimeSpan.FromSeconds(30), AzureResourceGraphSource.ResolveRetryAfter(r));
+    }
+
+    [Fact]
+    public void A_standard_retry_after_wins_and_every_wait_stays_within_a_minute()
+    {
+        using var standard = new HttpResponseMessage((HttpStatusCode)429);
+        standard.Headers.RetryAfter = new System.Net.Http.Headers.RetryConditionHeaderValue(TimeSpan.FromSeconds(7));
+        standard.Headers.TryAddWithoutValidation("x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after", "30");
+        Assert.Equal(TimeSpan.FromSeconds(7), AzureResourceGraphSource.ResolveRetryAfter(standard));
+
+        using var huge = new HttpResponseMessage((HttpStatusCode)429);
+        huge.Headers.TryAddWithoutValidation("x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "86400");
+        Assert.Equal(TimeSpan.FromSeconds(60), AzureResourceGraphSource.ResolveRetryAfter(huge));
+
+        using var junk = new HttpResponseMessage((HttpStatusCode)429);
+        junk.Headers.TryAddWithoutValidation("x-ms-ratelimit-microsoft.costmanagement-qpu-retry-after", "soon");
+        Assert.Equal(TimeSpan.FromSeconds(5), AzureResourceGraphSource.ResolveRetryAfter(junk));
+    }
+
     [Fact]
     public async Task A_subscription_without_cost_access_is_skipped_and_the_next_is_still_read()
     {

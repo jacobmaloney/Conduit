@@ -491,7 +491,7 @@ public sealed class AzureResourceGraphSource : IConnectorSource
     private static readonly TimeSpan MaxRetryAfter = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan MinRetryAfter = TimeSpan.FromSeconds(1);
 
-    private static TimeSpan ResolveRetryAfter(HttpResponseMessage response)
+    internal static TimeSpan ResolveRetryAfter(HttpResponseMessage response)
     {
         var ra = response.Headers.RetryAfter;
         TimeSpan resolved;
@@ -503,6 +503,10 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         {
             resolved = date - DateTimeOffset.UtcNow;
         }
+        else if (ArmRateLimitWait(response) is { } armWait)
+        {
+            resolved = armWait;
+        }
         else
         {
             return TimeSpan.FromSeconds(5);
@@ -511,6 +515,28 @@ public sealed class AzureResourceGraphSource : IConnectorSource
         if (resolved > MaxRetryAfter) return MaxRetryAfter;
         if (resolved < MinRetryAfter) return MinRetryAfter;
         return resolved;
+    }
+
+    /// <summary>
+    /// AZURE-COST-THROTTLE-01: Cost Management answers 429 without a Retry-After header; it names its wait in its own
+    /// headers instead, one per quota, in seconds (seen live: x-ms-ratelimit-microsoft.costmanagement-clienttype-retry-after: 30).
+    /// The longest one named is the wait, so a retry is not spent before the quota opens again. Null when none is named.
+    /// </summary>
+    private static TimeSpan? ArmRateLimitWait(HttpResponseMessage response)
+    {
+        TimeSpan? longest = null;
+        foreach (var header in response.Headers)
+        {
+            if (!header.Key.StartsWith("x-ms-ratelimit-", StringComparison.OrdinalIgnoreCase)
+                || !header.Key.EndsWith("-retry-after", StringComparison.OrdinalIgnoreCase)) continue;
+            foreach (var value in header.Value)
+            {
+                if (int.TryParse(value.Trim(), System.Globalization.NumberStyles.Integer, System.Globalization.CultureInfo.InvariantCulture, out var seconds)
+                    && seconds > 0 && (longest is null || seconds > longest.Value.TotalSeconds))
+                    longest = TimeSpan.FromSeconds(seconds);
+            }
+        }
+        return longest;
     }
 
     /// <summary>
