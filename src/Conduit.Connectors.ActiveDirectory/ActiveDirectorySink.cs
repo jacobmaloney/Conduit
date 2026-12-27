@@ -1769,8 +1769,37 @@ public sealed class ActiveDirectorySink : IConnectorSink
         return (false, "");
     }
 
+    /// <summary>
+    /// FIRST-SIGN-IN-01: why the account is no longer waiting for its first use (<see cref="AccountFirstUse"/>), read from the
+    /// directory now, or null when it still is. An account that cannot be read counts as used.
+    /// </summary>
+    public async Task<string?> WhyNotFirstUseAsync(string objectGuid, CancellationToken cancellationToken)
+    {
+        if (!Guid.TryParse(objectGuid, out var g)) return "objectGuid is not a GUID.";
+        try
+        {
+            var tenant = await _tenantRepo.GetByIdAsync(_tenantId);
+            var creds = await ReadCredsAsync();
+            if (tenant is null || creds is null) return "the connection could not be read.";
+            using var conn = Bind(tenant.Domain, creds, out _);
+            var resp = (SearchResponse)conn.SendRequest(new SearchRequest($"<GUID={g}>", "(objectClass=*)", SearchScope.Base, AccountFirstUse.Attributes));
+            if (resp.Entries.Count == 0) return "the account was not found.";
+            var entry = resp.Entries[0];
+            return AccountFirstUse.WhyUsed(name => entry.Attributes.Contains(name) ? entry.Attributes[name][0]?.ToString() : null);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "AD first-use read failed (tenant={TenantId}); refusing", _tenantId);
+            return "whether the account was used could not be read.";
+        }
+    }
+
+    /// <summary>The password landed and the directory did not take "must change it at the next sign-in".</summary>
+    public const string MustChangeNotSet = "the directory did not accept that the password must be changed at the next sign-in";
+
     public async Task<ProvisionResult> ResetPasswordAsync(string externalId, string newPassword, bool requireChangeAtNextLogin, CancellationToken cancellationToken)
     {
+        string? warning = null;
         try
         {
             if (string.IsNullOrEmpty(newPassword))
@@ -1801,12 +1830,14 @@ public sealed class ActiveDirectorySink : IConnectorSink
                 try { conn.SendRequest(new ModifyRequest(dn, mod)); }
                 catch (Exception ex)
                 {
-                    // Password landed; the force-change flag is best-effort.
+                    // Password landed; the force-change flag did not. The caller is told: whoever receives the password
+                    // would otherwise believe that it stops working at the first sign-in.
+                    warning = MustChangeNotSet;
                     _logger.LogWarning(ex, "AD password reset succeeded but pwdLastSet=0 write failed for {Dn}", dn);
                 }
             }
 
-            return ProvisionResult.Success(externalId: dn);
+            return new ProvisionResult { Outcome = ProvisionOutcome.Success, ExternalId = dn, Warning = warning };
         }
         catch (Exception ex)
         {

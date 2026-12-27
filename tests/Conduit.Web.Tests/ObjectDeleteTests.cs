@@ -356,7 +356,7 @@ public class ObjectDeleteTests
     public void The_disabled_condition_travels_as_version_2_so_a_job_server_that_does_not_know_it_refuses()
     {
         var executor = File.ReadAllText(Src("src/Conduit.Web/Services/AdAgentWriteExecutor.cs"));
-        var gate = executor.IndexOf("if (p.SchemaVersion != 1 && !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject", StringComparison.Ordinal);
+        var gate = executor.IndexOf("&& !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject", StringComparison.Ordinal);
         Assert.True(gate >= 0 && gate < executor.IndexOf("ResolveByGuidAsync(p.ObjectGuid!, ct)", StringComparison.Ordinal));
         Assert.Contains("if (p.SchemaVersion == 1 && p.RequireDisabled == true)", executor);
         Assert.Contains("if (mustBeDisabled && includeSubtree)", executor);

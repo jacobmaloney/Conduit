@@ -205,10 +205,15 @@ public sealed class AdAgentWriteExecutor
 
         // DELETE-WHILE-OFF-01: a delete that must find the account disabled is version 2, so a job server that does not
         // know the condition refuses the command instead of deleting without looking. Version 2 is that and nothing else.
-        if (p.SchemaVersion != 1 && !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject, StringComparison.Ordinal)))
+        // FIRST-SIGN-IN-01: version 3 is the same for a password that may only be set on an account nobody has used yet.
+        if (p.SchemaVersion != 1
+            && !(p.SchemaVersion == 2 && p.RequireDisabled == true && string.Equals(p.Operation?.Trim(), OpDeleteObject, StringComparison.Ordinal))
+            && !(p.SchemaVersion == 3 && p.FirstUseOnly == true && string.Equals(p.Operation?.Trim(), OpResetPasswordSealed, StringComparison.Ordinal)))
             return (false, $"ApplyObjectWrite: unsupported schemaVersion {p.SchemaVersion}.");
         if (p.SchemaVersion == 1 && p.RequireDisabled == true)
             return (false, "ApplyObjectWrite: requireDisabled is only taken in a delete of schemaVersion 2.");
+        if (p.SchemaVersion != 3 && p.FirstUseOnly is not null)
+            return (false, "ApplyObjectWrite: firstUseOnly is only taken in a sealed password reset of schemaVersion 3.");
 
         // ── (2) operation allow-list (closed set) — before any LDAP call ─────
         var operation = p.Operation?.Trim();
@@ -415,6 +420,10 @@ public sealed class AdAgentWriteExecutor
         if (guarded)
             return (false, $"ResetPassword REFUSED: {reason}");
 
+        // FIRST-SIGN-IN-01: read from the directory just before the write; the catalog's copy can be hours old.
+        if (p.FirstUseOnly == true && await sink.WhyNotFirstUseAsync(p.ObjectGuid!, ct) is { } used)
+            return (false, string.Concat("ResetPassword REFUSED: ", used, " Nothing was changed."));
+
         RecipientJwk? jwk = null;
         if (sealedMode)
         {
@@ -423,7 +432,7 @@ public sealed class AdAgentWriteExecutor
                 return (false, "ResetPasswordSealed: a valid P-256 recipientPublicKeyJwk (x,y) is required.");
         }
 
-        var requireChange = p.RequireChangeAtLogon ?? sealedMode; // sealed (a human receives it) defaults true
+        var requireChange = p.FirstUseOnly == true || (p.RequireChangeAtLogon ?? sealedMode); // sealed (a human receives it) defaults true
         var password = AgentPasswordGenerator.Generate(AgentPasswordGenerator.DefaultLength);
         try
         {
@@ -438,15 +447,27 @@ public sealed class AdAgentWriteExecutor
             }
 
             if (!sealedMode)
-                return (true, $"Password scrambled for {target.DistinguishedName} (requireChangeAtLogon={requireChange}).");
+                return (true, $"Password scrambled for {target.DistinguishedName} (requireChangeAtLogon={requireChange}{(applied.Warning is null ? "" : "; " + applied.Warning)}).");
 
-            LastResultJson = SealToRecipient(password, jwk!, p.RecipientKeyFp);
-            return (true, $"Password reset for {target.DistinguishedName}; sealed to recipient key {p.RecipientKeyFp}.");
+            LastResultJson = WithMustChange(SealToRecipient(password, jwk!, p.RecipientKeyFp), failed: applied.Warning is not null);
+            return (true, $"Password reset for {target.DistinguishedName}; sealed to recipient key {p.RecipientKeyFp}{(applied.Warning is null ? "" : "; " + applied.Warning)}.");
         }
         finally
         {
             password = null!; // drop the only reference; never logged, never in messages
         }
+    }
+
+    /// <summary>
+    /// The sealed result, saying so when the directory did not take "must change the password at the next sign-in", so the
+    /// person who opens it is told. Nothing is added when it did.
+    /// </summary>
+    public static string WithMustChange(string sealedJson, bool failed)
+    {
+        if (!failed) return sealedJson;
+        var box = System.Text.Json.Nodes.JsonNode.Parse(sealedJson)!.AsObject();
+        box["mustChangeFailed"] = true;
+        return box.ToJsonString();
     }
 
     /// <summary>The HKDF info string of the sealed password reset; a value sealed for it opens as nothing else.</summary>
@@ -1480,5 +1501,7 @@ public sealed class AdAgentWriteExecutor
         [JsonPropertyName("confirmedCount")] public int? ConfirmedCount { get; set; }
         // DELETE-WHILE-OFF-01: delete only while the directory says the account is disabled, read just before the delete (schemaVersion 2).
         [JsonPropertyName("requireDisabled")] public bool? RequireDisabled { get; set; }
+        // FIRST-SIGN-IN-01: set the password only while the directory says nobody has used the account yet (schemaVersion 3).
+        [JsonPropertyName("firstUseOnly")] public bool? FirstUseOnly { get; set; }
     }
 }

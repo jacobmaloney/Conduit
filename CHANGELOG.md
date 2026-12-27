@@ -4,6 +4,8 @@ All notable changes to Conduit. Format roughly follows [Keep a Changelog](https:
 
 ## [Unreleased]
 
+- A password reset from IdentityCenter can say "first use only" (payload schemaVersion 3). The account is read again right before the reset: one that is disabled, or that has signed in or had its password set by its owner, is refused and nothing is changed. When the directory does not accept that the password must be changed at the next sign-in, the result says so; it was only logged. A job server that does not know schemaVersion 3 refuses the command.
+
 - A delete of a directory object says "resolved to no AD object" only when the directory answered that it has no such object; a timeout, a missing right or any other error is a failure of its own. When the directory lists the object among its deleted ones the answer says so. A delete of one account, by a person or a planned one, can carry `requireDisabled` (`schemaVersion` 2): the account is read again right before it is deleted, and one that is enabled is refused. Ships before the IdentityCenter build that sends it.
 
 - A change to an Exchange Online mailbox that fails says whether anything was sent. The write script sets a flag right before the one command that changes the mailbox and reports it as `begun`; an error before it (the sign-in, the module, the certificate's key, a read) is answered with "Nothing was sent to change the mailbox.", one from it on with "The change may or may not have been made; read the mailbox again.", except what Exchange refuses before it writes (the app's role; for an address list, an address in use or a domain that is not accepted). The rest of each sentence is as it was.
