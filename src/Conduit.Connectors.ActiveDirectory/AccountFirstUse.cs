@@ -5,7 +5,11 @@ namespace Conduit.Connectors.ActiveDirectory;
 /// <summary>
 /// FIRST-SIGN-IN-01: whether an Active Directory account is still waiting for its first use, from what the directory
 /// itself says at this moment. A password handed over by a link is set only on such an account: enabled, never signed in
-/// with, and with no password chosen for it since it was created. Anything that cannot be read counts as used.
+/// with, and with no password chosen for it since it was created. An account whose userAccountControl or pwdLastSet cannot be
+/// read counts as used, so a service account that may not read these refuses every account.
+/// <para>A missing lastLogon or lastLogonTimestamp reads as never signed in: that is how the directory shows an account nobody
+/// used, and LDAP answers the same when the service account may not read them. The two cannot be told apart. pwdLastSet still
+/// refuses then once a password was set later than the create; it does not tell a sign-in with the password of the create.</para>
 /// </summary>
 public static class AccountFirstUse
 {

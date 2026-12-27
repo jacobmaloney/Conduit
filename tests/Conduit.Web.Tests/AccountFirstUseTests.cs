@@ -45,6 +45,14 @@ public class AccountFirstUseTests
         Assert.NotNull(Why(pwdLastSet: null));
         Assert.NotNull(Why(lastLogon: "soon"));
         Assert.NotNull(Why(pwdLastSet: At(Created), whenCreated: null));
+        Assert.NotNull(AccountFirstUse.WhyUsed(_ => null));   // a service account that may read none of them
+    }
+
+    [Fact]
+    public void A_missing_last_sign_in_reads_as_never_and_a_password_somebody_chose_still_refuses()
+    {
+        Assert.Null(Why(lastLogon: null, lastLogonTimestamp: null));
+        Assert.Contains("a password was already set", Why(pwdLastSet: At(Created.AddDays(1)), lastLogon: null, lastLogonTimestamp: null));
     }
 
     // Refused before anything outside the payload is looked at, so nothing else is needed here.
