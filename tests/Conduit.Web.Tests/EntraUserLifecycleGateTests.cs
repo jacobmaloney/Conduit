@@ -291,14 +291,14 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
     {
-        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled", "EntraWrites.Licences.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled", "EntraWrites.Licences.Enabled", "EntraWrites.FirstSignIn.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
         var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
         var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);
         var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
         Assert.True(passwords > 0 && create > passwords && credential > create);
         // The password leaves only sealed, and the reference is dropped whatever happens.
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(executor, @"finally \{ password = null!; \}").Count);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(executor, @"finally \{ password = null!; \}").Count);
         Assert.DoesNotContain("{password}", executor);
         var sw = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraWriteSwitch.cs")).Replace("\r\n", "\n");
         Assert.Contains("foreach (var choice in Dependents)\n            if (ScriptRunSwitch.IsOn(await _configuration.GetAsync(choice.Key)))\n                await SetAsync(choice, false, changedBy);", sw);
@@ -306,7 +306,7 @@ public class EntraUserLifecycleGateTests
         var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs"));
         Assert.Contains("AccountEnabled = false,", writer);
         Assert.Contains("UserType = \"Member\",", writer);
-        Assert.Equal(2, System.Text.RegularExpressions.Regex.Matches(writer, "ForceChangePasswordNextSignIn = true").Count);
+        Assert.Equal(3, System.Text.RegularExpressions.Regex.Matches(writer, "ForceChangePasswordNextSignIn = true").Count);
     }
 
 
@@ -500,4 +500,81 @@ public class EntraUserLifecycleGateTests
 
     private static string Root([System.Runtime.CompilerServices.CallerFilePath] string here = "") =>
         Path.GetFullPath(Path.Combine(Path.GetDirectoryName(here)!, "..", ".."));
+
+    // ── ENTRA-FIRST-SIGN-IN-01: the first password of an account that has never been used ──
+
+    private static readonly DateTimeOffset FirstNow = new(2026, 6, 15, 12, 0, 0, TimeSpan.Zero);
+
+    private static EntraDirectoryWriter.FirstUseFacts Unused(bool? enabled = false, double madeDaysAgo = 2, double? passwordSetMinutesAfter = 0.05) =>
+        new(enabled, FirstNow.AddDays(-madeDaysAgo), passwordSetMinutesAfter is double m ? FirstNow.AddDays(-madeDaysAgo).AddMinutes(m) : null);
+
+    [Fact]
+    public void A_first_password_parses_only_for_a_user_account_with_a_key_to_seal_to()
+    {
+        var (ok, _) = EntraWriteGate.Parse(Payload("SetFirstPassword", extra: KeyJson()));
+        Assert.Equal(EntraWriteGate.OpFirstPassword, ok!.Operation);
+        Assert.Equal(EntraWriteGate.RecipientKeyMissing, Refusal(Payload("SetFirstPassword")));
+        Assert.Contains("applies to a user account", Refusal(Payload("SetFirstPassword", cls: "group", extra: KeyJson())));
+        Assert.False(EntraWriteGate.IsPrivileged(EntraWriteGate.OpFirstPassword));
+        Assert.False(EntraWriteGate.IsAccountRemoval(EntraWriteGate.OpFirstPassword));
+    }
+
+    [Fact]
+    public void An_account_that_is_off_made_lately_and_has_the_password_it_was_made_with_may_be_given_its_first()
+    {
+        Assert.Null(EntraWriteGate.CheckFirstUse(Unused(), FirstNow));
+        // Entra records the two moments a little apart, either way round.
+        Assert.Null(EntraWriteGate.CheckFirstUse(Unused(passwordSetMinutesAfter: 9), FirstNow));
+        Assert.Null(EntraWriteGate.CheckFirstUse(Unused(passwordSetMinutesAfter: -1), FirstNow));
+        Assert.Null(EntraWriteGate.CheckFirstUse(Unused(madeDaysAgo: 29.9), FirstNow));
+    }
+
+    [Fact]
+    public void Anything_else_is_refused_with_its_reason_and_what_is_not_known_is_not_taken_as_so()
+    {
+        Assert.Equal("ApplyEntraWrite: refused: the account was not found in Entra.", EntraWriteGate.CheckFirstUse(null, FirstNow));
+        const string on = "ApplyEntraWrite: refused: this account is switched on already, so its first sign-in is not handed over. Reset its password instead.";
+        Assert.Equal(on, EntraWriteGate.CheckFirstUse(Unused(enabled: true), FirstNow));
+        Assert.Equal(on, EntraWriteGate.CheckFirstUse(Unused(enabled: null), FirstNow));   // not said: not known to be off
+        const string unknown = "ApplyEntraWrite: refused: Microsoft Entra did not say when this account was made or when its password was last set, so it is not known to be unused. Reset its password and switch it on in Microsoft Entra.";
+        Assert.Equal(unknown, EntraWriteGate.CheckFirstUse(Unused(passwordSetMinutesAfter: null), FirstNow));
+        Assert.Equal(unknown, EntraWriteGate.CheckFirstUse(new EntraDirectoryWriter.FirstUseFacts(false, null, FirstNow), FirstNow));
+        Assert.Equal("ApplyEntraWrite: refused: this account was made more than 30 days ago, so its first sign-in is not handed over. Reset its password and switch it on in Microsoft Entra.",
+            EntraWriteGate.CheckFirstUse(Unused(madeDaysAgo: 30.1), FirstNow));
+        Assert.Equal("ApplyEntraWrite: refused: this account's password was set again after the account was made, so somebody may hold it. Reset its password and switch it on in Microsoft Entra.",
+            EntraWriteGate.CheckFirstUse(Unused(passwordSetMinutesAfter: 11), FirstNow));
+    }
+
+    [Fact]
+    public void A_first_password_has_its_own_switch_reads_everything_a_reset_reads_first_and_is_one_request()
+    {
+        Assert.Equal("EntraWrites.FirstSignIn.Enabled", EntraWriteSwitch.FirstSignIn.Key);
+        Assert.Equal("EntraFirstSignInSwitchedOn", EntraWriteSwitch.FirstSignIn.AuditOn);
+        Assert.Equal("EntraFirstSignInSwitchedOff", EntraWriteSwitch.FirstSignIn.AuditOff);
+        var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
+        var sw = executor.IndexOf("if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.FirstSignIn))\n            return (false, EntraWriteGate.FirstSignInSwitchedOff);", StringComparison.Ordinal);
+        var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
+        Assert.True(sw > 0 && credential > sw);
+        // The account, its reach and its first use are all read, in that order, before anything is sent.
+        var body = executor[executor.IndexOf("case EntraWriteGate.OpFirstPassword:", StringComparison.Ordinal)..executor.IndexOf("case EntraWriteGate.OpCreateUser:", StringComparison.Ordinal)];
+        var account = body.IndexOf("EntraWriteGate.CheckPasswordReset(live)", StringComparison.Ordinal);
+        var reach = body.IndexOf("?? EntraWriteGate.CheckPasswordResetReach(", StringComparison.Ordinal);
+        var firstUse = body.IndexOf("?? EntraWriteGate.CheckFirstUse(await writer.GetFirstUseFactsAsync(target, ct), DateTimeOffset.UtcNow);", StringComparison.Ordinal);
+        var ceiling = body.IndexOf("if (!ResetCeiling.TryTake(DateTime.UtcNow))", StringComparison.Ordinal);
+        var send = body.IndexOf("await writer.SetFirstPasswordAsync(target, password, ct);", StringComparison.Ordinal);
+        Assert.True(account > 0 && reach > account && firstUse > reach && ceiling > firstUse && send > ceiling);
+        // It leaves only sealed, the reference is dropped, and no other write is in the case.
+        Assert.Contains("LastResultJson = AdAgentWriteExecutor.SealToRecipient(password, payload.RecipientPublicKeyJwk!, payload.RecipientKeyFp);", body);
+        Assert.Contains("finally { password = null!; }", body);
+        Assert.Equal(1, body.Split("await writer.Set").Length - 1);
+        Assert.DoesNotContain("ResetPasswordAsync", body);
+        Assert.DoesNotContain("SetAccountEnabledAsync", body);
+
+        var writer = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Connectors.EntraID", "EntraDirectoryWriter.cs")).Replace("\r\n", "\n");
+        Assert.Contains("AccountEnabled = true,\n            PasswordProfile = new PasswordProfile { Password = password, ForceChangePasswordNextSignIn = true }", writer);
+
+        var page = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Pages", "Configuration.razor"));
+        Assert.Contains("ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn) ? \"Also hand over first sign-ins\"", page);
+        Assert.Equal(3, page.Split("ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn)").Length - 1);
+    }
 }

@@ -70,7 +70,15 @@ public sealed class EntraWriteSwitch
         "Assign a licence to an account in Microsoft Entra when IdentityCenter asks, when true.",
         "Entra licence assignment", "EntraLicenceAssignmentSwitchedOn", "EntraLicenceAssignmentSwitchedOff");
 
-    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval, Licences };
+    /// <summary>
+    /// ENTRA-FIRST-SIGN-IN-01: giving an account this product made its first password and switching it on, in one
+    /// change. Apart from the others because whoever was sent the first sign-in asks for it, not an administrator.
+    /// </summary>
+    public static readonly Dependent FirstSignIn = new("EntraWrites.FirstSignIn.Enabled",
+        "Give a new account its first password and switch it on in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra first sign-ins", "EntraFirstSignInSwitchedOn", "EntraFirstSignInSwitchedOff");
+
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval, Licences, FirstSignIn };
 
     /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
     public async Task<bool> IsOnAsync(Dependent choice)

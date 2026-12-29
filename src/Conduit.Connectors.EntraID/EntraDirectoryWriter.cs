@@ -489,6 +489,38 @@ public sealed class EntraDirectoryWriter
         }, cancellationToken: ct);
     }
 
+    /// <summary>ENTRA-FIRST-SIGN-IN-01: what says whether an account has ever been used. Null where Entra did not say.</summary>
+    public sealed record FirstUseFacts(bool? Enabled, DateTimeOffset? CreatedAt, DateTimeOffset? LastPasswordChangeAt);
+
+    /// <summary>The account's first-use facts as Entra has them now; null when no such account exists. A read that fails throws.</summary>
+    public async Task<FirstUseFacts?> GetFirstUseFactsAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        try
+        {
+            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "accountEnabled", "createdDateTime", "lastPasswordChangeDateTime" }, ct);
+            return u is null ? null : new FirstUseFacts(u.AccountEnabled, u.CreatedDateTime, u.LastPasswordChangeDateTime);
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// ENTRA-FIRST-SIGN-IN-01: sets a password the account must change at its first sign-in and switches the account
+    /// on, in one request, so neither is done without the other. The value is the caller's to make and to forget.
+    /// </summary>
+    public Task SetFirstPasswordAsync(string userId, string password, CancellationToken ct)
+    {
+        Require(userId, "account");
+        return _client.Users[userId].PatchAsync(new User
+        {
+            AccountEnabled = true,
+            PasswordProfile = new PasswordProfile { Password = password, ForceChangePasswordNextSignIn = true }
+        }, cancellationToken: ct);
+    }
+
     /// <summary>The domains this organisation has verified, lower case. A new account's sign-in name must end in one of them.</summary>
     public async Task<IReadOnlySet<string>> GetVerifiedDomainsAsync(CancellationToken ct)
     {

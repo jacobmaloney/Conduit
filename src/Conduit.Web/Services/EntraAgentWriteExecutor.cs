@@ -104,6 +104,8 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.DeviceRemovalSwitchedOff);
         if (op == EntraWriteGate.OpAssignLicence && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))
             return (false, EntraWriteGate.LicencesSwitchedOff);
+        if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.FirstSignIn))
+            return (false, EntraWriteGate.FirstSignInSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -387,6 +389,36 @@ public sealed class EntraAgentWriteExecutor
                     finally { password = null!; }   // the only reference; never logged, never in a message
                     return (true, $"Reset the password of the Entra account [{live!.DisplayName}]; sealed to recipient key {payload.RecipientKeyFp}. The account chooses a new one at its next sign-in.");
                 }
+                case EntraWriteGate.OpFirstPassword:
+                {
+                    // (W) ENTRA-FIRST-SIGN-IN-01: everything a reset reads, and that the account has never been used.
+                    var live = await writer.GetAccountFactsAsync(target, ct);
+                    var firstRefusal = EntraWriteGate.CheckPasswordReset(live)
+                        ?? EntraWriteGate.CheckPasswordResetReach(await ReadReachAsync(writer, target, commandId, op, tenantId.Value, ct))
+                        ?? EntraWriteGate.CheckFirstUse(await writer.GetFirstUseFactsAsync(target, ct), DateTimeOffset.UtcNow);
+                    if (firstRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + firstRefusal);
+                        return (false, firstRefusal);
+                    }
+                    // The same ceiling a reset is under: a first password is a new password.
+                    if (!ResetCeiling.TryTake(DateTime.UtcNow))
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + EntraWriteGate.ResetCeilingReached);
+                        return (false, EntraWriteGate.ResetCeilingReached);
+                    }
+                    var password = AgentPasswordGenerator.Generate(AgentPasswordGenerator.DefaultLength);
+                    try
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "sending");
+                        // One change: the account is never on with a password nobody was given, nor given one and left off.
+                        await writer.SetFirstPasswordAsync(target, password, ct);
+                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                        LastResultJson = AdAgentWriteExecutor.SealToRecipient(password, payload.RecipientPublicKeyJwk!, payload.RecipientKeyFp);
+                    }
+                    finally { password = null!; }   // the only reference; never logged, never in a message
+                    return (true, $"Set the first password of the Entra account [{live!.DisplayName}] and switched it on; sealed to recipient key {payload.RecipientKeyFp}. The account chooses a new one at its first sign-in.");
+                }
                 case EntraWriteGate.OpCreateUser:
                 {
                     var (account, _) = EntraWriteGate.NewAccountFrom(payload.Attributes);   // Parse proved it whole
@@ -658,6 +690,40 @@ public static class EntraWriteGate
 
     /// <summary>ENTRA-USER-CREATE-01: a new member account, made switched off. Runs only while its own switch is on.</summary>
     public const string OpCreateUser = "CreateUser";
+
+    /// <summary>
+    /// ENTRA-FIRST-SIGN-IN-01: the first password of an account that has never been used, and switching it on, in one
+    /// change. Runs only while its own switch is on. A job server that does not know the name refuses it.
+    /// </summary>
+    public const string OpFirstPassword = "SetFirstPassword";
+
+    public const string FirstSignInSwitchedOff =
+        "ApplyEntraWrite: this job server does not hand over first sign-ins yet. An administrator switches that on in Conduit, under Configuration, General.";
+
+    /// <summary>How long after it was made an account can still be given its first password here.</summary>
+    public const int FirstUseDays = 30;
+
+    /// <summary>How far apart Microsoft Entra may record an account's making and the setting of the password it was made with.</summary>
+    public static readonly TimeSpan FirstUseSlack = TimeSpan.FromMinutes(10);
+
+    /// <summary>
+    /// ENTRA-FIRST-SIGN-IN-01: the live check that an account has never been used: it is switched off, it was made
+    /// lately, and its password is the one it was made with. Anything not known is not taken as so. Null when the
+    /// first password may be set; otherwise the refusal.
+    /// </summary>
+    public static string? CheckFirstUse(EntraDirectoryWriter.FirstUseFacts? live, DateTimeOffset now)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        if (live.Enabled != false)
+            return "ApplyEntraWrite: refused: this account is switched on already, so its first sign-in is not handed over. Reset its password instead.";
+        if (live.CreatedAt is not { } made || live.LastPasswordChangeAt is not { } changed)
+            return "ApplyEntraWrite: refused: Microsoft Entra did not say when this account was made or when its password was last set, so it is not known to be unused. Reset its password and switch it on in Microsoft Entra.";
+        if (now - made > TimeSpan.FromDays(FirstUseDays))
+            return $"ApplyEntraWrite: refused: this account was made more than {FirstUseDays} days ago, so its first sign-in is not handed over. Reset its password and switch it on in Microsoft Entra.";
+        if ((changed - made).Duration() > FirstUseSlack)
+            return "ApplyEntraWrite: refused: this account's password was set again after the account was made, so somebody may hold it. Reset its password and switch it on in Microsoft Entra.";
+        return null;
+    }
 
     /// <summary>ENTRA-GROUP-DELETE-01: an empty group with no mail address is deleted. Runs only while its own switch is on.</summary>
     public const string OpDeleteGroup = "DeleteGroup";
@@ -1283,7 +1349,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice, OpAssignLicence };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice, OpAssignLicence, OpFirstPassword };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -1414,7 +1480,7 @@ public static class EntraWriteGate
             if (string.Equals(p.ManagerObjectGuid, p.ObjectGuid, StringComparison.OrdinalIgnoreCase))
                 return (null, "ApplyEntraWrite: an account cannot be its own manager.");
         }
-        if (op == OpResetPassword && !HasRecipientKey(p)) return (null, RecipientKeyMissing);
+        if (op is OpResetPassword or OpFirstPassword && !HasRecipientKey(p)) return (null, RecipientKeyMissing);
         if (op == OpAssignLicence)
         {
             // M365-LICENCE-IN-RUN-01: one product by its id, and at most a usage location. Nothing else is read.
