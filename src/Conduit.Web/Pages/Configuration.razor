@@ -246,7 +246,7 @@
                                 <div class="mb-2">Last changed by @entraAccountsState.ChangedBy@(entraAccountsState.ChangedAtUtc is { } aAt ? string.Concat(" on ", aAt.ToString("yyyy-MM-dd HH:mm"), " UTC") : "").</div>
                             }
 
-                            @* ENTRA-USER-PASSWORD-01, ENTRA-USER-CREATE-01: a choice each, drawn from the switch's own list. *@
+                            @* ENTRA-USER-PASSWORD-01, ENTRA-USER-CREATE-01 and every later choice (M365-LICENCE-IN-RUN-01 among them): a choice each, drawn from the switch's own list. *@
                             @foreach (var choice in EntraWriteSwitch.Dependents)
                             {
                                 var state = DependentState(choice);
@@ -1111,7 +1111,8 @@
     internal static string EntraChoiceLabel(EntraWriteSwitch.Dependent choice) =>
         ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords"
         : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval) ? "Also delete groups"
-        : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval) ? "Also delete devices" : "Also create accounts";
+        : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval) ? "Also delete devices"
+        : ReferenceEquals(choice, EntraWriteSwitch.Licences) ? "Also assign licences" : "Also create accounts";
 
     internal static string EntraChoiceText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
         ? string.Concat("Resetting a password is a separate choice. With it on, this job server makes a new password itself, sets it so the account must choose another at its next sign-in, and returns it sealed to the browser of whoever asked; it is kept nowhere. It never resets the password of an account that holds an admin role or can switch one on for itself, one that can be given admin roles through a group, one that owns an app or a group, or one that is synced from on-premises Active Directory, and it resets at most ",
@@ -1122,6 +1123,9 @@
         : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval)
         ? string.Concat("Deleting a device is a separate choice. With it on, this job server reads the device and everyone registered on it first, and deletes its record only when the device is already switched off and Microsoft Entra says nobody has signed in on it for ", EntraWriteGate.DeviceStaleDays.ToString(), " days. It never deletes a device registered to an administrator, one a device management service still manages, one registered for Windows Autopilot, one joined to an on-premises domain, or one Entra marks as a printer or shared device, and it deletes at most ",
             EntraWriteGate.MaxDeviceDeletesPerHour.ToString(), " devices in an hour and ", EntraWriteGate.MaxDeviceDeletesPerDay.ToString(), " in a day. The device's BitLocker recovery keys and any local administrator password kept on its record are deleted with it, and Microsoft Entra does not keep a deleted device for restoring. The device itself is not erased.")
+        : ReferenceEquals(choice, EntraWriteSwitch.Licences)
+        ? string.Concat("Assigning a licence is a separate choice. With it on, this job server reads the account and the organisation's products first, and gives a member account one licence of a product the organisation holds while a licence of it is free; a guest is not given one. It sets the account's usage location only when the account has none, never changes one it has, and never sets one on an administrator's account or one synced from on-premises Active Directory. It takes no licence away, and it assigns at most ",
+            EntraWriteGate.MaxLicenceAssignmentsPerHour.ToString(), " licences in an hour and ", EntraWriteGate.MaxLicenceAssignmentsPerDay.ToString(), " in a day.")
         : string.Concat("Creating an account is a separate choice. With it on, this job server makes a member account that is switched off, under a domain this organisation has verified, with a first password returned sealed to whoever asked. It gives the account no role, no group and no licence, and it creates at most ",
             EntraWriteGate.MaxCreatesPerHour.ToString(), " accounts in an hour.");
 
@@ -1131,6 +1135,8 @@
         ? "Whoever may delete a group in IdentityCenter can delete an empty one in every Entra tenant this job server holds a credential for."
         : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval)
         ? "Whoever may delete a device in IdentityCenter can delete a switched-off, unused one, with its recovery keys, in every Entra tenant this job server holds a credential for."
+        : ReferenceEquals(choice, EntraWriteSwitch.Licences)
+        ? "Whoever may assign a licence in IdentityCenter can assign one, which the organisation pays for, in every Entra tenant this job server holds a credential for."
         : "Whoever may create an account in IdentityCenter can create one in every Entra tenant this job server holds a credential for.";
 
     private async Task OnToggleEntraChoice(EntraWriteSwitch.Dependent choice, bool enable)

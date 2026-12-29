@@ -291,7 +291,7 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
     {
-        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled", "EntraWrites.Licences.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
         var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
         var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);

@@ -19,8 +19,8 @@ namespace Conduit.Web.Services;
 ///   2  Closed operation list: Enable, Disable, AddGroupMember, RemoveGroupMember, SetAttributes. Anything else is
 ///      refused by name. SetAttributes takes a closed list of plain attributes per class (<see cref="EntraWriteGate.UserAttributes"/>,
 ///      <see cref="EntraWriteGate.GroupAttributes"/>): never a sign-in name, a mail address or a password.
-///      Owners, client secrets, consents, roles and licences are NOT here: they are not sent until each has its own
-///      check on this side.
+///      Roles are NOT here. Owners, client secrets and consents came with the second switch (P), and assigning a
+///      licence with a switch of its own (W); taking a licence away is not sent from here.
 ///   3  The class must fit the operation: Enable and Disable take a user; the membership pair takes a group;
 ///      SetAttributes takes either.
 ///   4  Credentials are Conduit's: sourceConnectionName -> Conduit tenant -> 'entraid' credential, and that tenant
@@ -67,7 +67,9 @@ public sealed class EntraAgentWriteExecutor
 
     /// <summary>
     /// What a password reset or a new account returns beside its message: the new password sealed to the key of
-    /// whoever asked (and, for a new account, its id and sign-in name). Null for every other change. Never logged.
+    /// whoever asked (and, for a new account, its id and sign-in name). A licence assignment returns what happened:
+    /// the product, whether the account already had it, and whether its usage location was set. Null for every
+    /// other change. Never logged.
     /// </summary>
     public string? LastResultJson { get; private set; }
 
@@ -100,6 +102,8 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.GroupRemovalSwitchedOff);
         if (op == EntraWriteGate.OpDeleteDevice && !await _switch.IsOnAsync(EntraWriteSwitch.DeviceRemoval))
             return (false, EntraWriteGate.DeviceRemovalSwitchedOff);
+        if (op == EntraWriteGate.OpAssignLicence && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))
+            return (false, EntraWriteGate.LicencesSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -415,6 +419,61 @@ public sealed class EntraAgentWriteExecutor
                     finally { password = null!; }
                     return (true, $"Created the Entra account [{account.DisplayName}] ({account.UserPrincipalName}), switched off. Its first password is sealed to recipient key {payload.RecipientKeyFp}.");
                 }
+                case EntraWriteGate.OpAssignLicence:
+                {
+                    var skuId = Guid.Parse(payload.SkuId!);   // Parse proved it an id
+                    // (W) M365-LICENCE-IN-RUN-01: read the account live, then what the organisation holds. A read
+                    //     that fails throws, and nothing is assigned.
+                    var holder = await writer.GetAccountLicenceFactsAsync(target, ct);
+                    var (plan, licenceRefusal) = EntraWriteGate.PlanLicence(holder, holder is null ? null : await writer.GetProductsAsync(ct), skuId, payload.UsageLocation);
+                    if (plan is null)
+                    {
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "refused: " + licenceRefusal);
+                        return (false, licenceRefusal!);
+                    }
+                    // An account that already holds it is answered without a send and without a place under the ceiling.
+                    if (plan.AlreadyAssigned)
+                    {
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "already assigned, nothing sent");
+                        LastResultJson = EntraWriteGate.LicenceResult(skuId, plan.PartNumber, alreadyAssigned: true, usageLocationSet: false);
+                        return (true, $"The Entra account [{holder!.DisplayName}] already had a licence of {plan.PartNumber}.");
+                    }
+                    // (5) Security review 2026-12-28: setting a usage location is an attribute change, and follows the
+                    //     rule every attribute change follows. Read only when one would be set; the licence itself
+                    //     is still assigned to an administrator's or a synced account that has a usage location.
+                    string? ceilingRefusal = plan.UsageLocationToSet is null ? null
+                        : EntraWriteGate.CheckUsageLocationEdit(await writer.GetAccountFactsAsync(target, ct));
+                    // Two ceilings, the day's first: a slot of the hour is never spent on an assignment the day refuses.
+                    if (ceilingRefusal is null && !LicenceDayCeiling.TryTake(DateTime.UtcNow)) ceilingRefusal = EntraWriteGate.LicenceDayCeilingReached;
+                    if (ceilingRefusal is null && !LicenceCeiling.TryTake(DateTime.UtcNow)) ceilingRefusal = EntraWriteGate.LicenceCeilingReached;
+                    if (ceilingRefusal is not null)
+                    {
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "refused: " + ceilingRefusal);
+                        return (false, ceilingRefusal);
+                    }
+                    // Only for an account that has none: a usage location it already has is never changed.
+                    if (plan.UsageLocationToSet is { } location)
+                    {
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "sending usage location " + location);
+                        await writer.SetUsageLocationAsync(target, location, ct);
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "usage location accepted by Entra");
+                    }
+                    Audit(commandId, op, target, payload.SkuId, tenantId.Value, "sending");
+                    try
+                    {
+                        await writer.AssignLicenceAsync(target, skuId, ct);
+                    }
+                    catch (Exception ex) when (plan.UsageLocationToSet is not null && !(ex is OperationCanceledException && ct.IsCancellationRequested))
+                    {
+                        // Half was done: say so. Graph's own error text stays in the local log, as for every failure.
+                        _logger.LogError(ex, "ApplyEntraWrite {CommandId} ({Operation}) threw after the usage location was set.", commandId, op);
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "usage location set, licence NOT assigned");
+                        return (false, EntraWriteGate.LicenceNotAssignedAfterUsageLocation(plan));
+                    }
+                    Audit(commandId, op, target, payload.SkuId, tenantId.Value, "accepted by Entra");
+                    LastResultJson = EntraWriteGate.LicenceResult(skuId, plan.PartNumber, alreadyAssigned: false, usageLocationSet: plan.UsageLocationToSet is not null);
+                    return (true, EntraWriteGate.LicenceAssignedMessage(holder!.DisplayName, plan));
+                }
                 case EntraWriteGate.OpAddOwner when EntraWriteGate.IsGroupClass(payload.ObjectClass):
                 case EntraWriteGate.OpRemoveOwner when EntraWriteGate.IsGroupClass(payload.ObjectClass):
                 {
@@ -546,6 +605,8 @@ public sealed class EntraAgentWriteExecutor
     private static readonly SlidingCeiling ResetCeiling = new(EntraWriteGate.MaxPasswordResetsPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling GroupDeleteCeiling = new(EntraWriteGate.MaxGroupDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling CreateCeiling = new(EntraWriteGate.MaxCreatesPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling LicenceCeiling = new(EntraWriteGate.MaxLicenceAssignmentsPerHour, TimeSpan.FromHours(1));
+    private static readonly SlidingCeiling LicenceDayCeiling = new(EntraWriteGate.MaxLicenceAssignmentsPerDay, TimeSpan.FromDays(1));
     private static readonly SlidingCeiling DeviceCeiling = new(EntraWriteGate.MaxDeviceSwitchesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling DeviceDeleteCeiling = new(EntraWriteGate.MaxDeviceDeletesPerHour, TimeSpan.FromHours(1));
     private static readonly SlidingCeiling DeviceDeleteDayCeiling = new(EntraWriteGate.MaxDeviceDeletesPerDay, TimeSpan.FromDays(1));
@@ -602,6 +663,116 @@ public static class EntraWriteGate
     public const string OpDeleteGroup = "DeleteGroup";
 
     public const int MaxGroupDeletesPerHour = 10;
+
+    /// <summary>
+    /// M365-LICENCE-IN-RUN-01: one licence of one product the organisation holds, given to an account. Runs only
+    /// while its own switch is on. The name is the one IdentityCenter sends.
+    /// </summary>
+    public const string OpAssignLicence = "AssignLicense";
+
+    /// <summary>How many licences this job server assigns in an hour, whoever asks: three for each account it may create in one.</summary>
+    public const int MaxLicenceAssignmentsPerHour = 30;
+
+    /// <summary>Security review 2026-12-28: and in a day, so an hour's worth every hour does not empty a product.</summary>
+    public const int MaxLicenceAssignmentsPerDay = 100;
+
+    public const string LicenceDayCeilingReached =
+        "ApplyEntraWrite: refused: this job server has assigned as many licences as it assigns in one day. Try again tomorrow, or assign it in Microsoft Entra.";
+    public const string GuestNotLicensed =
+        "ApplyEntraWrite: refused: this account is a guest, not a member of this organisation. A guest is given a licence in Microsoft Entra, not from here.";
+
+    /// <summary>
+    /// The live check before a usage location is set on an account that has none: the rule of every attribute change
+    /// (<see cref="CheckAccountEdit"/>), in words that say what to do about the licence. Null when it may be set.
+    /// </summary>
+    public static string? CheckUsageLocationEdit(EntraDirectoryWriter.AccountFacts? live)
+    {
+        if (CheckAccountEdit(live) is null) return null;
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        return live.HoldsAdminRole || live.InAdminRoleGroup
+            ? "ApplyEntraWrite: refused: this account has no usage location, and an administrator's details are not changed from here. Set its usage location in Microsoft Entra, then assign the licence again."
+            : "ApplyEntraWrite: refused: this account has no usage location, and it is synced from on-premises Active Directory. Set its usage location there or in Microsoft Entra, then assign the licence again.";
+    }
+
+    /// <summary>What is said when the usage location was set and the licence then was not assigned: both halves, plainly.</summary>
+    public static string LicenceNotAssignedAfterUsageLocation(LicencePlan plan) =>
+        $"ApplyEntraWrite: AssignLicense failed: the account's usage location was set to {plan.UsageLocationToSet}, and the licence of {plan.PartNumber} was not assigned (see the Conduit agent log). Assign the licence again.";
+
+    public const string LicencesSwitchedOff =
+        "ApplyEntraWrite: this job server does not assign licences yet. An administrator switches that on in Conduit, under Configuration, General.";
+    public const string LicenceCeilingReached =
+        "ApplyEntraWrite: refused: this job server has assigned as many licences as it assigns in an hour. Try again later, or assign it in Microsoft Entra.";
+    public const string UsageLocationNeeded =
+        "ApplyEntraWrite: refused: this account has no usage location, and one is needed before a licence can be assigned. Set the account's usage location (a two-letter country code), then assign the licence again.";
+    public const string UsageLocationMalformed =
+        "ApplyEntraWrite: the usage location is a two-letter country code.";
+
+    /// <summary>True for exactly two letters, which is all a usage location may be.</summary>
+    public static bool IsUsageLocation(string? value) => value is { Length: 2 } && value.All(char.IsAsciiLetter);
+
+    /// <summary>
+    /// What a licence assignment is to do, once the live reads allow it. <paramref name="UsageLocationToSet"/> is
+    /// null unless the account has no usage location and one was given. <paramref name="InGracePeriod"/>: the
+    /// organisation's subscription has run out and Microsoft still lets its licences be used and assigned.
+    /// </summary>
+    public sealed record LicencePlan(string PartNumber, bool AlreadyAssigned, string? UsageLocationToSet, bool InGracePeriod);
+
+    /// <summary>
+    /// The live check before a licence is assigned: the plan, or null and the refusal. In order: the account exists
+    /// and is a member (a guest is licensed in Microsoft Entra);
+    /// the organisation holds the product; an account that already holds it has nothing to do (asked before the
+    /// seats are counted, so asking again never fails on a full product); the subscription is active or in its grace
+    /// period; a licence of it is free; the account has a usage location or is given one.
+    ///
+    /// NOT refused: an administrator's account. A licence gives an account services (a mailbox, apps); it gives
+    /// nobody a way into the account and changes nothing people trust about it, which is what the switch-off and
+    /// the details checks protect. The usage location is set only where there was none, and that write has the
+    /// attribute rule of its own (<see cref="CheckUsageLocationEdit"/>).
+    /// </summary>
+    public static (LicencePlan? Plan, string? Refusal) PlanLicence(EntraDirectoryWriter.AccountLicenceFacts? account,
+        IReadOnlyList<EntraDirectoryWriter.ProductFacts>? products, Guid skuId, string? usageLocation)
+    {
+        if (account is null) return (null, "ApplyEntraWrite: refused: the account was not found in Entra.");
+        if (!account.IsMember) return (null, GuestNotLicensed);
+        if (products is null) return (null, "ApplyEntraWrite: refused: the organisation's products could not be read.");
+        var product = products.FirstOrDefault(p => p.SkuId == skuId);
+        if (product is null)
+            return (null, $"ApplyEntraWrite: refused: this organisation does not hold the product with id {skuId:D}.");
+        // The part number is Microsoft's own name for the product ("O365_BUSINESS_PREMIUM"); without one, its id.
+        var part = string.IsNullOrWhiteSpace(product.PartNumber) || product.PartNumber.Any(char.IsControl) ? skuId.ToString("D") : product.PartNumber.Trim();
+        var status = product.CapabilityStatus?.Trim();
+        var grace = string.Equals(status, "Warning", StringComparison.OrdinalIgnoreCase);
+        if (account.SkuIds.Contains(skuId)) return (new LicencePlan(part, true, null, grace), null);
+        if (!grace && !string.Equals(status, "Enabled", StringComparison.OrdinalIgnoreCase))
+        {
+            var reported = status is { Length: > 0 and <= 32 } && status.All(char.IsAsciiLetter) ? status : "unknown";
+            return (null, $"ApplyEntraWrite: refused: the organisation's subscription for {part} is not active (Microsoft reports it as {reported}). Renew it, then assign the licence again.");
+        }
+        if (product.Seats <= 0)
+            return (null, $"ApplyEntraWrite: refused: the organisation has no licence of {part} to assign.");
+        if (product.Consumed >= product.Seats)
+            return (null, $"ApplyEntraWrite: refused: no licence of {part} is free: {(product.Consumed == product.Seats ? "all " : "")}{product.Consumed} of {product.Seats} are in use.");
+        if (account.UsageLocation is not null) return (new LicencePlan(part, false, null, grace), null);
+        return IsUsageLocation(usageLocation)
+            ? (new LicencePlan(part, false, usageLocation!.ToUpperInvariant(), grace), null)
+            : (null, UsageLocationNeeded);
+    }
+
+    /// <summary>What is said when a licence was assigned: the account, the product, and anything done or found on the way.</summary>
+    public static string LicenceAssignedMessage(string? displayName, LicencePlan plan) => string.Concat(
+        $"Assigned a licence of {plan.PartNumber} to the Entra account [{displayName}].",
+        plan.UsageLocationToSet is null ? "" : $" The account had no usage location, so it was set to {plan.UsageLocationToSet} first.",
+        plan.InGracePeriod ? $" The organisation's subscription for {plan.PartNumber} has run out and is in its grace period: renew it, or this licence stops working." : "");
+
+    /// <summary>The result a licence assignment returns, so IdentityCenter records what happened without reading the message.</summary>
+    public static string LicenceResult(Guid skuId, string partNumber, bool alreadyAssigned, bool usageLocationSet) =>
+        new System.Text.Json.Nodes.JsonObject
+        {
+            ["skuId"] = skuId.ToString("D"),
+            ["skuPartNumber"] = partNumber,
+            ["alreadyAssigned"] = alreadyAssigned,
+            ["usageLocationSet"] = usageLocationSet,
+        }.ToJsonString();
 
     /// <summary>ENTRA-DEVICE-SWITCH-01: how many devices this job server switches on or off in an hour, whoever asks.</summary>
     public const int MaxDeviceSwitchesPerHour = 20;
@@ -811,8 +982,8 @@ public static class EntraWriteGate
         if (!AliasPattern.IsMatch(alias))
             return (null, "ApplyEntraWrite: the mail alias may hold letters, digits, dots, hyphens and underscores only.");
         given.TryGetValue("usageLocation", out var usage);
-        if (usage is not null && (usage.Length != 2 || !usage.All(char.IsAsciiLetter)))
-            return (null, "ApplyEntraWrite: the usage location is a two-letter country code.");
+        if (usage is not null && !IsUsageLocation(usage))
+            return (null, UsageLocationMalformed);
         given.TryGetValue("givenName", out var first);
         given.TryGetValue("sn", out var last);
         given.TryGetValue("department", out var department);
@@ -1112,7 +1283,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice, OpAssignLicence };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =
@@ -1244,6 +1415,19 @@ public static class EntraWriteGate
                 return (null, "ApplyEntraWrite: an account cannot be its own manager.");
         }
         if (op == OpResetPassword && !HasRecipientKey(p)) return (null, RecipientKeyMissing);
+        if (op == OpAssignLicence)
+        {
+            // M365-LICENCE-IN-RUN-01: one product by its id, and at most a usage location. Nothing else is read.
+            var sku = p.SkuId?.Trim();
+            if (string.IsNullOrEmpty(sku)) return (null, "ApplyEntraWrite: AssignLicense names no product (skuId is missing).");
+            if (!EntraDirectoryWriter.IsValidId(sku) || Guid.Parse(sku) == Guid.Empty)
+                return (null, "ApplyEntraWrite: skuId is not a valid id.");
+            p.SkuId = sku.ToLowerInvariant();
+            var usage = p.UsageLocation?.Trim();
+            if (string.IsNullOrEmpty(usage)) p.UsageLocation = null;   // absent, empty and blank are one thing: none given
+            else if (!IsUsageLocation(usage)) return (null, UsageLocationMalformed);
+            else p.UsageLocation = usage.ToUpperInvariant();
+        }
         return (p, null);
     }
 
@@ -1308,6 +1492,10 @@ public sealed class ApplyEntraWritePayload
     /// <summary>ResetPassword, CreateUser: the public key of whoever asked; the new password is sealed to it and to nothing else.</summary>
     [JsonPropertyName("recipientPublicKeyJwk")] public AdAgentWriteExecutor.RecipientJwk? RecipientPublicKeyJwk { get; set; }
     [JsonPropertyName("recipientKeyFp")] public string? RecipientKeyFp { get; set; }
+    /// <summary>AssignLicense: the product's id, as Microsoft Graph gives it for the organisation's products.</summary>
+    [JsonPropertyName("skuId")] public string? SkuId { get; set; }
+    /// <summary>AssignLicense: a two-letter country, set on the account only when it has no usage location.</summary>
+    [JsonPropertyName("usageLocation")] public string? UsageLocation { get; set; }
 }
 
 /// <summary>

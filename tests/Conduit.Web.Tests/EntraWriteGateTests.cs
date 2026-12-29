@@ -63,7 +63,8 @@ public class EntraWriteGateTests
     [InlineData("AddPasswordCredential")]
     [InlineData("RotateCredential")]
     [InlineData("AddDirectoryRoleMember")]
-    [InlineData("AssignLicense")]
+    [InlineData("RemoveLicense")]   // assigning one came with its own switch (M365-LICENCE-IN-RUN-01); taking one away is not sent
+    [InlineData("assignLicense")]
     [InlineData("DeleteObject")]
     [InlineData("enable")]      // the operation list is exact
     [InlineData("")]

@@ -16,7 +16,9 @@ namespace Conduit.Connectors.EntraID;
 /// switch an account on or off, add a member to a group, remove one. The executor in Conduit.Web owns every
 /// trust-boundary check (operation list, class, the live group check); this class validates the ids again and makes
 /// the call. Needs User.ReadWrite.All (accountEnabled, account attributes), GroupMember.ReadWrite.All (members),
-/// Group.ReadWrite.All (a group's name and description) and Directory.Read.All (the live checks).
+/// Group.ReadWrite.All (a group's name and description) and Directory.Read.All (the live checks). A licence is
+/// assigned with User.ReadWrite.All too (Microsoft also takes LicenseAssignment.ReadWrite.All for it), and the
+/// organisation's products are read with Directory.Read.All (or Organization.Read.All).
 /// </summary>
 public sealed class EntraDirectoryWriter
 {
@@ -35,6 +37,9 @@ public sealed class EntraDirectoryWriter
         _ownAppId = Guid.TryParse(ownAppId?.Trim(), out var app) ? app : null;
         _ownTenantId = Guid.TryParse(ownTenantId?.Trim(), out var tenant) ? tenant : null;
     }
+
+    /// <summary>For tests in this connector's own test project: the writer over a client whose answers are canned.</summary>
+    internal static EntraDirectoryWriter OverClient(GraphServiceClient client) => new(client, string.Empty, string.Empty);
 
     /// <summary>The writer for the Conduit tenant's stored Entra credential, or null when none is stored.</summary>
     public static async Task<EntraDirectoryWriter?> CreateAsync(CredentialProtector protector, Guid tenantId)
@@ -538,6 +543,86 @@ public sealed class EntraDirectoryWriter
         if (made?.Id is not { Length: > 0 } id || !IsValidId(id))
             throw new EntraWriteRejectedException("Microsoft Entra did not return the new account's id.");
         return id;
+    }
+
+    // ---- Licences ----
+
+    /// <summary>What the licence check needs to know about an account: its usage location and the products it holds a licence of.</summary>
+    /// <remarks><paramref name="IsMember"/> is false for a guest, and for an account whose kind Entra did not say.</remarks>
+    public sealed record AccountLicenceFacts(string? DisplayName, string? UsageLocation, IReadOnlySet<Guid> SkuIds, bool IsMember = false);
+
+    /// <summary>
+    /// M365-LICENCE-IN-RUN-01: the account as Entra has it now, with every product it holds a licence of, whether
+    /// given to it directly or through a group; null when no such account exists. A read that fails throws, and the
+    /// caller refuses.
+    /// </summary>
+    public async Task<AccountLicenceFacts?> GetAccountLicenceFactsAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        try
+        {
+            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "usageLocation", "assignedLicenses", "userType" }, ct);
+            if (u is null) return null;
+            var held = new HashSet<Guid>();
+            foreach (var licence in u.AssignedLicenses ?? new())
+                if (licence.SkuId is { } sku) held.Add(sku);
+            return new AccountLicenceFacts(u.DisplayName, string.IsNullOrWhiteSpace(u.UsageLocation) ? null : u.UsageLocation.Trim(), held,
+                string.Equals(u.UserType, "Member", StringComparison.OrdinalIgnoreCase));
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
+    /// One product the organisation holds. <paramref name="Seats"/> is how many licences of it can be in use: those
+    /// paid for, and those of a subscription that has run out but is still in its grace period.
+    /// </summary>
+    public sealed record ProductFacts(Guid SkuId, string? PartNumber, string? CapabilityStatus, int Seats, int Consumed);
+
+    /// <summary>The products this organisation holds, as Entra has them now. A read that fails throws, and nothing is assigned.</summary>
+    public async Task<IReadOnlyList<ProductFacts>> GetProductsAsync(CancellationToken ct)
+    {
+        var found = new List<ProductFacts>();
+        var page = await _client.SubscribedSkus.GetAsync(cancellationToken: ct);
+        while (page is not null)
+        {
+            foreach (var s in page.Value ?? new())
+                if (s.SkuId is { } sku)
+                    found.Add(new ProductFacts(sku, s.SkuPartNumber, s.CapabilityStatus,
+                        (s.PrepaidUnits?.Enabled ?? 0) + (s.PrepaidUnits?.Warning ?? 0), s.ConsumedUnits ?? 0));
+            if (string.IsNullOrEmpty(page.OdataNextLink)) break;
+            page = await _client.SubscribedSkus.WithUrl(page.OdataNextLink).GetAsync(cancellationToken: ct);
+        }
+        return found;
+    }
+
+    /// <summary>
+    /// Sets the usage location of an account. The executor sends this only for an account that has none: Microsoft
+    /// refuses a licence for an account whose country it does not know.
+    /// </summary>
+    public Task SetUsageLocationAsync(string userId, string usageLocation, CancellationToken ct)
+    {
+        Require(userId, "account");
+        if (usageLocation is not { Length: 2 } || !usageLocation.All(char.IsAsciiLetterUpper))
+            throw new EntraWriteRejectedException("the usage location is not a two-letter country code.");
+        return _client.Users[userId].PatchAsync(new User { UsageLocation = usageLocation }, cancellationToken: ct);
+    }
+
+    /// <summary>
+    /// M365-LICENCE-IN-RUN-01: gives the account one licence of one product, with every service of it on. Nothing is
+    /// taken away: the list of licences to remove is always sent empty.
+    /// </summary>
+    public Task AssignLicenceAsync(string userId, Guid skuId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        if (skuId == Guid.Empty) throw new EntraWriteRejectedException("the product id is not a valid id.");
+        return _client.Users[userId].AssignLicense.PostAsync(new Microsoft.Graph.Users.Item.AssignLicense.AssignLicensePostRequestBody
+        {
+            AddLicenses = new List<AssignedLicense> { new() { SkuId = skuId } },
+            RemoveLicenses = new List<Guid?>(),
+        }, cancellationToken: ct);
     }
 
     /// <summary>What the device check needs to know about a device, read live before it is switched on or off.</summary>

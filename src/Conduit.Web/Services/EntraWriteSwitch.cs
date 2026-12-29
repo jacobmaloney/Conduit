@@ -62,7 +62,15 @@ public sealed class EntraWriteSwitch
         "Delete a switched-off device's record in Microsoft Entra when IdentityCenter asks, when true.",
         "Entra device removal", "EntraDeviceRemovalSwitchedOn", "EntraDeviceRemovalSwitchedOff");
 
-    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval };
+    /// <summary>
+    /// M365-LICENCE-IN-RUN-01: giving an account a licence of a product the organisation holds. Apart from the
+    /// others because a licence is paid for, and because it is what gives an account its mailbox and its apps.
+    /// </summary>
+    public static readonly Dependent Licences = new("EntraWrites.Licences.Enabled",
+        "Assign a licence to an account in Microsoft Entra when IdentityCenter asks, when true.",
+        "Entra licence assignment", "EntraLicenceAssignmentSwitchedOn", "EntraLicenceAssignmentSwitchedOff");
+
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval, Licences };
 
     /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
     public async Task<bool> IsOnAsync(Dependent choice)
