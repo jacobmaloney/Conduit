@@ -104,6 +104,9 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.DeviceRemovalSwitchedOff);
         if (op == EntraWriteGate.OpAssignLicence && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))
             return (false, EntraWriteGate.LicencesSwitchedOff);
+        // ENTRA-LEAVER-STEPS-01: taking licences away runs under the licences switch; ending sessions under the first one alone, as switching an account off does.
+        if (op == EntraWriteGate.OpRemoveLicences && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))
+            return (false, EntraWriteGate.LicencesSwitchedOff);
         // ENTRA-FIRST-SIGN-IN-01: a first password is a password set here; it runs under the passwords switch.
         if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))
             return (false, EntraWriteGate.PasswordsSwitchedOff);
@@ -188,6 +191,45 @@ public sealed class EntraAgentWriteExecutor
                     await writer.SetAccountEnabledAsync(target, enable, ct);
                     Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
                     return (true, enable ? $"Enabled the Entra account [{target}]." : $"Disabled the Entra account [{target}].");
+                }
+                case EntraWriteGate.OpRevokeSessions:
+                case EntraWriteGate.OpRemoveLicences:
+                {
+                    // (5) ENTRA-LEAVER-STEPS-01: read the account live; an administrator's is handled in Microsoft Entra, as for a switch off.
+                    var leaver = await writer.GetAccountFactsAsync(target, ct);
+                    var leaverRefusal = EntraWriteGate.CheckLeaverStep(leaver, op);
+                    if (leaverRefusal is not null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: " + leaverRefusal);
+                        return (false, leaverRefusal);
+                    }
+                    if (op == EntraWriteGate.OpRevokeSessions)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "sending");
+                        if (!await writer.RevokeSignInSessionsAsync(target, ct))
+                        {
+                            Audit(commandId, op, target, null, tenantId.Value, "Entra answered that the sessions were not ended");
+                            return (false, EntraWriteGate.SessionsNotRevoked);
+                        }
+                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                        return (true, $"Ended the sign-in sessions of the Entra account [{leaver!.DisplayName}]. It has to sign in again everywhere.");
+                    }
+                    var own = await writer.GetOwnLicenceFactsAsync(target, ct);
+                    if (own is null)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "refused: the account was not found");
+                        return (false, "ApplyEntraWrite: refused: the account was not found in Entra.");
+                    }
+                    // Nothing of its own to take: answered without a send.
+                    if (own.Direct.Count > 0)
+                    {
+                        Audit(commandId, op, target, null, tenantId.Value, "sending");
+                        await writer.RemoveLicencesAsync(target, own.Direct, ct);
+                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                    }
+                    else Audit(commandId, op, target, null, tenantId.Value, "holds no licence of its own, nothing sent");
+                    LastResultJson = EntraWriteGate.LicencesRemovedResult(own.Direct, own.ThroughGroups);
+                    return (true, EntraWriteGate.LicencesRemovedMessage(leaver!.DisplayName, own.Direct.Count, own.ThroughGroups));
                 }
                 case EntraWriteGate.OpAddMember:
                 case EntraWriteGate.OpRemoveMember:
@@ -708,6 +750,37 @@ public static class EntraWriteGate
 
     /// <summary>ENTRA-USER-CREATE-01: a new member account, made switched off. Runs only while its own switch is on.</summary>
     public const string OpCreateUser = "CreateUser";
+
+    /// <summary>ENTRA-LEAVER-STEPS-01: ends every sign-in session of a user account. Runs while the first switch is on, as a switch off does.</summary>
+    public const string OpRevokeSessions = "RevokeSignInSessions";
+
+    /// <summary>ENTRA-LEAVER-STEPS-01: takes away every licence a user account holds of its own. Runs only while the licences switch is on.</summary>
+    public const string OpRemoveLicences = "RemoveLicenses";
+
+    public const string SessionsNotRevoked =
+        "ApplyEntraWrite: Microsoft Entra answered that the sign-in sessions were not ended. Ask again, or end them in Microsoft Entra.";
+
+    /// <summary>The live account check before a leaver's sessions are ended or its licences taken away. Null when it may proceed.</summary>
+    public static string? CheckLeaverStep(EntraDirectoryWriter.AccountFacts? live, string operation)
+    {
+        if (live is null) return "ApplyEntraWrite: refused: the account was not found in Entra.";
+        var what = operation == OpRevokeSessions ? "End its sign-in sessions" : "Remove its licences";
+        if (live.HoldsAdminRole) return $"ApplyEntraWrite: refused: this account holds an admin role. {what} in Microsoft Entra.";
+        if (live.InAdminRoleGroup) return $"ApplyEntraWrite: refused: this account is in a group that can be given admin roles. {what} in Microsoft Entra.";
+        return null;
+    }
+
+    public static string LicencesRemovedMessage(string? displayName, int removed, int throughGroups)
+    {
+        var name = string.IsNullOrWhiteSpace(displayName) ? "the account" : $"[{displayName}]";
+        var said = removed == 0 ? $"The Entra account {name} held no licence of its own, so none was removed."
+            : $"Removed {removed} licence{(removed == 1 ? "" : "s")} from the Entra account {name}.";
+        return throughGroups == 0 ? said
+            : string.Concat(said, $" It still holds {throughGroups} through a group; taking it out of the group takes {(throughGroups == 1 ? "that" : "those")} away.");
+    }
+
+    public static string LicencesRemovedResult(IReadOnlyCollection<Guid> removed, int throughGroups) =>
+        JsonSerializer.Serialize(new { removedSkuIds = removed.Select(s => s.ToString("D")).ToArray(), throughGroups });
 
     /// <summary>
     /// ENTRA-FIRST-SIGN-IN-01: the first password of an account that has never been used, and switching it on, in one
@@ -1376,7 +1449,7 @@ public static class EntraWriteGate
 
     private const int MaxPayloadBytes = 16 * 1024;
 
-    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice, OpAssignLicence, OpFirstPassword };
+    private static readonly HashSet<string> Allowed = new(StringComparer.Ordinal) { OpEnable, OpDisable, OpAddMember, OpRemoveMember, OpSetAttributes, OpAddOwner, OpRemoveOwner, OpRemoveCredential, OpRevokeGrant, OpGrantScopes, OpSetManager, OpDeleteUser, OpResetPassword, OpCreateUser, OpDeleteGroup, OpDeleteDevice, OpAssignLicence, OpFirstPassword, OpRevokeSessions, OpRemoveLicences };
 
     /// <summary>What IdentityCenter is told while this job server's switch is off.</summary>
     public const string SwitchedOff =

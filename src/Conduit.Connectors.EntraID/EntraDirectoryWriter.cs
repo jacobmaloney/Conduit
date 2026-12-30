@@ -608,6 +608,54 @@ public sealed class EntraDirectoryWriter
     }
 
     /// <summary>
+    /// ENTRA-LEAVER-STEPS-01: the licences an account holds of its own (given to it directly) and how many it holds
+    /// through a group, which only leaving the group takes away. Null when no such account exists.
+    /// </summary>
+    public sealed record OwnLicenceFacts(string? DisplayName, IReadOnlyList<Guid> Direct, int ThroughGroups);
+
+    public async Task<OwnLicenceFacts?> GetOwnLicenceFactsAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        try
+        {
+            var u = await _client.Users[userId].GetAsync(r => r.QueryParameters.Select = new[] { "id", "displayName", "licenseAssignmentStates" }, ct);
+            if (u is null) return null;
+            var direct = new HashSet<Guid>();
+            var grouped = new HashSet<Guid>();
+            foreach (var state in u.LicenseAssignmentStates ?? new())
+            {
+                if (state.SkuId is not { } sku) continue;
+                if (string.IsNullOrWhiteSpace(state.AssignedByGroup)) direct.Add(sku); else grouped.Add(sku);
+            }
+            return new OwnLicenceFacts(u.DisplayName, direct.ToList(), grouped.Count);
+        }
+        catch (ODataError e) when (e.ResponseStatusCode == 404)
+        {
+            return null;
+        }
+    }
+
+    /// <summary>ENTRA-LEAVER-STEPS-01: takes the named licences away from the account in one request. Each must be one it holds of its own.</summary>
+    public Task RemoveLicencesAsync(string userId, IReadOnlyCollection<Guid> skuIds, CancellationToken ct)
+    {
+        Require(userId, "account");
+        if (skuIds is null || skuIds.Count == 0 || skuIds.Any(s => s == Guid.Empty)) throw new EntraWriteRejectedException("no licence was named to remove.");
+        return _client.Users[userId].AssignLicense.PostAsync(new Microsoft.Graph.Users.Item.AssignLicense.AssignLicensePostRequestBody
+        {
+            AddLicenses = new List<AssignedLicense>(),
+            RemoveLicenses = skuIds.Select(s => (Guid?)s).ToList(),
+        }, cancellationToken: ct);
+    }
+
+    /// <summary>ENTRA-LEAVER-STEPS-01: ends every sign-in session of the account: it must sign in again everywhere. True when Entra said so.</summary>
+    public async Task<bool> RevokeSignInSessionsAsync(string userId, CancellationToken ct)
+    {
+        Require(userId, "account");
+        var answer = await _client.Users[userId].RevokeSignInSessions.PostAsRevokeSignInSessionsPostResponseAsync(cancellationToken: ct);
+        return answer?.Value != false;
+    }
+
+    /// <summary>
     /// One product the organisation holds. <paramref name="Seats"/> is how many licences of it can be in use: those
     /// paid for, and those of a subscription that has run out but is still in its grace period.
     /// </summary>

@@ -354,8 +354,8 @@ public class EntraLicenceGateTests
         Assert.True(body.IndexOf("if (plan.UsageLocationToSet is { } location)", StringComparison.Ordinal) is var guard && guard > refusedLate && guard < usage);
         // Both answers that succeed leave a result behind; a refusal leaves none.
         Assert.Equal(2, body.Split("LastResultJson = EntraWriteGate.LicenceResult(").Length - 1);
-        // Nothing here takes a licence away.
-        Assert.DoesNotContain("RemoveLicen", executor);
+        // Assigning takes no licence away. (ENTRA-LEAVER-STEPS-01 added an operation of its own that does, for a leaver; it is not this one.)
+        Assert.DoesNotContain("RemoveLicen", body);
     }
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
@@ -388,5 +388,59 @@ public class EntraLicenceGateTests
         Assert.Equal(1, executor.Split("await writer.AssignLicenceAsync(target, skuId, ct);").Length - 1);
         Assert.True(executor.IndexOf("await Task.Delay(EntraWriteGate.UsageLocationWaits[attempt], ct);", StringComparison.Ordinal)
             < executor.IndexOf("return (false, EntraWriteGate.LicenceNotAssignedAfterUsageLocation(plan));", StringComparison.Ordinal));
+    }
+
+    // ── ENTRA-LEAVER-STEPS-01: ending a leaver's sessions and taking their own licences away ──
+
+    private static string LeaverPayload(string operation, string cls = "user") =>
+        "{\"schemaVersion\":1,\"sourceConnectionName\":\"Example Entra\",\"connectionId\":\"c1\",\"operation\":\"" + operation + "\",\"objectClass\":\"" + cls + "\",\"objectGuid\":\"" + UserId + "\"}";
+
+    [Theory]
+    [InlineData("RevokeSignInSessions")]
+    [InlineData("RemoveLicenses")]
+    public void A_leaver_step_parses_for_a_user_account_only_and_is_refused_for_an_administrators(string operation)
+    {
+        Assert.Equal(operation, EntraWriteGate.Parse(LeaverPayload(operation)).Payload!.Operation);
+        Assert.Contains("applies to a user account", Refusal(LeaverPayload(operation, "group")));
+        Assert.False(EntraWriteGate.IsPrivileged(operation));
+        Assert.False(EntraWriteGate.IsAccountRemoval(operation));
+
+        Assert.Null(EntraWriteGate.CheckLeaverStep(new EntraDirectoryWriter.AccountFacts("John Smith", false, false), operation));
+        // A synced account's sessions and licences are Microsoft Entra's own, so it is not refused for being synced.
+        Assert.Null(EntraWriteGate.CheckLeaverStep(new EntraDirectoryWriter.AccountFacts("John Smith", false, false, SyncedFromOnPremises: true), operation));
+        Assert.Equal("ApplyEntraWrite: refused: the account was not found in Entra.", EntraWriteGate.CheckLeaverStep(null, operation));
+        var what = operation == "RevokeSignInSessions" ? "End its sign-in sessions" : "Remove its licences";
+        Assert.Equal($"ApplyEntraWrite: refused: this account holds an admin role. {what} in Microsoft Entra.", EntraWriteGate.CheckLeaverStep(new EntraDirectoryWriter.AccountFacts("A", true, false), operation));
+        Assert.Equal($"ApplyEntraWrite: refused: this account is in a group that can be given admin roles. {what} in Microsoft Entra.", EntraWriteGate.CheckLeaverStep(new EntraDirectoryWriter.AccountFacts("A", false, true), operation));
+    }
+
+    [Fact]
+    public void What_was_removed_is_said_with_what_a_group_still_gives()
+    {
+        Assert.Equal("Removed 2 licences from the Entra account [John Smith].", EntraWriteGate.LicencesRemovedMessage("John Smith", 2, 0));
+        Assert.Equal("Removed 1 licence from the Entra account [John Smith]. It still holds 1 through a group; taking it out of the group takes that away.", EntraWriteGate.LicencesRemovedMessage("John Smith", 1, 1));
+        Assert.Equal("The Entra account [John Smith] held no licence of its own, so none was removed. It still holds 2 through a group; taking it out of the group takes those away.", EntraWriteGate.LicencesRemovedMessage("John Smith", 0, 2));
+        using var result = JsonDocument.Parse(EntraWriteGate.LicencesRemovedResult(new[] { SkuGuid }, 1));
+        Assert.Equal(Sku, result.RootElement.GetProperty("removedSkuIds")[0].GetString());
+        Assert.Equal(1, result.RootElement.GetProperty("throughGroups").GetInt32());
+    }
+
+    [Fact]
+    public void The_leaver_steps_have_no_switch_of_their_own_and_read_the_account_before_anything_is_sent()
+    {
+        var executor = Source("src/Conduit.Web/Services/EntraAgentWriteExecutor.cs");
+        // Licences away: the licences switch. Sessions: the first switch alone, which every command is under.
+        Assert.Contains("if (op == EntraWriteGate.OpRemoveLicences && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))\n            return (false, EntraWriteGate.LicencesSwitchedOff);", executor);
+        Assert.DoesNotContain("OpRevokeSessions && !await _switch", executor);
+        Assert.Equal(5, EntraWriteSwitch.Dependents.Count);
+        var body = executor[executor.IndexOf("case EntraWriteGate.OpRevokeSessions:", StringComparison.Ordinal)..executor.IndexOf("case EntraWriteGate.OpAddMember:", StringComparison.Ordinal)];
+        var read = body.IndexOf("EntraWriteGate.CheckLeaverStep(leaver, op)", StringComparison.Ordinal);
+        Assert.True(read > 0 && read < body.IndexOf("await writer.RevokeSignInSessionsAsync(target, ct)", StringComparison.Ordinal));
+        Assert.True(read < body.IndexOf("await writer.RemoveLicencesAsync(target, own.Direct, ct);", StringComparison.Ordinal));
+        // Only what the account holds of its own is named in the removal, and nothing is sent when it holds none.
+        Assert.Contains("if (own.Direct.Count > 0)", body);
+        var writer = Source("src/Conduit.Connectors.EntraID/EntraDirectoryWriter.cs");
+        Assert.Contains("if (string.IsNullOrWhiteSpace(state.AssignedByGroup)) direct.Add(sku); else grouped.Add(sku);", writer);
+        Assert.Contains("AddLicenses = new List<AssignedLicense>(),\n            RemoveLicenses = skuIds.Select(s => (Guid?)s).ToList(),", writer);
     }
 }
