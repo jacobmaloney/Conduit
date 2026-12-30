@@ -38,11 +38,11 @@ public class ExchangeWriteGateTests
     }
 
     [Fact]
-    public void Eight_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
+    public void Nine_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
     {
         Assert.Equal(new[]
         {
-            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess"
+            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess", "ConvertToShared"
         }, ExchangeWriteGate.Operations);
         Assert.Equal(new[] { "GrantAccess", "RemoveAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsAccess));
         // Setting a forward hands a mailbox's mail to somebody, as a grant does. Clearing one does not.
@@ -194,6 +194,9 @@ public class ExchangeWriteGateTests
     {
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("AddAddress", address: "m.jones@example.com")).Payload);
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("SetHiddenFromAddressLists", hidden: true)).Payload);
+        // MAILBOX-TO-SHARED-01: converting hands the mail to nobody, so the first switch is enough; and it is refused with it off.
+        Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ConvertToShared")).Payload);
+        Assert.Equal(ExchangeWriteGate.SwitchedOff, ExchangeWriteGate.Admit(false, true, Payload("ConvertToShared")).Refusal);
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ClearForwarding")).Payload);
     }
 
@@ -308,6 +311,7 @@ public class ExchangeWriteGateTests
         T P<T>(Func<ApplyExchangeWritePayload, T> read, string json) => read(ExchangeWriteGate.Parse(json).Payload!);
         Assert.Equal("address m.jones@example.com", P(ExchangeWriteGate.AuditDetail, Payload("AddAddress", address: "m.jones@example.com")));
         Assert.Equal("hidden", P(ExchangeWriteGate.AuditDetail, Payload("SetHiddenFromAddressLists", hidden: true)));
+        Assert.Equal("to a shared mailbox", P(ExchangeWriteGate.AuditDetail, Payload("ConvertToShared")));
         Assert.Equal("to mary.elsewhere@example.com, no copy kept", P(ExchangeWriteGate.AuditDetail, Payload("SetForwarding", forwardTo: "mary.elsewhere@example.com", keepCopy: false)));
         Assert.Equal("to mary.elsewhere@example.com of " + Holder + ", copy kept", P(ExchangeWriteGate.AuditDetail, Payload("SetForwarding", schema: 2, forwardTo: "mary.elsewhere@example.com", forwardToId: Holder)));
         Assert.Equal("SendAs for " + Holder, P(ExchangeWriteGate.AuditDetail, Payload("GrantAccess", accessKind: "SendAs", trustee: Holder)));

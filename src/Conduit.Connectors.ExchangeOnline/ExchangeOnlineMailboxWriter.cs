@@ -18,6 +18,8 @@ public sealed record ExchangeMailboxWrite
     public const string SetHidden = "setHidden";
     public const string SetForwarding = "setForwarding";
     public const string ClearForwarding = "clearForwarding";
+    /// <summary>MAILBOX-TO-SHARED-01: a person's own mailbox becomes a shared mailbox, which keeps its mail without a licence.</summary>
+    public const string ConvertToShared = "convertToShared";
     public const string GrantFullAccess = "grantFullAccess";
     public const string RemoveFullAccess = "removeFullAccess";
     public const string GrantSendAs = "grantSendAs";
@@ -27,7 +29,7 @@ public sealed record ExchangeMailboxWrite
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding,
+        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding, ConvertToShared,
         GrantFullAccess, RemoveFullAccess, GrantSendAs, RemoveSendAs, GrantSendOnBehalf, RemoveSendOnBehalf
     };
 
@@ -50,6 +52,7 @@ public sealed record ExchangeMailboxWrite
     public static ExchangeMailboxWrite HiddenOf(string mailboxId, bool hidden) => new() { Operation = SetHidden, MailboxId = mailboxId, Hidden = hidden };
     public static ExchangeMailboxWrite ForwardingOf(string mailboxId, string forwardTo, bool keepCopy, string? forwardToId = null) => new() { Operation = SetForwarding, MailboxId = mailboxId, ForwardTo = forwardTo, KeepCopy = keepCopy, ForwardToId = forwardToId };
     public static ExchangeMailboxWrite NoForwardingOf(string mailboxId) => new() { Operation = ClearForwarding, MailboxId = mailboxId };
+    public static ExchangeMailboxWrite SharedOf(string mailboxId) => new() { Operation = ConvertToShared, MailboxId = mailboxId };
     public static ExchangeMailboxWrite AccessOf(string operation, string mailboxId, string trusteeId) => new() { Operation = operation, MailboxId = mailboxId, TrusteeId = trusteeId };
 }
 
@@ -297,6 +300,7 @@ public sealed class ExchangeOnlineMailboxWriter
         {
             case "directory-synced": return "This mailbox is synced from an on-premises directory. Change it there; Exchange Online would refuse the change or lose it at the next sync.";
             case "system-mailbox": return "This is a mailbox the service keeps for its own work. It is not changed from here.";
+            case "not-a-user-mailbox": return "Only a person's own user mailbox is converted to a shared mailbox, not a room, an equipment mailbox or a group.";
             case "mailbox": return "The mailbox is not named by its Microsoft Entra object id.";
             case "trustee": return "The other account is not named by its Microsoft Entra object id.";
             case "not-that-mailbox": return "Exchange found a different mailbox under that id than the one named. Nothing was changed.";
@@ -363,6 +367,7 @@ try {
     if ([string]$before.ExternalDirectoryObjectId -ne $mailbox) { throw 'not-that-mailbox' }
     if ($before.IsDirSynced) { throw 'directory-synced' }
     if (@('DiscoveryMailbox','ArbitrationMailbox','AuditLogMailbox','AuxAuditLogMailbox','MonitoringMailbox','SupervisoryReviewPolicyMailbox','PublicFolderMailbox','SchedulingMailbox') -contains [string]$before.RecipientTypeDetails) { throw 'system-mailbox' }
+    if (($operation -eq 'convertToShared') -and (@('UserMailbox','SharedMailbox') -notcontains [string]$before.RecipientTypeDetails)) { throw 'not-a-user-mailbox' }
     if ($grant) {
         $holder = Get-Mailbox -Identity $trustee -ErrorAction SilentlyContinue
         if (-not $holder) { throw 'holder-not-found' }
@@ -399,6 +404,7 @@ try {
         'setHidden' { $begun = $true; Set-Mailbox -Identity $mailbox -HiddenFromAddressListsEnabled ([bool]$in.hidden) -Confirm:$false }
         'setForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress ([string]$in.forwardTo) -ForwardingAddress $null -DeliverToMailboxAndForward ([bool]$in.keepCopy) -Confirm:$false }
         'clearForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress $null -ForwardingAddress $null -DeliverToMailboxAndForward $false -Confirm:$false }
+        'convertToShared' { if ([string]$before.RecipientTypeDetails -ne 'SharedMailbox') { $begun = $true; Set-Mailbox -Identity $mailbox -Type Shared -Confirm:$false } }
         'grantFullAccess' { $begun = $true; Add-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false | Out-Null }
         'removeFullAccess' { $begun = $true; Remove-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false }
         'grantSendAs' { $begun = $true; Add-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false | Out-Null }

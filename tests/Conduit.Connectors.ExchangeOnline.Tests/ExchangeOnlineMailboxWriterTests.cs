@@ -100,12 +100,12 @@ public class ExchangeOnlineMailboxWriterTests
         // Signing out cannot change the answer: it happens once, after it, and its failure is swallowed.
         Assert.Single(Regex.Matches(script, "Disconnect-ExchangeOnline"));
         Assert.True(script.IndexOf("Disconnect-ExchangeOnline", StringComparison.Ordinal) > order[^1]);
-        // Each of the ten commands that change something is run right after the flag that says so, and the flag is set nowhere else.
-        Assert.Equal(10, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
-        Assert.Equal(10, Regex.Matches(script, @"\$begun = \$true").Count);
-        Assert.Equal(10, Regex.Matches(script, @"(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
-        // Ten changes and the sign-out.
-        Assert.Equal(11, Regex.Matches(script, @"-Confirm:\$false").Count);
+        // Each of the eleven commands that change something is run right after the flag that says so, and the flag is set nowhere else.
+        Assert.Equal(11, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
+        Assert.Equal(11, Regex.Matches(script, @"\$begun = \$true").Count);
+        Assert.Equal(11, Regex.Matches(script, @"(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
+        // Eleven changes and the sign-out.
+        Assert.Equal(12, Regex.Matches(script, @"-Confirm:\$false").Count);
     }
 
     [Fact]
@@ -250,11 +250,29 @@ public class ExchangeOnlineMailboxWriterTests
         Assert.Empty(shell.Writes);
     }
 
+    /// <summary>
+    /// MAILBOX-TO-SHARED-01: only a person's own mailbox is converted, a mailbox that is already shared is left as it
+    /// is without a write, and the conversion is the one Set-Mailbox the script has for it.
+    /// </summary>
+    [Fact]
+    public void Converting_to_shared_writes_only_for_a_user_mailbox_and_never_twice()
+    {
+        var script = ExchangeOnlineWriteScript.Text.Replace("\r\n", "\n");
+        var onlyUser = script.IndexOf("if (($operation -eq 'convertToShared') -and (@('UserMailbox','SharedMailbox') -notcontains [string]$before.RecipientTypeDetails)) { throw 'not-a-user-mailbox' }", StringComparison.Ordinal);
+        var choose = script.IndexOf("switch ($operation)", StringComparison.Ordinal);
+        var write = script.IndexOf("'convertToShared' { if ([string]$before.RecipientTypeDetails -ne 'SharedMailbox') { $begun = $true; Set-Mailbox -Identity $mailbox -Type Shared -Confirm:$false } }", StringComparison.Ordinal);
+        Assert.True(0 < onlyUser && onlyUser < choose && choose < write, "the check must stand before any change, the write inside the switch");
+        Assert.Single(Regex.Matches(script, "-Type Shared"));
+        Assert.Contains(ExchangeMailboxWrite.ConvertToShared, ExchangeMailboxWrite.Operations);
+        Assert.Equal(ExchangeMailboxWrite.ConvertToShared, ExchangeMailboxWrite.SharedOf(MaryId).Operation);
+    }
+
     // ─── what comes back ──────────────────────────────────────────────────
 
     [Theory]
     [InlineData("directory-synced", "synced from an on-premises directory")]
     [InlineData("system-mailbox", "keeps for its own work")]
+    [InlineData("not-a-user-mailbox", "Only a person's own user mailbox is converted")]
     [InlineData("not-that-mailbox", "a different mailbox under that id")]
     [InlineData("holder-not-found", "has no mailbox in this organisation")]
     [InlineData("not-that-holder", "a different account under that id")]

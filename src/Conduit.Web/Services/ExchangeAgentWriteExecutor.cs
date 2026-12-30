@@ -45,12 +45,14 @@ public static class ExchangeWriteGate
     public const string SetHiddenFromAddressLists = "SetHiddenFromAddressLists";
     public const string SetForwarding = "SetForwarding";
     public const string ClearForwarding = "ClearForwarding";
+    /// <summary>MAILBOX-TO-SHARED-01: under the first switch, as hiding is. It hands the mailbox's mail to nobody.</summary>
+    public const string ConvertToShared = "ConvertToShared";
     public const string GrantAccess = "GrantAccess";
     public const string RemoveAccess = "RemoveAccess";
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess
+        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess, ConvertToShared
     };
 
     public static readonly IReadOnlyList<string> AccessKinds = new[] { "FullAccess", "SendAs", "SendOnBehalf" };
@@ -141,6 +143,7 @@ public static class ExchangeWriteGate
         SetHiddenFromAddressLists => p.Hidden == true ? "hidden" : "shown",
         SetForwarding => string.Concat("to ", p.ForwardTo, p.ForwardToObjectGuid is null ? "" : string.Concat(" of ", p.ForwardToObjectGuid), p.KeepCopy == false ? ", no copy kept" : ", copy kept"),
         GrantAccess or RemoveAccess => string.Concat(p.AccessKind, " for ", p.TrusteeObjectGuid),
+        ConvertToShared => "to a shared mailbox",
         _ => "-"
     };
 
@@ -494,6 +497,7 @@ public sealed class ExchangeAgentWriteExecutor
                     ExchangeWriteGate.SetHiddenFromAddressLists => ExchangeMailboxWrite.HiddenOf(mailbox, payload.Hidden!.Value),
                     ExchangeWriteGate.SetForwarding => ExchangeMailboxWrite.ForwardingOf(mailbox, payload.ForwardTo!, payload.KeepCopy ?? true, payload.ForwardToObjectGuid),
                     ExchangeWriteGate.ClearForwarding => ExchangeMailboxWrite.NoForwardingOf(mailbox),
+                    ExchangeWriteGate.ConvertToShared => ExchangeMailboxWrite.SharedOf(mailbox),
                     _ => ExchangeMailboxWrite.AccessOf(ExchangeWriteGate.ScriptOperationFor(op, payload.AccessKind!), mailbox, payload.TrusteeObjectGuid!)
                 };
                 sent = true;
