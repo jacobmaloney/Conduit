@@ -41,6 +41,8 @@ public sealed class EntraWriteSwitch
     /// ENTRA-USER-PASSWORD-01: resetting an account's password. The job server makes the new password itself and
     /// returns it sealed to the browser of whoever asked; it is kept nowhere. Apart from the others because a reset
     /// password is a way into the account.
+    /// <para>ENTRA-FIRST-SIGN-IN-01 (Jacob 2026-12-30, "remove that switch"): the first password of a never-used
+    /// account is a password set here too, and runs under this switch. It has none of its own.</para>
     /// </summary>
     public static readonly Dependent Passwords = new("EntraWrites.Passwords.Enabled",
         "Reset an account's password in Microsoft Entra when IdentityCenter asks, when true.",
@@ -70,15 +72,7 @@ public sealed class EntraWriteSwitch
         "Assign a licence to an account in Microsoft Entra when IdentityCenter asks, when true.",
         "Entra licence assignment", "EntraLicenceAssignmentSwitchedOn", "EntraLicenceAssignmentSwitchedOff");
 
-    /// <summary>
-    /// ENTRA-FIRST-SIGN-IN-01: giving an account this product made its first password and switching it on, in one
-    /// change. Apart from the others because whoever was sent the first sign-in asks for it, not an administrator.
-    /// </summary>
-    public static readonly Dependent FirstSignIn = new("EntraWrites.FirstSignIn.Enabled",
-        "Give a new account its first password and switch it on in Microsoft Entra when IdentityCenter asks, when true.",
-        "Entra first sign-ins", "EntraFirstSignInSwitchedOn", "EntraFirstSignInSwitchedOff");
-
-    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval, Licences, FirstSignIn };
+    public static readonly IReadOnlyList<Dependent> Dependents = new[] { Passwords, Create, GroupRemoval, DeviceRemoval, Licences };
 
     /// <summary>True only when the first switch and this one are both on. False when either cannot be read, and while portal sign-in is off.</summary>
     public async Task<bool> IsOnAsync(Dependent choice)

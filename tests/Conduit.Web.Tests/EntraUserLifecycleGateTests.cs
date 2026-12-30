@@ -291,7 +291,7 @@ public class EntraUserLifecycleGateTests
     [Fact]
     public void Each_has_a_switch_of_its_own_asked_before_any_credential_and_the_first_switch_takes_both_off()
     {
-        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled", "EntraWrites.Licences.Enabled", "EntraWrites.FirstSignIn.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
+        Assert.Equal(new[] { "EntraWrites.Passwords.Enabled", "EntraWrites.Create.Enabled", "EntraWrites.GroupRemoval.Enabled", "EntraWrites.DeviceRemoval.Enabled", "EntraWrites.Licences.Enabled" }, EntraWriteSwitch.Dependents.Select(d => d.Key));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
         var passwords = executor.IndexOf("if (op == EntraWriteGate.OpResetPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))", StringComparison.Ordinal);
         var create = executor.IndexOf("if (op == EntraWriteGate.OpCreateUser && !await _switch.IsOnAsync(EntraWriteSwitch.Create))", StringComparison.Ordinal);
@@ -546,13 +546,12 @@ public class EntraUserLifecycleGateTests
     }
 
     [Fact]
-    public void A_first_password_has_its_own_switch_reads_everything_a_reset_reads_first_and_is_one_request()
+    public void A_first_password_runs_under_the_passwords_switch_reads_everything_a_reset_reads_first_and_is_one_request()
     {
-        Assert.Equal("EntraWrites.FirstSignIn.Enabled", EntraWriteSwitch.FirstSignIn.Key);
-        Assert.Equal("EntraFirstSignInSwitchedOn", EntraWriteSwitch.FirstSignIn.AuditOn);
-        Assert.Equal("EntraFirstSignInSwitchedOff", EntraWriteSwitch.FirstSignIn.AuditOff);
+        // Jacob 2026-12-30: no switch of its own. A first password is a password set here.
+        Assert.DoesNotContain(EntraWriteSwitch.Dependents, d => d.Key.Contains("FirstSignIn", StringComparison.Ordinal));
         var executor = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Services", "EntraAgentWriteExecutor.cs")).Replace("\r\n", "\n");
-        var sw = executor.IndexOf("if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.FirstSignIn))\n            return (false, EntraWriteGate.FirstSignInSwitchedOff);", StringComparison.Ordinal);
+        var sw = executor.IndexOf("if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))\n            return (false, EntraWriteGate.PasswordsSwitchedOff);", StringComparison.Ordinal);
         var credential = executor.IndexOf("EntraDirectoryWriter.CreateAsync(_protector", StringComparison.Ordinal);
         Assert.True(sw > 0 && credential > sw);
         // The account, its reach and its first use are all read, in that order, before anything is sent.
@@ -574,7 +573,7 @@ public class EntraUserLifecycleGateTests
         Assert.Contains("AccountEnabled = true,\n            PasswordProfile = new PasswordProfile { Password = password, ForceChangePasswordNextSignIn = true }", writer);
 
         var page = File.ReadAllText(Path.Combine(Root(), "src", "Conduit.Web", "Pages", "Configuration.razor"));
-        Assert.Contains("ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn) ? \"Also hand over first sign-ins\"", page);
-        Assert.Equal(3, page.Split("ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn)").Length - 1);
+        Assert.DoesNotContain("EntraWriteSwitch.FirstSignIn", page);
+        Assert.Contains("This choice also covers the first password of a new account", page);
     }
 }

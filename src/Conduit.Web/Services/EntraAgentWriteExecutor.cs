@@ -104,8 +104,9 @@ public sealed class EntraAgentWriteExecutor
             return (false, EntraWriteGate.DeviceRemovalSwitchedOff);
         if (op == EntraWriteGate.OpAssignLicence && !await _switch.IsOnAsync(EntraWriteSwitch.Licences))
             return (false, EntraWriteGate.LicencesSwitchedOff);
-        if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.FirstSignIn))
-            return (false, EntraWriteGate.FirstSignInSwitchedOff);
+        // ENTRA-FIRST-SIGN-IN-01: a first password is a password set here; it runs under the passwords switch.
+        if (op == EntraWriteGate.OpFirstPassword && !await _switch.IsOnAsync(EntraWriteSwitch.Passwords))
+            return (false, EntraWriteGate.PasswordsSwitchedOff);
 
         // (4) Conduit resolves the credential from the connection name; nothing in the payload selects it.
         var connection = payload.SourceConnectionName!.Trim();
@@ -710,12 +711,9 @@ public static class EntraWriteGate
 
     /// <summary>
     /// ENTRA-FIRST-SIGN-IN-01: the first password of an account that has never been used, and switching it on, in one
-    /// change. Runs only while its own switch is on. A job server that does not know the name refuses it.
+    /// change. Runs only while the passwords switch is on. A job server that does not know the name refuses it.
     /// </summary>
     public const string OpFirstPassword = "SetFirstPassword";
-
-    public const string FirstSignInSwitchedOff =
-        "ApplyEntraWrite: this job server does not hand over first sign-ins yet. An administrator switches that on in Conduit, under Configuration, General.";
 
     /// <summary>How long after it was made an account can still be given its first password here.</summary>
     public const int FirstUseDays = 30;

@@ -1112,12 +1112,11 @@
         ReferenceEquals(choice, EntraWriteSwitch.Passwords) ? "Also reset passwords"
         : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval) ? "Also delete groups"
         : ReferenceEquals(choice, EntraWriteSwitch.DeviceRemoval) ? "Also delete devices"
-        : ReferenceEquals(choice, EntraWriteSwitch.Licences) ? "Also assign licences"
-        : ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn) ? "Also hand over first sign-ins" : "Also create accounts";
+        : ReferenceEquals(choice, EntraWriteSwitch.Licences) ? "Also assign licences" : "Also create accounts";
 
     internal static string EntraChoiceText(EntraWriteSwitch.Dependent choice) => ReferenceEquals(choice, EntraWriteSwitch.Passwords)
         ? string.Concat("Resetting a password is a separate choice. With it on, this job server makes a new password itself, sets it so the account must choose another at its next sign-in, and returns it sealed to the browser of whoever asked; it is kept nowhere. It never resets the password of an account that holds an admin role or can switch one on for itself, one that can be given admin roles through a group, one that owns an app or a group, or one that is synced from on-premises Active Directory, and it resets at most ",
-            EntraWriteGate.MaxPasswordResetsPerHour.ToString(), " passwords in an hour.")
+            EntraWriteGate.MaxPasswordResetsPerHour.ToString(), " passwords in an hour. This choice also covers the first password of a new account: when the person IdentityCenter sent a first sign-in to asks for it, this job server gives an account that is still switched off, was made in the last ", EntraWriteGate.FirstUseDays.ToString(), " days and has the password it was made with its first password, and switches it on in the same change. That person need not be an administrator.")
         : ReferenceEquals(choice, EntraWriteSwitch.GroupRemoval)
         ? string.Concat("Deleting a group is a separate choice. With it on, this job server reads the group first and deletes it only when nothing is in it. It never deletes a group that can be given admin roles, one Entra fills by rule, one that assigns licences, one that is synced from on-premises Active Directory, or one with a mail address (a mailbox, a site or a team may belong to it), and it deletes at most ",
             EntraWriteGate.MaxGroupDeletesPerHour.ToString(), " groups in an hour. It does not read who may switch membership on for themselves, or what else still points at the group, such as an access policy. Microsoft Entra may not keep a deleted security group for restoring.")
@@ -1127,9 +1126,6 @@
         : ReferenceEquals(choice, EntraWriteSwitch.Licences)
         ? string.Concat("Assigning a licence is a separate choice. With it on, this job server reads the account and the organisation's products first, and gives a member account one licence of a product the organisation holds while a licence of it is free; a guest is not given one. It sets the account's usage location only when the account has none, never changes one it has, and never sets one on an administrator's account or one synced from on-premises Active Directory. It takes no licence away, and it assigns at most ",
             EntraWriteGate.MaxLicenceAssignmentsPerHour.ToString(), " licences in an hour and ", EntraWriteGate.MaxLicenceAssignmentsPerDay.ToString(), " in a day.")
-        : ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn)
-        ? string.Concat("Handing over a first sign-in is a separate choice. With it on, this job server gives an account that was made switched off its first password and switches it on, in one change, when the person IdentityCenter sent the first sign-in to asks for it; that person need not be an administrator. It reads the account first and does this only while the account is still switched off, was made in the last ", EntraWriteGate.FirstUseDays.ToString(), " days and has the password it was made with. The password is returned sealed to that person's browser and kept nowhere, and the account must choose another at its first sign-in. It never does this for an account that holds an admin role, is in a group that can be given admin roles, can switch an admin role on for itself, owns an app or a group, or is synced from on-premises Active Directory. It counts toward the ",
-            EntraWriteGate.MaxPasswordResetsPerHour.ToString(), " passwords this job server sets in an hour.")
         : string.Concat("Creating an account is a separate choice. With it on, this job server makes a member account that is switched off, under a domain this organisation has verified, with a first password returned sealed to whoever asked. It gives the account no role, no group and no licence, and it creates at most ",
             EntraWriteGate.MaxCreatesPerHour.ToString(), " accounts in an hour.");
 
@@ -1141,8 +1137,6 @@
         ? "Whoever may delete a device in IdentityCenter can delete a switched-off, unused one, with its recovery keys, in every Entra tenant this job server holds a credential for."
         : ReferenceEquals(choice, EntraWriteSwitch.Licences)
         ? "Whoever may assign a licence in IdentityCenter can assign one, which the organisation pays for, in every Entra tenant this job server holds a credential for."
-        : ReferenceEquals(choice, EntraWriteSwitch.FirstSignIn)
-        ? "Whoever IdentityCenter sends a new account's first sign-in to can switch that account on and read its first password, in every Entra tenant this job server holds a credential for."
         : "Whoever may create an account in IdentityCenter can create one in every Entra tenant this job server holds a credential for.";
 
     private async Task OnToggleEntraChoice(EntraWriteSwitch.Dependent choice, bool enable)
