@@ -135,7 +135,9 @@ public class EntraLicenceGateTests
 
         var executor = Source("src/Conduit.Web/Services/EntraAgentWriteExecutor.cs");
         // Caught around the assignment only, and only when a usage location was set; a cancelled run is not a failure to report.
-        Assert.Contains("try\n                    {\n                        await writer.AssignLicenceAsync(target, skuId, ct);\n                    }\n                    catch (Exception ex) when (plan.UsageLocationToSet is not null && !(ex is OperationCanceledException && ct.IsCancellationRequested))", executor);
+        // LICENCE-USAGE-LOCATION-WAIT-01: the assignment now sits in the loop that asks again; the catch around it is the same.
+        Assert.Contains("                        }\n                    }\n                    catch (Exception ex) when (plan.UsageLocationToSet is not null && !(ex is OperationCanceledException && ct.IsCancellationRequested))", executor);
+        Assert.True(executor.IndexOf("await writer.AssignLicenceAsync(target, skuId, ct);", StringComparison.Ordinal) < executor.IndexOf("threw after the usage location was set.", StringComparison.Ordinal));
         var caught = executor.IndexOf("threw after the usage location was set.", StringComparison.Ordinal);
         var said = executor.IndexOf("return (false, EntraWriteGate.LicenceNotAssignedAfterUsageLocation(plan));", StringComparison.Ordinal);
         var result = executor.IndexOf("LastResultJson = EntraWriteGate.LicenceResult(skuId, plan.PartNumber, alreadyAssigned: false", StringComparison.Ordinal);
@@ -358,4 +360,33 @@ public class EntraLicenceGateTests
 
     private static string Source(string relative, [CallerFilePath] string thisFile = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(thisFile)!, "..", "..", relative.Replace('/', Path.DirectorySeparatorChar)))).Replace("\r\n", "\n");
+
+    // ── LICENCE-USAGE-LOCATION-WAIT-01 (first live licence, 2026-12-30) ──
+
+    private static Microsoft.Graph.Models.ODataErrors.ODataError Answer(string said) =>
+        new() { Error = new Microsoft.Graph.Models.ODataErrors.MainError { Message = said } };
+
+    [Fact]
+    public void Only_Microsoft_Entras_answer_that_the_usage_location_is_not_valid_is_asked_again()
+    {
+        Assert.True(EntraWriteGate.IsUsageLocationNotRegisteredYet(Answer("License assignment cannot be done for user with invalid usage location.")));
+        Assert.False(EntraWriteGate.IsUsageLocationNotRegisteredYet(Answer("Subscription with SKU does not have any available licenses.")));
+        Assert.False(EntraWriteGate.IsUsageLocationNotRegisteredYet(new InvalidOperationException("invalid usage location")));   // not Microsoft's answer
+        Assert.False(EntraWriteGate.IsUsageLocationNotRegisteredYet(null));
+        // A minute in all, and never without end.
+        Assert.Equal(4, EntraWriteGate.UsageLocationWaits.Count);
+        Assert.Equal(TimeSpan.FromSeconds(60), EntraWriteGate.UsageLocationWaits.Aggregate(TimeSpan.Zero, (sum, wait) => sum + wait));
+    }
+
+    [Fact]
+    public void A_licence_is_asked_for_again_only_after_this_command_set_the_usage_location()
+    {
+        var executor = Source("src/Conduit.Web/Services/EntraAgentWriteExecutor.cs");
+        Assert.Contains("catch (Exception notYet) when (plan.UsageLocationToSet is not null && attempt < EntraWriteGate.UsageLocationWaits.Count\n                                                           && EntraWriteGate.IsUsageLocationNotRegisteredYet(notYet))", executor);
+        Assert.Contains("await Task.Delay(EntraWriteGate.UsageLocationWaits[attempt], ct);", executor);
+        // One ask per turn of the loop, and a refusal that is still there after the waits is said as before: half was done.
+        Assert.Equal(1, executor.Split("await writer.AssignLicenceAsync(target, skuId, ct);").Length - 1);
+        Assert.True(executor.IndexOf("await Task.Delay(EntraWriteGate.UsageLocationWaits[attempt], ct);", StringComparison.Ordinal)
+            < executor.IndexOf("return (false, EntraWriteGate.LicenceNotAssignedAfterUsageLocation(plan));", StringComparison.Ordinal));
+    }
 }

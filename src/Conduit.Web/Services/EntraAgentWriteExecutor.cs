@@ -493,7 +493,24 @@ public sealed class EntraAgentWriteExecutor
                     Audit(commandId, op, target, payload.SkuId, tenantId.Value, "sending");
                     try
                     {
-                        await writer.AssignLicenceAsync(target, skuId, ct);
+                        // LICENCE-USAGE-LOCATION-WAIT-01 (first live licence, 2026-12-30: "License assignment cannot be
+                        // done for user with invalid usage location", one second after the location was accepted):
+                        // Microsoft Entra takes a moment to register a usage location it has just been given. Only
+                        // after this command set one, only for that answer, and only so many times.
+                        for (var attempt = 0; ; attempt++)
+                        {
+                            try
+                            {
+                                await writer.AssignLicenceAsync(target, skuId, ct);
+                                break;
+                            }
+                            catch (Exception notYet) when (plan.UsageLocationToSet is not null && attempt < EntraWriteGate.UsageLocationWaits.Count
+                                                           && EntraWriteGate.IsUsageLocationNotRegisteredYet(notYet))
+                            {
+                                Audit(commandId, op, target, payload.SkuId, tenantId.Value, "usage location not registered by Entra yet, asking again");
+                                await Task.Delay(EntraWriteGate.UsageLocationWaits[attempt], ct);
+                            }
+                        }
                     }
                     catch (Exception ex) when (plan.UsageLocationToSet is not null && !(ex is OperationCanceledException && ct.IsCancellationRequested))
                     {
@@ -741,6 +758,18 @@ public static class EntraWriteGate
 
     /// <summary>Security review 2026-12-28: and in a day, so an hour's worth every hour does not empty a product.</summary>
     public const int MaxLicenceAssignmentsPerDay = 100;
+
+    /// <summary>
+    /// LICENCE-USAGE-LOCATION-WAIT-01: how long a licence is asked for again after this job server has just set the
+    /// account's usage location and Microsoft Entra answers that it has none: one wait before each further ask, a
+    /// minute in all.
+    /// </summary>
+    public static readonly IReadOnlyList<TimeSpan> UsageLocationWaits =
+        new[] { TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(15), TimeSpan.FromSeconds(30) };
+
+    /// <summary>True for Microsoft Entra's answer that the account has no valid usage location, and for nothing else.</summary>
+    public static bool IsUsageLocationNotRegisteredYet(Exception? answer) =>
+        answer is Microsoft.Graph.Models.ODataErrors.ODataError && answer.Message.Contains("invalid usage location", StringComparison.OrdinalIgnoreCase);
 
     public const string LicenceDayCeilingReached =
         "ApplyEntraWrite: refused: this job server has assigned as many licences as it assigns in one day. Try again tomorrow, or assign it in Microsoft Entra.";
