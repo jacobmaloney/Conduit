@@ -436,11 +436,30 @@ public class EntraLicenceGateTests
         var body = executor[executor.IndexOf("case EntraWriteGate.OpRevokeSessions:", StringComparison.Ordinal)..executor.IndexOf("case EntraWriteGate.OpAddMember:", StringComparison.Ordinal)];
         var read = body.IndexOf("EntraWriteGate.CheckLeaverStep(leaver, op)", StringComparison.Ordinal);
         Assert.True(read > 0 && read < body.IndexOf("await writer.RevokeSignInSessionsAsync(target, ct)", StringComparison.Ordinal));
-        Assert.True(read < body.IndexOf("await writer.RemoveLicencesAsync(target, own.Direct, ct);", StringComparison.Ordinal));
+        Assert.True(read < body.IndexOf("await writer.RemoveLicencesAsync(target, taking, ct);", StringComparison.Ordinal));
         // Only what the account holds of its own is named in the removal, and nothing is sent when it holds none.
-        Assert.Contains("if (own.Direct.Count > 0)", body);
+        Assert.Contains("if (taking.Count > 0)", body);
         var writer = Source("src/Conduit.Connectors.EntraID/EntraDirectoryWriter.cs");
         Assert.Contains("if (string.IsNullOrWhiteSpace(state.AssignedByGroup)) direct.Add(sku); else grouped.Add(sku);", writer);
         Assert.Contains("AddLicenses = new List<AssignedLicense>(),\n            RemoveLicenses = skuIds.Select(s => (Guid?)s).ToList(),", writer);
+    }
+
+    // ── ENTRA-POLICY-LICENCES-01: one named licence, as a deprovisioning policy takes them ──
+
+    [Fact]
+    public void A_removal_may_name_one_product_and_then_takes_only_that_one()
+    {
+        string With(string extra) => LeaverPayload("RemoveLicenses").TrimEnd('}') + "," + extra + "}";
+        Assert.Null(EntraWriteGate.Parse(LeaverPayload("RemoveLicenses")).Payload!.SkuId);
+        Assert.Null(EntraWriteGate.Parse(With("\"skuId\":\"  \"")).Payload!.SkuId);   // blank is none
+        Assert.Equal(Sku, EntraWriteGate.Parse(With("\"skuId\":\"" + Sku.ToUpperInvariant() + "\"")).Payload!.SkuId);
+        Assert.Equal("ApplyEntraWrite: skuId is not a valid id.", Refusal(With("\"skuId\":\"business-basic\"")));
+
+        var executor = Source("src/Conduit.Web/Services/EntraAgentWriteExecutor.cs");
+        var body = executor[executor.IndexOf("case EntraWriteGate.OpRevokeSessions:", StringComparison.Ordinal)..executor.IndexOf("case EntraWriteGate.OpAddMember:", StringComparison.Ordinal)];
+        // Named or not, only what the account holds of its own is ever sent.
+        Assert.Contains("taking = own.Direct.Where(s => s == one).ToList();", body);
+        Assert.Contains("await writer.RemoveLicencesAsync(target, taking, ct);", body);
+        Assert.DoesNotContain("RemoveLicencesAsync(target, own.Direct", body);
     }
 }

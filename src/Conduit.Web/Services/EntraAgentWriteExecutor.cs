@@ -220,16 +220,24 @@ public sealed class EntraAgentWriteExecutor
                         Audit(commandId, op, target, null, tenantId.Value, "refused: the account was not found");
                         return (false, "ApplyEntraWrite: refused: the account was not found in Entra.");
                     }
-                    // Nothing of its own to take: answered without a send.
-                    if (own.Direct.Count > 0)
+                    // ENTRA-POLICY-LICENCES-01: one named product (a deprovisioning policy takes them one at a time, so each
+                    // can be given back), or every one the account holds of its own.
+                    IReadOnlyList<Guid> taking = own.Direct;
+                    if (payload.SkuId is { Length: > 0 } named)
                     {
-                        Audit(commandId, op, target, null, tenantId.Value, "sending");
-                        await writer.RemoveLicencesAsync(target, own.Direct, ct);
-                        Audit(commandId, op, target, null, tenantId.Value, "accepted by Entra");
+                        var one = Guid.Parse(named);   // Parse proved it an id
+                        taking = own.Direct.Where(s => s == one).ToList();
                     }
-                    else Audit(commandId, op, target, null, tenantId.Value, "holds no licence of its own, nothing sent");
-                    LastResultJson = EntraWriteGate.LicencesRemovedResult(own.Direct, own.ThroughGroups);
-                    return (true, EntraWriteGate.LicencesRemovedMessage(leaver!.DisplayName, own.Direct.Count, own.ThroughGroups));
+                    // Nothing of its own to take: answered without a send.
+                    if (taking.Count > 0)
+                    {
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "sending");
+                        await writer.RemoveLicencesAsync(target, taking, ct);
+                        Audit(commandId, op, target, payload.SkuId, tenantId.Value, "accepted by Entra");
+                    }
+                    else Audit(commandId, op, target, payload.SkuId, tenantId.Value, "holds no such licence of its own, nothing sent");
+                    LastResultJson = EntraWriteGate.LicencesRemovedResult(taking, own.ThroughGroups);
+                    return (true, EntraWriteGate.LicencesRemovedMessage(leaver!.DisplayName, taking.Count, own.ThroughGroups));
                 }
                 case EntraWriteGate.OpAddMember:
                 case EntraWriteGate.OpRemoveMember:
@@ -1581,6 +1589,14 @@ public static class EntraWriteGate
                 return (null, "ApplyEntraWrite: an account cannot be its own manager.");
         }
         if (op is OpResetPassword or OpFirstPassword && !HasRecipientKey(p)) return (null, RecipientKeyMissing);
+        if (op == OpRemoveLicences)
+        {
+            // ENTRA-POLICY-LICENCES-01: absent, empty and blank are one thing (every licence of its own); anything else is one product's id.
+            var one = p.SkuId?.Trim();
+            if (string.IsNullOrEmpty(one)) p.SkuId = null;
+            else if (!EntraDirectoryWriter.IsValidId(one) || Guid.Parse(one) == Guid.Empty) return (null, "ApplyEntraWrite: skuId is not a valid id.");
+            else p.SkuId = one.ToLowerInvariant();
+        }
         if (op == OpAssignLicence)
         {
             // M365-LICENCE-IN-RUN-01: one product by its id, and at most a usage location. Nothing else is read.
