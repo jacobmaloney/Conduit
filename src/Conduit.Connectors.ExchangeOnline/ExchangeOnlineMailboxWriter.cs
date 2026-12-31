@@ -22,6 +22,8 @@ public sealed record ExchangeMailboxWrite
     public const string ConvertToShared = "convertToShared";
     /// <summary>AUTO-REPLY-01: the mailbox answers every message with a fixed reply, as for somebody who has left.</summary>
     public const string SetAutoReply = "setAutoReply";
+    /// <summary>AUTO-REPLY-OFF-01: the mailbox stops answering with its automatic reply. The words of the reply are kept by Exchange.</summary>
+    public const string ClearAutoReply = "clearAutoReply";
     public const string GrantFullAccess = "grantFullAccess";
     public const string RemoveFullAccess = "removeFullAccess";
     public const string GrantSendAs = "grantSendAs";
@@ -31,7 +33,7 @@ public sealed record ExchangeMailboxWrite
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding, ConvertToShared, SetAutoReply,
+        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding, ConvertToShared, SetAutoReply, ClearAutoReply,
         GrantFullAccess, RemoveFullAccess, GrantSendAs, RemoveSendAs, GrantSendOnBehalf, RemoveSendOnBehalf
     };
 
@@ -59,6 +61,7 @@ public sealed record ExchangeMailboxWrite
     public static ExchangeMailboxWrite ForwardingOf(string mailboxId, string forwardTo, bool keepCopy, string? forwardToId = null) => new() { Operation = SetForwarding, MailboxId = mailboxId, ForwardTo = forwardTo, KeepCopy = keepCopy, ForwardToId = forwardToId };
     public static ExchangeMailboxWrite NoForwardingOf(string mailboxId) => new() { Operation = ClearForwarding, MailboxId = mailboxId };
     public static ExchangeMailboxWrite SharedOf(string mailboxId) => new() { Operation = ConvertToShared, MailboxId = mailboxId };
+    public static ExchangeMailboxWrite NoAutoReplyOf(string mailboxId) => new() { Operation = ClearAutoReply, MailboxId = mailboxId };
     public static ExchangeMailboxWrite AutoReplyOf(string mailboxId, string internalReply, string externalReply) => new() { Operation = SetAutoReply, MailboxId = mailboxId, InternalReply = internalReply, ExternalReply = externalReply };
 
     /// <summary>The longest automatic reply this job server sets, in characters of plain text.</summary>
@@ -433,6 +436,7 @@ try {
         'clearForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress $null -ForwardingAddress $null -DeliverToMailboxAndForward $false -Confirm:$false }
         'convertToShared' { if ([string]$before.RecipientTypeDetails -ne 'SharedMailbox') { $begun = $true; Set-Mailbox -Identity $mailbox -Type Shared -Confirm:$false } }
         'setAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Enabled -InternalMessage ([string]$in.internalReply) -ExternalMessage ([string]$in.externalReply) -ExternalAudience All -Confirm:$false }
+        'clearAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Disabled -Confirm:$false }
         'grantFullAccess' { $begun = $true; Add-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false | Out-Null }
         'removeFullAccess' { $begun = $true; Remove-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false }
         'grantSendAs' { $begun = $true; Add-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false | Out-Null }

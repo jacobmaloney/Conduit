@@ -100,12 +100,12 @@ public class ExchangeOnlineMailboxWriterTests
         // Signing out cannot change the answer: it happens once, after it, and its failure is swallowed.
         Assert.Single(Regex.Matches(script, "Disconnect-ExchangeOnline"));
         Assert.True(script.IndexOf("Disconnect-ExchangeOnline", StringComparison.Ordinal) > order[^1]);
-        // Each of the twelve commands that change something is run right after the flag that says so, and the flag is set nowhere else.
-        Assert.Equal(12, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
-        Assert.Equal(12, Regex.Matches(script, @"\$begun = \$true").Count);
-        Assert.Equal(12, Regex.Matches(script, @"(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
-        // Twelve changes and the sign-out.
-        Assert.Equal(13, Regex.Matches(script, @"-Confirm:\$false").Count);
+        // Each of the thirteen commands that change something is run right after the flag that says so, and the flag is set nowhere else.
+        Assert.Equal(13, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
+        Assert.Equal(13, Regex.Matches(script, @"\$begun = \$true").Count);
+        Assert.Equal(13, Regex.Matches(script, @"(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
+        // Thirteen changes and the sign-out.
+        Assert.Equal(14, Regex.Matches(script, @"-Confirm:\$false").Count);
     }
 
     [Fact]
@@ -276,7 +276,11 @@ public class ExchangeOnlineMailboxWriterTests
     {
         var script = ExchangeOnlineWriteScript.Text.Replace("\r\n", "\n");
         Assert.Contains("'setAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Enabled -InternalMessage ([string]$in.internalReply) -ExternalMessage ([string]$in.externalReply) -ExternalAudience All -Confirm:$false }", script);
-        Assert.Single(Regex.Matches(script, "Set-MailboxAutoReplyConfiguration -Identity"));
+        // AUTO-REPLY-OFF-01: and switched off by one more, which sends no words at all.
+        Assert.Contains("'clearAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Disabled -Confirm:$false }", script);
+        Assert.Equal(2, Regex.Matches(script, "Set-MailboxAutoReplyConfiguration -Identity").Count);
+        Assert.Equal(ExchangeMailboxWrite.ClearAutoReply, ExchangeMailboxWrite.NoAutoReplyOf(MaryId).Operation);
+        Assert.DoesNotContain("internalReply", ExchangeOnlineMailboxWriter.BuildInput(ExchangeMailboxWrite.NoAutoReplyOf(MaryId), Creds, "example.onmicrosoft.com"));
         Assert.Contains("-CommandName Get-Mailbox,Set-Mailbox,Set-MailboxAutoReplyConfiguration,", script);
         Assert.Contains(ExchangeMailboxWrite.SetAutoReply, ExchangeMailboxWrite.Operations);
 

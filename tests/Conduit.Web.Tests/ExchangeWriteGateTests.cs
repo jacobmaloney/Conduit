@@ -41,11 +41,11 @@ public class ExchangeWriteGateTests
     }
 
     [Fact]
-    public void Ten_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
+    public void Eleven_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
     {
         Assert.Equal(new[]
         {
-            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess", "ConvertToShared", "SetAutoReply"
+            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess", "ConvertToShared", "SetAutoReply", "ClearAutoReply"
         }, ExchangeWriteGate.Operations);
         Assert.Equal(new[] { "GrantAccess", "RemoveAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsAccess));
         // Setting a forward hands a mailbox's mail to somebody, as a grant does. Clearing one does not.
@@ -208,6 +208,10 @@ public class ExchangeWriteGateTests
         Assert.Equal(ExchangeWriteGate.Refused("the automatic reply inside the organisation is empty."), ExchangeWriteGate.Admit(true, true, Payload("SetAutoReply")).Refusal);
         Assert.Equal(ExchangeWriteGate.Refused("the automatic reply inside the organisation is longer than 2000 characters."),
             ExchangeWriteGate.Admit(true, true, Payload("SetAutoReply", internalReply: new string('a', 2001))).Refusal);
+        // AUTO-REPLY-OFF-01: switching a reply off needs the first switch and nothing else, and carries no words.
+        Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ClearAutoReply")).Payload);
+        Assert.Equal(ExchangeWriteGate.SwitchedOff, ExchangeWriteGate.Admit(false, true, Payload("ClearAutoReply")).Refusal);
+        Assert.Equal("the automatic reply switched off", ExchangeWriteGate.AuditDetail(ExchangeWriteGate.Parse(Payload("ClearAutoReply")).Payload!));
         // The audit line says how long the replies are, never their words.
         Assert.Equal("an automatic reply of 5 characters inside, 12 outside", ExchangeWriteGate.AuditDetail(ExchangeWriteGate.Parse(Payload("SetAutoReply", internalReply: "Gone.", externalReply: "Write to us.")).Payload!));
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ClearForwarding")).Payload);

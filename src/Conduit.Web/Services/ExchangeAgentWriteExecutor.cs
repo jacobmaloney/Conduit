@@ -53,12 +53,14 @@ public static class ExchangeWriteGate
     public const string ConvertToShared = "ConvertToShared";
     /// <summary>AUTO-REPLY-01: under the first switch, as hiding is. It answers mail; it hands the mailbox's mail to nobody.</summary>
     public const string SetAutoReply = "SetAutoReply";
+    /// <summary>AUTO-REPLY-OFF-01: under the first switch too. It stops a reply; it gives nobody anything.</summary>
+    public const string ClearAutoReply = "ClearAutoReply";
     public const string GrantAccess = "GrantAccess";
     public const string RemoveAccess = "RemoveAccess";
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess, ConvertToShared, SetAutoReply
+        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess, ConvertToShared, SetAutoReply, ClearAutoReply
     };
 
     public static readonly IReadOnlyList<string> AccessKinds = new[] { "FullAccess", "SendAs", "SendOnBehalf" };
@@ -152,6 +154,7 @@ public static class ExchangeWriteGate
         ConvertToShared => "to a shared mailbox",
         // The words of a reply are not written to the audit line: they can name people.
         SetAutoReply => string.Concat("an automatic reply of ", p.InternalReply?.Length ?? 0, " characters inside, ", p.ExternalReply?.Length ?? 0, " outside"),
+        ClearAutoReply => "the automatic reply switched off",
         _ => "-"
     };
 
@@ -516,6 +519,7 @@ public sealed class ExchangeAgentWriteExecutor
                     ExchangeWriteGate.ClearForwarding => ExchangeMailboxWrite.NoForwardingOf(mailbox),
                     ExchangeWriteGate.ConvertToShared => ExchangeMailboxWrite.SharedOf(mailbox),
                     ExchangeWriteGate.SetAutoReply => ExchangeMailboxWrite.AutoReplyOf(mailbox, payload.InternalReply!, payload.ExternalReply!),
+                    ExchangeWriteGate.ClearAutoReply => ExchangeMailboxWrite.NoAutoReplyOf(mailbox),
                     _ => ExchangeMailboxWrite.AccessOf(ExchangeWriteGate.ScriptOperationFor(op, payload.AccessKind!), mailbox, payload.TrusteeObjectGuid!)
                 };
                 sent = true;
