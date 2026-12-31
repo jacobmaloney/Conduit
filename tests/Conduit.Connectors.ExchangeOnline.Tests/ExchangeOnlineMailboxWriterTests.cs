@@ -27,18 +27,18 @@ public class ExchangeOnlineMailboxWriterTests
     // ─── the script ───────────────────────────────────────────────────────
 
     [Fact]
-    public void The_write_script_loads_six_cmdlets_and_names_no_other_that_changes_anything()
+    public void The_write_script_loads_seven_cmdlets_and_names_no_other_that_changes_anything()
     {
         var script = ExchangeOnlineWriteScript.Text;
         Assert.NotNull(typeof(ExchangeOnlineWriteScript).GetField(nameof(ExchangeOnlineWriteScript.Text))!.GetRawConstantValue());
-        Assert.Contains("-CommandName Get-Mailbox,Set-Mailbox,Add-MailboxPermission,Remove-MailboxPermission,Add-RecipientPermission,Remove-RecipientPermission", script);
+        Assert.Contains("-CommandName Get-Mailbox,Set-Mailbox,Set-MailboxAutoReplyConfiguration,Add-MailboxPermission,Remove-MailboxPermission,Add-RecipientPermission,Remove-RecipientPermission", script);
 
         var cmdlets = Regex.Matches(script, @"\b([A-Z][A-Za-z]+)-([A-Z][A-Za-z]+)\b").Select(m => m.Value).Distinct().OrderBy(c => c, StringComparer.Ordinal).ToArray();
         Assert.Equal(new[]
         {
             "Add-MailboxPermission", "Add-RecipientPermission", "Connect-ExchangeOnline", "ConvertFrom-Json", "ConvertTo-Json",
             "Disconnect-ExchangeOnline", "Get-Item", "Get-Mailbox", "Import-Module", "New-Object", "Out-Null",
-            "Remove-MailboxPermission", "Remove-RecipientPermission", "Set-Mailbox"
+            "Remove-MailboxPermission", "Remove-RecipientPermission", "Set-Mailbox", "Set-MailboxAutoReplyConfiguration"
         }, cmdlets);
 
         // Nothing removes a mailbox, a user or a licence, and nothing is evaluated as script.
@@ -100,12 +100,12 @@ public class ExchangeOnlineMailboxWriterTests
         // Signing out cannot change the answer: it happens once, after it, and its failure is swallowed.
         Assert.Single(Regex.Matches(script, "Disconnect-ExchangeOnline"));
         Assert.True(script.IndexOf("Disconnect-ExchangeOnline", StringComparison.Ordinal) > order[^1]);
-        // Each of the eleven commands that change something is run right after the flag that says so, and the flag is set nowhere else.
-        Assert.Equal(11, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
-        Assert.Equal(11, Regex.Matches(script, @"\$begun = \$true").Count);
-        Assert.Equal(11, Regex.Matches(script, @"(Set-Mailbox|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
-        // Eleven changes and the sign-out.
-        Assert.Equal(12, Regex.Matches(script, @"-Confirm:\$false").Count);
+        // Each of the twelve commands that change something is run right after the flag that says so, and the flag is set nowhere else.
+        Assert.Equal(12, Regex.Matches(script, @"\$begun = \$true(; |\n\s+)(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity \$mailbox ").Count);
+        Assert.Equal(12, Regex.Matches(script, @"\$begun = \$true").Count);
+        Assert.Equal(12, Regex.Matches(script, @"(Set-Mailbox|Set-MailboxAutoReplyConfiguration|Add-MailboxPermission|Remove-MailboxPermission|Add-RecipientPermission|Remove-RecipientPermission) -Identity").Count);
+        // Twelve changes and the sign-out.
+        Assert.Equal(13, Regex.Matches(script, @"-Confirm:\$false").Count);
     }
 
     [Fact]
@@ -265,6 +265,30 @@ public class ExchangeOnlineMailboxWriterTests
         Assert.Single(Regex.Matches(script, "-Type Shared"));
         Assert.Contains(ExchangeMailboxWrite.ConvertToShared, ExchangeMailboxWrite.Operations);
         Assert.Equal(ExchangeMailboxWrite.ConvertToShared, ExchangeMailboxWrite.SharedOf(MaryId).Operation);
+    }
+
+    /// <summary>
+    /// AUTO-REPLY-01: an automatic reply is set by one command, only for the cmdlet the session was opened for, and what a
+    /// person typed reaches Exchange as text: Exchange reads a reply as HTML, so it is encoded and its line breaks kept.
+    /// </summary>
+    [Fact]
+    public void An_automatic_reply_is_one_write_and_typed_text_never_becomes_markup()
+    {
+        var script = ExchangeOnlineWriteScript.Text.Replace("\r\n", "\n");
+        Assert.Contains("'setAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Enabled -InternalMessage ([string]$in.internalReply) -ExternalMessage ([string]$in.externalReply) -ExternalAudience All -Confirm:$false }", script);
+        Assert.Single(Regex.Matches(script, "Set-MailboxAutoReplyConfiguration -Identity"));
+        Assert.Contains("-CommandName Get-Mailbox,Set-Mailbox,Set-MailboxAutoReplyConfiguration,", script);
+        Assert.Contains(ExchangeMailboxWrite.SetAutoReply, ExchangeMailboxWrite.Operations);
+
+        Assert.Equal("Mary Jones has left.<br>Write to &lt;office@example.com&gt; &amp; we will answer.",
+            ExchangeMailboxWrite.ReplyAsHtml("  Mary Jones has left.\r\nWrite to <office@example.com> & we will answer.  ", "inside the organisation"));
+        Assert.Equal("The automatic reply inside the organisation is empty.", Assert.Throws<ArgumentException>(() => ExchangeMailboxWrite.ReplyAsHtml(" \n ", "inside the organisation")).Message);
+        Assert.Equal("The automatic reply outside the organisation is longer than 2000 characters.",
+            Assert.Throws<ArgumentException>(() => ExchangeMailboxWrite.ReplyAsHtml(new string('a', 2001), "outside the organisation")).Message);
+        Assert.Equal("The automatic reply inside the organisation holds a character that is not text.",
+            Assert.Throws<ArgumentException>(() => ExchangeMailboxWrite.ReplyAsHtml("gone\u0007", "inside the organisation")).Message);
+        var asked = ExchangeMailboxWrite.AutoReplyOf(MaryId, "Gone.", "Gone too.");
+        Assert.Equal((ExchangeMailboxWrite.SetAutoReply, "Gone.", "Gone too."), (asked.Operation, asked.InternalReply, asked.ExternalReply));
     }
 
     // ─── what comes back ──────────────────────────────────────────────────

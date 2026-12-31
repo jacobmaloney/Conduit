@@ -20,6 +20,8 @@ public sealed record ExchangeMailboxWrite
     public const string ClearForwarding = "clearForwarding";
     /// <summary>MAILBOX-TO-SHARED-01: a person's own mailbox becomes a shared mailbox, which keeps its mail without a licence.</summary>
     public const string ConvertToShared = "convertToShared";
+    /// <summary>AUTO-REPLY-01: the mailbox answers every message with a fixed reply, as for somebody who has left.</summary>
+    public const string SetAutoReply = "setAutoReply";
     public const string GrantFullAccess = "grantFullAccess";
     public const string RemoveFullAccess = "removeFullAccess";
     public const string GrantSendAs = "grantSendAs";
@@ -29,7 +31,7 @@ public sealed record ExchangeMailboxWrite
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding, ConvertToShared,
+        Read, SetAddresses, SetHidden, SetForwarding, ClearForwarding, ConvertToShared, SetAutoReply,
         GrantFullAccess, RemoveFullAccess, GrantSendAs, RemoveSendAs, GrantSendOnBehalf, RemoveSendOnBehalf
     };
 
@@ -44,6 +46,10 @@ public sealed record ExchangeMailboxWrite
     /// <summary>Whose mailbox <see cref="ForwardTo"/> must be an address of, by Microsoft Entra object id. Null when the command does not say.</summary>
     public string? ForwardToId { get; private init; }
     public bool? KeepCopy { get; private init; }
+    /// <summary>The automatic reply to people inside the organisation, as plain text.</summary>
+    public string? InternalReply { get; private init; }
+    /// <summary>The automatic reply to everybody else, as plain text.</summary>
+    public string? ExternalReply { get; private init; }
     /// <summary>The other account, by its Microsoft Entra object id.</summary>
     public string? TrusteeId { get; private init; }
 
@@ -53,6 +59,23 @@ public sealed record ExchangeMailboxWrite
     public static ExchangeMailboxWrite ForwardingOf(string mailboxId, string forwardTo, bool keepCopy, string? forwardToId = null) => new() { Operation = SetForwarding, MailboxId = mailboxId, ForwardTo = forwardTo, KeepCopy = keepCopy, ForwardToId = forwardToId };
     public static ExchangeMailboxWrite NoForwardingOf(string mailboxId) => new() { Operation = ClearForwarding, MailboxId = mailboxId };
     public static ExchangeMailboxWrite SharedOf(string mailboxId) => new() { Operation = ConvertToShared, MailboxId = mailboxId };
+    public static ExchangeMailboxWrite AutoReplyOf(string mailboxId, string internalReply, string externalReply) => new() { Operation = SetAutoReply, MailboxId = mailboxId, InternalReply = internalReply, ExternalReply = externalReply };
+
+    /// <summary>The longest automatic reply this job server sets, in characters of plain text.</summary>
+    public const int MaxReplyLength = 2000;
+
+    /// <summary>
+    /// A reply as Exchange stores it. Exchange reads a reply as HTML, so what a person typed is encoded and its line
+    /// breaks kept: text never becomes markup. Throws <see cref="ArgumentException"/> with a sentence when it is not a reply.
+    /// </summary>
+    public static string ReplyAsHtml(string? text, string which)
+    {
+        var said = (text ?? string.Empty).Replace("\r\n", "\n").Replace('\r', '\n').Trim();
+        if (said.Length == 0) throw new ArgumentException(string.Concat("The automatic reply ", which, " is empty."));
+        if (said.Length > MaxReplyLength) throw new ArgumentException(string.Concat("The automatic reply ", which, " is longer than ", MaxReplyLength, " characters."));
+        if (said.Any(c => char.IsControl(c) && c != '\n' && c != '\t')) throw new ArgumentException(string.Concat("The automatic reply ", which, " holds a character that is not text."));
+        return System.Net.WebUtility.HtmlEncode(said).Replace("\n", "<br>");
+    }
     public static ExchangeMailboxWrite AccessOf(string operation, string mailboxId, string trusteeId) => new() { Operation = operation, MailboxId = mailboxId, TrusteeId = trusteeId };
 }
 
@@ -209,6 +232,10 @@ public sealed class ExchangeOnlineMailboxWriter
                     input["forwardToId"] = target.ToString("D");
                 }
                 break;
+            case ExchangeMailboxWrite.SetAutoReply:
+                input["internalReply"] = ExchangeMailboxWrite.ReplyAsHtml(request.InternalReply, "inside the organisation");
+                input["externalReply"] = ExchangeMailboxWrite.ReplyAsHtml(request.ExternalReply, "outside the organisation");
+                break;
             case ExchangeMailboxWrite.GrantFullAccess or ExchangeMailboxWrite.RemoveFullAccess
                 or ExchangeMailboxWrite.GrantSendAs or ExchangeMailboxWrite.RemoveSendAs
                 or ExchangeMailboxWrite.GrantSendOnBehalf or ExchangeMailboxWrite.RemoveSendOnBehalf:
@@ -361,7 +388,7 @@ try {
     if (-not $cert) { $cert = Get-Item -LiteralPath ('Cert:\CurrentUser\My\' + $thumbprint) -ErrorAction SilentlyContinue }
     if (-not $cert) { throw 'certificate-not-found' }
     Import-Module ExchangeOnlineManagement
-    Connect-ExchangeOnline -AppId ([string]$in.appId) -Organization ([string]$in.organization) -Certificate $cert -ShowBanner:$false -CommandName Get-Mailbox,Set-Mailbox,Add-MailboxPermission,Remove-MailboxPermission,Add-RecipientPermission,Remove-RecipientPermission
+    Connect-ExchangeOnline -AppId ([string]$in.appId) -Organization ([string]$in.organization) -Certificate $cert -ShowBanner:$false -CommandName Get-Mailbox,Set-Mailbox,Set-MailboxAutoReplyConfiguration,Add-MailboxPermission,Remove-MailboxPermission,Add-RecipientPermission,Remove-RecipientPermission
     $connected = $true
     $before = Get-Mailbox -Identity $mailbox
     if ([string]$before.ExternalDirectoryObjectId -ne $mailbox) { throw 'not-that-mailbox' }
@@ -405,6 +432,7 @@ try {
         'setForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress ([string]$in.forwardTo) -ForwardingAddress $null -DeliverToMailboxAndForward ([bool]$in.keepCopy) -Confirm:$false }
         'clearForwarding' { $begun = $true; Set-Mailbox -Identity $mailbox -ForwardingSmtpAddress $null -ForwardingAddress $null -DeliverToMailboxAndForward $false -Confirm:$false }
         'convertToShared' { if ([string]$before.RecipientTypeDetails -ne 'SharedMailbox') { $begun = $true; Set-Mailbox -Identity $mailbox -Type Shared -Confirm:$false } }
+        'setAutoReply' { $begun = $true; Set-MailboxAutoReplyConfiguration -Identity $mailbox -AutoReplyState Enabled -InternalMessage ([string]$in.internalReply) -ExternalMessage ([string]$in.externalReply) -ExternalAudience All -Confirm:$false }
         'grantFullAccess' { $begun = $true; Add-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false | Out-Null }
         'removeFullAccess' { $begun = $true; Remove-MailboxPermission -Identity $mailbox -User $trustee -AccessRights FullAccess -InheritanceType All -Confirm:$false }
         'grantSendAs' { $begun = $true; Add-RecipientPermission -Identity $mailbox -Trustee $trustee -AccessRights SendAs -Confirm:$false | Out-Null }

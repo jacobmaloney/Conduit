@@ -25,6 +25,10 @@ public sealed class ApplyExchangeWritePayload
     /// </summary>
     [JsonPropertyName("forwardToObjectGuid")] public string? ForwardToObjectGuid { get; set; }
     [JsonPropertyName("keepCopy")] public bool? KeepCopy { get; set; }
+    /// <summary>SetAutoReply: the reply to people inside the organisation, as plain text.</summary>
+    [JsonPropertyName("internalReply")] public string? InternalReply { get; set; }
+    /// <summary>SetAutoReply: the reply to everybody else, as plain text. The same as inside when the command does not say.</summary>
+    [JsonPropertyName("externalReply")] public string? ExternalReply { get; set; }
     /// <summary>FullAccess, SendAs or SendOnBehalf.</summary>
     [JsonPropertyName("accessKind")] public string? AccessKind { get; set; }
     /// <summary>The other account, by its Microsoft Entra object id.</summary>
@@ -47,12 +51,14 @@ public static class ExchangeWriteGate
     public const string ClearForwarding = "ClearForwarding";
     /// <summary>MAILBOX-TO-SHARED-01: under the first switch, as hiding is. It hands the mailbox's mail to nobody.</summary>
     public const string ConvertToShared = "ConvertToShared";
+    /// <summary>AUTO-REPLY-01: under the first switch, as hiding is. It answers mail; it hands the mailbox's mail to nobody.</summary>
+    public const string SetAutoReply = "SetAutoReply";
     public const string GrantAccess = "GrantAccess";
     public const string RemoveAccess = "RemoveAccess";
 
     public static readonly IReadOnlyList<string> Operations = new[]
     {
-        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess, ConvertToShared
+        AddAddress, RemoveAddress, SetPrimaryAddress, SetHiddenFromAddressLists, SetForwarding, ClearForwarding, GrantAccess, RemoveAccess, ConvertToShared, SetAutoReply
     };
 
     public static readonly IReadOnlyList<string> AccessKinds = new[] { "FullAccess", "SendAs", "SendOnBehalf" };
@@ -144,6 +150,8 @@ public static class ExchangeWriteGate
         SetForwarding => string.Concat("to ", p.ForwardTo, p.ForwardToObjectGuid is null ? "" : string.Concat(" of ", p.ForwardToObjectGuid), p.KeepCopy == false ? ", no copy kept" : ", copy kept"),
         GrantAccess or RemoveAccess => string.Concat(p.AccessKind, " for ", p.TrusteeObjectGuid),
         ConvertToShared => "to a shared mailbox",
+        // The words of a reply are not written to the audit line: they can name people.
+        SetAutoReply => string.Concat("an automatic reply of ", p.InternalReply?.Length ?? 0, " characters inside, ", p.ExternalReply?.Length ?? 0, " outside"),
         _ => "-"
     };
 
@@ -207,6 +215,15 @@ public static class ExchangeWriteGate
                 if (!Guid.TryParse(p.ForwardToObjectGuid, out var target)) return (null, Refused("the account mail is forwarded to is not named by its Microsoft Entra object id."));
                 if (target == mailbox) return (null, Refused("a mailbox is not forwarded to itself."));
                 p.ForwardToObjectGuid = target.ToString("D");
+                break;
+            case SetAutoReply:
+                p.ExternalReply = string.IsNullOrWhiteSpace(p.ExternalReply) ? p.InternalReply : p.ExternalReply;
+                try
+                {
+                    ExchangeMailboxWrite.ReplyAsHtml(p.InternalReply, "inside the organisation");
+                    ExchangeMailboxWrite.ReplyAsHtml(p.ExternalReply, "outside the organisation");
+                }
+                catch (ArgumentException ex) { return (null, Refused(char.ToLowerInvariant(ex.Message[0]) + ex.Message[1..])); }
                 break;
             case GrantAccess or RemoveAccess:
                 if (p.AccessKind is null || !AccessKinds.Contains(p.AccessKind)) return (null, Refused("the kind of access is not one of full access, send as, send on behalf."));
@@ -498,6 +515,7 @@ public sealed class ExchangeAgentWriteExecutor
                     ExchangeWriteGate.SetForwarding => ExchangeMailboxWrite.ForwardingOf(mailbox, payload.ForwardTo!, payload.KeepCopy ?? true, payload.ForwardToObjectGuid),
                     ExchangeWriteGate.ClearForwarding => ExchangeMailboxWrite.NoForwardingOf(mailbox),
                     ExchangeWriteGate.ConvertToShared => ExchangeMailboxWrite.SharedOf(mailbox),
+                    ExchangeWriteGate.SetAutoReply => ExchangeMailboxWrite.AutoReplyOf(mailbox, payload.InternalReply!, payload.ExternalReply!),
                     _ => ExchangeMailboxWrite.AccessOf(ExchangeWriteGate.ScriptOperationFor(op, payload.AccessKind!), mailbox, payload.TrusteeObjectGuid!)
                 };
                 sent = true;

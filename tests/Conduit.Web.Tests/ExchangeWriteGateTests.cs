@@ -22,7 +22,8 @@ public class ExchangeWriteGateTests
     private const string Holder = "aaaaaaaa-0000-0000-0000-000000000002";
 
     private static string Payload(string operation, string? mailbox = Mailbox, string? connection = "Exchange Online", int schema = 1,
-        string? address = null, bool? hidden = null, string? forwardTo = null, bool? keepCopy = null, string? accessKind = null, string? trustee = null, string? forwardToId = null)
+        string? address = null, bool? hidden = null, string? forwardTo = null, bool? keepCopy = null, string? accessKind = null, string? trustee = null, string? forwardToId = null,
+        string? internalReply = null, string? externalReply = null)
     {
         var d = new Dictionary<string, object?> { ["schemaVersion"] = schema, ["operation"] = operation };
         if (connection != null) d["sourceConnectionName"] = connection;
@@ -34,15 +35,17 @@ public class ExchangeWriteGateTests
         if (accessKind != null) d["accessKind"] = accessKind;
         if (trustee != null) d["trusteeObjectGuid"] = trustee;
         if (forwardToId != null) d["forwardToObjectGuid"] = forwardToId;
+        if (internalReply != null) d["internalReply"] = internalReply;
+        if (externalReply != null) d["externalReply"] = externalReply;
         return JsonSerializer.Serialize(d);
     }
 
     [Fact]
-    public void Nine_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
+    public void Ten_changes_can_be_asked_for_and_three_of_them_need_the_second_switch()
     {
         Assert.Equal(new[]
         {
-            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess", "ConvertToShared"
+            "AddAddress", "RemoveAddress", "SetPrimaryAddress", "SetHiddenFromAddressLists", "SetForwarding", "ClearForwarding", "GrantAccess", "RemoveAccess", "ConvertToShared", "SetAutoReply"
         }, ExchangeWriteGate.Operations);
         Assert.Equal(new[] { "GrantAccess", "RemoveAccess" }, ExchangeWriteGate.Operations.Where(ExchangeWriteGate.IsAccess));
         // Setting a forward hands a mailbox's mail to somebody, as a grant does. Clearing one does not.
@@ -197,6 +200,16 @@ public class ExchangeWriteGateTests
         // MAILBOX-TO-SHARED-01: converting hands the mail to nobody, so the first switch is enough; and it is refused with it off.
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ConvertToShared")).Payload);
         Assert.Equal(ExchangeWriteGate.SwitchedOff, ExchangeWriteGate.Admit(false, true, Payload("ConvertToShared")).Refusal);
+        // AUTO-REPLY-01: an automatic reply answers mail and hands it to nobody, so the first switch is enough.
+        var reply = ExchangeWriteGate.Admit(true, false, Payload("SetAutoReply", internalReply: "Mary Jones has left. Write to the office."));
+        Assert.Equal(("Mary Jones has left. Write to the office.", "Mary Jones has left. Write to the office."), (reply.Payload!.InternalReply, reply.Payload.ExternalReply));   // outside says the same when the command does not
+        Assert.Equal("Write to us.", ExchangeWriteGate.Admit(true, false, Payload("SetAutoReply", internalReply: "Gone.", externalReply: "Write to us.")).Payload!.ExternalReply);
+        Assert.Equal(ExchangeWriteGate.SwitchedOff, ExchangeWriteGate.Admit(false, true, Payload("SetAutoReply", internalReply: "Gone.")).Refusal);
+        Assert.Equal(ExchangeWriteGate.Refused("the automatic reply inside the organisation is empty."), ExchangeWriteGate.Admit(true, true, Payload("SetAutoReply")).Refusal);
+        Assert.Equal(ExchangeWriteGate.Refused("the automatic reply inside the organisation is longer than 2000 characters."),
+            ExchangeWriteGate.Admit(true, true, Payload("SetAutoReply", internalReply: new string('a', 2001))).Refusal);
+        // The audit line says how long the replies are, never their words.
+        Assert.Equal("an automatic reply of 5 characters inside, 12 outside", ExchangeWriteGate.AuditDetail(ExchangeWriteGate.Parse(Payload("SetAutoReply", internalReply: "Gone.", externalReply: "Write to us.")).Payload!));
         Assert.NotNull(ExchangeWriteGate.Admit(true, false, Payload("ClearForwarding")).Payload);
     }
 
