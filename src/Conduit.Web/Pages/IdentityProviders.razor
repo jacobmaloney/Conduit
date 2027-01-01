@@ -97,17 +97,7 @@
                     <p class="icb-editor-subtitle mb-0">Test GETs the provider's /.well-known/openid-configuration.</p>
                 </div>
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <button type="button" class="ic-btn ic-btn-ghost" @onclick="TestConnection" disabled="@(saving || testInFlight)">
-                        @if (testInFlight)
-                        {
-                            <i class="fas fa-spinner fa-spin me-1" aria-hidden="true"></i>
-                        }
-                        else
-                        {
-                            <i class="oi oi-pulse me-1" aria-hidden="true"></i>
-                        }
-                        Test Connection
-                    </button>
+                    <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost" Icon="oi oi-pulse me-1" Busy="@(testInFlight)" Disabled="@(saving || testInFlight)" OnClick="TestConnection">Test Connection</BrandBusyButton>
                     <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseModal">Cancel</button>
                     <button type="button" class="ic-btn ic-btn-primary" @onclick="Save" disabled="@saving">Save</button>
                 </div>

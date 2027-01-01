@@ -835,18 +835,7 @@
                         </div>
                         <div class="ic-card-body">
                             <div class="icb-form-actions icb-form-actions-stack">
-                                <button type="button" class="ic-btn ic-btn-ghost" @onclick="TestDatabaseConnection" disabled="@testingConnection">
-                                    @if (testingConnection)
-                                    {
-                                        <i class="fas fa-spinner fa-spin me-2" aria-hidden="true"></i>
-                                        <span>Testing...</span>
-                                    }
-                                    else
-                                    {
-                                        <i class="oi oi-pulse me-2" aria-hidden="true"></i>
-                                        <span>Test Database Connection</span>
-                                    }
-                                </button>
+                                <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost" Icon="oi oi-pulse me-2" Busy="@(testingConnection)" BusyText="Testing..." Disabled="@testingConnection" OnClick="TestDatabaseConnection">Test Database Connection</BrandBusyButton>
                                 <button type="button" class="ic-btn ic-btn-ghost" @onclick="ExportConfiguration">
                                     <i class="oi oi-data-transfer-download" aria-hidden="true"></i> Export Configuration
                                 </button>

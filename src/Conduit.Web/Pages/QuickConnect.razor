@@ -239,13 +239,7 @@ Invoke-RestMethod -Uri "@baseUrl@ScimPath()/Users" -Headers $headers -Method Pos
 
                     <div class="icb-form-input-group mb-3">
                         <input type="text" class="icb-form-input" @bind="testToken" placeholder="Enter your API token" aria-label="API token" />
-                        <button type="button" class="ic-btn ic-btn-primary" @onclick="TestConnection" disabled="@testing">
-                            @if (testing)
-                            {
-                                <i class="fas fa-spinner fa-spin me-2" aria-hidden="true"></i>
-                            }
-                            Test Connection
-                        </button>
+                        <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(testing)" Disabled="@testing" OnClick="TestConnection">Test Connection</BrandBusyButton>
                     </div>
 
                     @if (!string.IsNullOrEmpty(testResult))

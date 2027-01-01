@@ -39,17 +39,7 @@
                Subtitle="Directory and target systems Conduit syncs identities to and from.">
         <PrimaryAction>
             <a class="icb-list-action" href="source-catalog">All hosts and source data</a>
-            <button type="button" class="ic-btn ic-btn-ghost" @onclick="SeedDemo" disabled="@(seeding || DestructiveWorkInFlight)">
-                @if (seeding)
-                {
-                    <span class="spinner-border spinner-border-sm" role="status"></span>
-                }
-                else
-                {
-                    <i class="fas fa-download" aria-hidden="true"></i>
-                }
-                <span>Seed Demo Data</span>
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost" Icon="fas fa-download" Busy="@(seeding)" Disabled="@(seeding || DestructiveWorkInFlight)" OnClick="SeedDemo"><span>Seed Demo Data</span></BrandBusyButton>
             <button type="button" class="ic-btn ic-btn-primary" @onclick="ShowCreateModal" disabled="@DestructiveWorkInFlight">
                 <i class="fas fa-plus" aria-hidden="true"></i> New Connection
             </button>
@@ -150,17 +140,7 @@
                 <div class="icb-table-actions">
                     @if (HasAdapter(s.SystemType))
                     {
-                        <button type="button" class="icb-list-action icb-list-action-primary" @onclick="() => TestCardConnectionAsync(s)" disabled="@(cardTestBusyId == s.TenantId || DestructiveWorkInFlight)" title="Test Connection — attempts a real bind with this connection's stored credentials, if any are stored">
-                            @if (cardTestBusyId == s.TenantId)
-                            {
-                                <span class="spinner-border spinner-border-sm" role="status"></span>
-                            }
-                            else
-                            {
-                                <i class="fas fa-bolt" aria-hidden="true"></i>
-                            }
-                            <span>Test</span>
-                        </button>
+                        <BrandBusyButton Type="button" Class="icb-list-action icb-list-action-primary" Icon="fas fa-bolt" Busy="@(cardTestBusyId == s.TenantId)" Disabled="@(cardTestBusyId == s.TenantId || DestructiveWorkInFlight)" Title="Test Connection — attempts a real bind with this connection's stored credentials, if any are stored" OnClick="@(() => TestCardConnectionAsync(s))"><span>Test</span></BrandBusyButton>
                     }
                     <button type="button" class="icb-list-action" disabled="@(browseReason != null || DestructiveWorkInFlight)" aria-describedby="@($"browse-reason-{s.TenantId}")" @onclick="() => sourceBrowse = new(s.TenantId)">Browse data</button>
                     <button type="button" class="icb-list-action" @onclick="() => EditSystem(s.TenantId)" disabled="@DestructiveWorkInFlight" title="Edit connection"><i class="fas fa-edit" aria-hidden="true"></i> Edit</button>
@@ -384,14 +364,7 @@
                     }
                     else
                     {
-                        <button type="button" class="ic-btn ic-btn-primary" @onclick="Save" disabled="@(saving || !CanSaveForm)"
-                                title="@SaveBlockedReason">
-                            @if (saving)
-                            {
-                                <span class="spinner-border spinner-border-sm me-2" role="status"></span>
-                            }
-                            @(editingId.HasValue ? "Save changes" : "Connect")
-                        </button>
+                        <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(saving)" Disabled="@(saving || !CanSaveForm)" Title="@SaveBlockedReason" OnClick="Save">@(editingId.HasValue ? "Save changes" : "Connect")</BrandBusyButton>
                     }
                 </div>
             </div>
@@ -955,18 +928,7 @@
                             {
                                 <p class="mb-2">Test the connection before you @(editingId.HasValue ? "save" : "connect").</p>
                             }
-                            <button class="ic-btn ic-btn-ghost ic-btn-sm" type="button" @onclick="TestFormConnectionAsync" disabled="@formTesting">
-                                @if (formTesting)
-                                {
-                                    <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                                    <span>Testing…</span>
-                                }
-                                else
-                                {
-                                    <i class="oi oi-pulse" aria-hidden="true"></i>
-                                    <span class="ms-1">@(formTestSuccess || formTestMessage is not null ? "Test again" : "Test Connection")</span>
-                                }
-                            </button>
+                            <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost ic-btn-sm" Icon="oi oi-pulse" Busy="@(formTesting)" BusyText="Testing…" Disabled="@formTesting" OnClick="TestFormConnectionAsync"><span class="ms-1">@(formTestSuccess || formTestMessage is not null ? "Test again" : "Test Connection")</span></BrandBusyButton>
                         </div>
                     </div>
                     @if (formTestSuccess && formTestMessage is not null)
@@ -1019,19 +981,7 @@
                             <p class="mb-@(autoRegSuccess ? "0" : "2")">@autoRegStatus</p>
                             @if (!autoRegSuccess)
                             {
-                                <button class="ic-btn ic-btn-ghost ic-btn-sm" type="button"
-                                        @onclick="RetryAutoRegisterAsync" disabled="@autoRegInProgress">
-                                    @if (autoRegInProgress)
-                                    {
-                                        <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                                        <span>Retrying…</span>
-                                    }
-                                    else
-                                    {
-                                        <i class="oi oi-loop-circular" aria-hidden="true"></i>
-                                        <span class="ms-1">Retry registration</span>
-                                    }
-                                </button>
+                                <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost ic-btn-sm" Icon="oi oi-loop-circular" Busy="@(autoRegInProgress)" BusyText="Retrying…" Disabled="@autoRegInProgress" OnClick="RetryAutoRegisterAsync"><span class="ms-1">Retry registration</span></BrandBusyButton>
                             }
                         </div>
                     </div>
@@ -1316,13 +1266,7 @@
                     <p class="icb-editor-subtitle mb-0">Save &amp; Test writes the credential, then binds with it.</p>
                 </div>
                 <div class="d-flex align-items-center flex-wrap gap-2">
-                    <button type="button" class="ic-btn ic-btn-primary" @onclick="TestCredentialsAsync" disabled="@credBusy">
-                        @if (credBusy)
-                        {
-                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                        }
-                        Save &amp; Test
-                    </button>
+                    <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(credBusy)" Disabled="@credBusy" OnClick="TestCredentialsAsync">Save &amp; Test</BrandBusyButton>
                     <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseCredentialsModal" disabled="@credBusy">Close</button>
                 </div>
             </div>
@@ -1693,19 +1637,7 @@
                 </div>
                 <div class="d-flex align-items-center flex-wrap gap-2">
                     <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseQuickSyncModal" disabled="@quickSyncInProgress">Cancel</button>
-                    <button type="button" class="ic-btn ic-btn-primary" @onclick="ConfirmQuickSync"
-                            disabled="@(quickSyncInProgress || (!quickSyncIncludeUser && !quickSyncIncludeGroup))">
-                        @if (quickSyncInProgress)
-                        {
-                            <span class="spinner-border spinner-border-sm me-1" role="status"></span>
-                            <span>Setting up…</span>
-                        }
-                        else
-                        {
-                            <i class="oi oi-data-transfer-download" aria-hidden="true"></i>
-                            <span class="ms-1">Create + Run Now</span>
-                        }
-                    </button>
+                    <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Icon="oi oi-data-transfer-download" Busy="@(quickSyncInProgress)" BusyText="Setting up…" Disabled="@(quickSyncInProgress || (!quickSyncIncludeUser && !quickSyncIncludeGroup))" OnClick="ConfirmQuickSync"><span class="ms-1">Create + Run Now</span></BrandBusyButton>
                 </div>
             </div>
         </HeaderContent>

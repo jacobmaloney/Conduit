@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @using Microsoft.Extensions.Configuration
 @using Conduit.Web.Services
+@using IdentityCenter.Brand.Components.Layout
 @inject SetupService SetupService
 @inject IConfiguration Configuration
 @inject NavigationManager Navigation
@@ -125,20 +126,8 @@
                     </div>
 
                     <div class="icb-form-actions">
-                        <button type="button" class="ic-btn ic-btn-ghost" @onclick="TestConnection" disabled="@(testingConnection || preparing)">
-                            @if (testingConnection)
-                            {
-                                <i class="fas fa-spinner fa-spin me-2" aria-hidden="true"></i>
-                            }
-                            Test Connection
-                        </button>
-                        <button type="button" class="ic-btn ic-btn-primary" @onclick="PrepareDatabase" disabled="@(!CanPrepare())">
-                            @if (preparing)
-                            {
-                                <i class="fas fa-spinner fa-spin me-2" aria-hidden="true"></i>
-                            }
-                            Create and prepare database
-                        </button>
+                        <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost" Busy="@(testingConnection)" Disabled="@(testingConnection || preparing)" OnClick="TestConnection">Test Connection</BrandBusyButton>
+                        <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(preparing)" Disabled="@(!CanPrepare())" OnClick="PrepareDatabase">Create and prepare database</BrandBusyButton>
                     </div>
 
                     @if (prepared != null)

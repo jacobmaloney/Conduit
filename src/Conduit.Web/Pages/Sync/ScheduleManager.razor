@@ -97,23 +97,11 @@
                 <div class="icb-table-actions">
                     @if (p.IsEnabled && !p.IsRunning && !CancellationRegistry.IsRunningHere(p.Id))
                     {
-                        <button type="button" class="icb-list-action" @onclick="() => RunNow(p)" disabled="@(busyId is not null)">
-                            @if (runningRowId == p.Id)
-                            {
-                                <span class="spinner-border spinner-border-sm"></span>
-                            }
-                            else
-                            {
-                                <i class="fas fa-play"></i>
-                            }
-                            Run
-                        </button>
+                        <BrandBusyButton Type="button" Class="icb-list-action" Icon="fas fa-play" Busy="@(runningRowId == p.Id)" Disabled="@(busyId is not null)" OnClick="@(() => RunNow(p))">Run</BrandBusyButton>
                     }
                     else if (p.IsRunning || CancellationRegistry.IsRunningHere(p.Id))
                     {
-                        <button type="button" class="icb-list-action" disabled>
-                            <i class="fas fa-spinner fa-spin"></i> Running…
-                        </button>
+                        <BrandBusyButton Type="button" Class="icb-list-action" Busy="true">Running…</BrandBusyButton>
                     }
                     <button type="button" class="icb-list-action" @onclick="() => OpenEdit(p)" disabled="@(busyId == p.Id)">
                         <i class="fas fa-clock"></i> Edit
@@ -159,13 +147,7 @@
         </ChildContent>
         <FooterContent>
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseAssign" disabled="@assignSaving">Cancel</button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="SaveAssignment" disabled="@assignSaving">
-                @if (assignSaving)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                Assign schedule
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(assignSaving)" Disabled="@assignSaving" OnClick="SaveAssignment">Assign schedule</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -200,13 +182,7 @@
         </ChildContent>
         <FooterContent>
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseEdit" disabled="@editSaving">Cancel</button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="SaveSchedule" disabled="@editSaving">
-                @if (editSaving)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                Save Schedule
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(editSaving)" Disabled="@editSaving" OnClick="SaveSchedule">Save Schedule</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }

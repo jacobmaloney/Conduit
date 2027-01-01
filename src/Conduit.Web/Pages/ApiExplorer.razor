@@ -54,11 +54,7 @@
                     </div>
                 </div>
                 <div class="col-md-3 d-flex align-items-end">
-                    <button type="button" class="ic-btn ic-btn-primary w-100 justify-content-center" @onclick="TestConnection"
-                            disabled="@(testing || string.IsNullOrEmpty(selectedSlug) || string.IsNullOrEmpty(apiToken))">
-                        @if (testing) { <i class="fas fa-spinner fa-spin" aria-hidden="true"></i> }
-                        @(testing ? "Testing..." : "Test Connection")
-                    </button>
+                    <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary w-100 justify-content-center" Busy="@(testing)" Disabled="@(testing || string.IsNullOrEmpty(selectedSlug) || string.IsNullOrEmpty(apiToken))" OnClick="TestConnection">@(testing ? "Testing..." : "Test Connection")</BrandBusyButton>
                 </div>
             </div>
 

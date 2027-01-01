@@ -381,19 +381,7 @@
                 <button type="button" class="ic-btn ic-btn-ghost" @onclick="AutoGenBack" disabled="@autoGenInProgress">
                     <i class="fas fa-arrow-left-long me-1"></i>Back
                 </button>
-                <button type="button" class="ic-btn icb-btn-success"
-                        @onclick="GenerateAutoSyncProject"
-                        disabled="@(autoGenSourceId == Guid.Empty || autoGenSinkId == Guid.Empty || AutoGenIsSelfSync || autoGenInProgress)">
-                    @if (autoGenInProgress)
-                    {
-                        <span class="spinner-border spinner-border-sm me-1"></span>
-                    }
-                    else
-                    {
-                        <i class="fas fa-magic me-1"></i>
-                    }
-                    Create Sync Project
-                </button>
+                <BrandBusyButton Type="button" Class="ic-btn icb-btn-success" Icon="fas fa-magic me-1" Busy="@(autoGenInProgress)" Disabled="@(autoGenSourceId == Guid.Empty || autoGenSinkId == Guid.Empty || AutoGenIsSelfSync || autoGenInProgress)" OnClick="GenerateAutoSyncProject">Create Sync Project</BrandBusyButton>
             }
         </FooterContent>
     </BrandModal>
@@ -554,19 +542,7 @@
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseBlueprintModal">Cancel</button>
             @if (selectedBlueprint is not null)
             {
-                <button type="button" class="ic-btn icb-btn-success"
-                        @onclick="CreateFromBlueprint"
-                        disabled="@(blueprintSourceId == Guid.Empty || blueprintSinkId == Guid.Empty || blueprintInProgress)">
-                    @if (blueprintInProgress)
-                    {
-                        <span class="spinner-border spinner-border-sm me-1"></span>
-                    }
-                    else
-                    {
-                        <i class="fas fa-layer-group me-1"></i>
-                    }
-                    Create
-                </button>
+                <BrandBusyButton Type="button" Class="ic-btn icb-btn-success" Icon="fas fa-layer-group me-1" Busy="@(blueprintInProgress)" Disabled="@(blueprintSourceId == Guid.Empty || blueprintSinkId == Guid.Empty || blueprintInProgress)" OnClick="CreateFromBlueprint">Create</BrandBusyButton>
             }
         </FooterContent>
     </BrandModal>
@@ -605,17 +581,7 @@
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseRunConfirmModal" disabled="@runNowInProgress">
                 <i class="fas fa-times me-1"></i>Cancel
             </button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="RunNowConfirmed" disabled="@runNowInProgress">
-                @if (runNowInProgress)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                else
-                {
-                    <i class="fas fa-play me-1"></i>
-                }
-                Run Now
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Icon="fas fa-play me-1" Busy="@(runNowInProgress)" Disabled="@runNowInProgress" OnClick="RunNowConfirmed">Run Now</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -644,17 +610,7 @@
         </ChildContent>
         <FooterContent>
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseFullSyncConfirmModal" disabled="@fullSyncInProgress">Cancel</button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="FullSyncConfirmed" disabled="@fullSyncInProgress">
-                @if (fullSyncInProgress)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                else
-                {
-                    <i class="fas fa-arrows-rotate me-1"></i>
-                }
-                Run Full Sync
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Icon="fas fa-arrows-rotate me-1" Busy="@(fullSyncInProgress)" Disabled="@fullSyncInProgress" OnClick="FullSyncConfirmed">Run Full Sync</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -685,29 +641,9 @@
             </button>
             @if (stopForceReleaseOffered)
             {
-                <button type="button" class="ic-btn icb-btn-caution" @onclick="ForceReleaseConfirmed" disabled="@stopInProgress">
-                    @if (stopInProgress)
-                    {
-                        <span class="spinner-border spinner-border-sm me-1"></span>
-                    }
-                    else
-                    {
-                        <i class="fas fa-unlock me-1"></i>
-                    }
-                    Recover completed run
-                </button>
+                <BrandBusyButton Type="button" Class="ic-btn icb-btn-caution" Icon="fas fa-unlock me-1" Busy="@(stopInProgress)" Disabled="@stopInProgress" OnClick="ForceReleaseConfirmed">Recover completed run</BrandBusyButton>
             }
-            <button type="button" class="ic-btn ic-btn-danger" @onclick="StopSyncConfirmed" disabled="@stopInProgress">
-                @if (stopInProgress)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                else
-                {
-                    <i class="fas fa-stop me-1"></i>
-                }
-                Stop Sync
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-danger" Icon="fas fa-stop me-1" Busy="@(stopInProgress)" Disabled="@stopInProgress" OnClick="StopSyncConfirmed">Stop Sync</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -739,18 +675,7 @@
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseCopyTemplateModal" disabled="@copyInProgress">
                 <i class="fas fa-times me-1"></i>Cancel
             </button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="CopyTemplateConfirmed"
-                    disabled="@(string.IsNullOrWhiteSpace(copyName) || copyInProgress)">
-                @if (copyInProgress)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                else
-                {
-                    <i class="fas fa-copy me-1"></i>
-                }
-                Create Copy
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Icon="fas fa-copy me-1" Busy="@(copyInProgress)" Disabled="@(string.IsNullOrWhiteSpace(copyName) || copyInProgress)" OnClick="CopyTemplateConfirmed">Create Copy</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -789,19 +714,7 @@
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseDeleteModal" disabled="@deleteInProgress">
                 <i class="fas fa-times me-1"></i>Cancel
             </button>
-            <button type="button" class="ic-btn ic-btn-danger"
-                    @onclick="DeleteConfirmed"
-                    disabled="@(deleteConfirmText != "DELETE" || deleteInProgress)">
-                @if (deleteInProgress)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                else
-                {
-                    <i class="fas fa-trash me-1"></i>
-                }
-                Permanently Delete
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-danger" Icon="fas fa-trash me-1" Busy="@(deleteInProgress)" Disabled="@(deleteConfirmText != "DELETE" || deleteInProgress)" OnClick="DeleteConfirmed">Permanently Delete</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -816,13 +729,7 @@
         </ChildContent>
         <FooterContent>
             <button type="button" class="ic-btn ic-btn-ghost" @onclick="CloseScheduleModal" disabled="@scheduleSaving">Cancel</button>
-            <button type="button" class="ic-btn ic-btn-primary" @onclick="SaveSchedule" disabled="@scheduleSaving">
-                @if (scheduleSaving)
-                {
-                    <span class="spinner-border spinner-border-sm me-1"></span>
-                }
-                Save Schedule
-            </button>
+            <BrandBusyButton Type="button" Class="ic-btn ic-btn-primary" Busy="@(scheduleSaving)" Disabled="@scheduleSaving" OnClick="SaveSchedule">Save Schedule</BrandBusyButton>
         </FooterContent>
     </BrandModal>
 }
@@ -1895,17 +1802,7 @@
                 }
                 else
                 {
-                    <button class="ic-btn icb-btn-success" @onclick="SaveForm" disabled="@saving">
-                        @if (saving)
-                        {
-                            <span class="spinner-border spinner-border-sm me-1"></span>
-                        }
-                        else
-                        {
-                            <i class="fas fa-check me-1"></i>
-                        }
-                        Create Project
-                    </button>
+                    <BrandBusyButton Class="ic-btn icb-btn-success" Icon="fas fa-check me-1" Busy="@(saving)" Disabled="@saving" OnClick="SaveForm">Create Project</BrandBusyButton>
                 }
             }
             else
@@ -1915,17 +1812,7 @@
                 </button>
                 @* IC-parity GREEN Save: .btn-center-gradient reads the center-theme-system
                    tokens (emerald→teal), exactly as IdentityCenter's SyncProjectWizard. *@
-                <button class="ic-btn ic-btn-primary ic-btn-lg btn-center-gradient" @onclick="SaveForm" disabled="@saving">
-                    @if (saving)
-                    {
-                        <span class="spinner-border spinner-border-sm me-2"></span>
-                    }
-                    else
-                    {
-                        <i class="fas fa-save me-2"></i>
-                    }
-                    Save Changes
-                </button>
+                <BrandBusyButton Class="ic-btn ic-btn-primary ic-btn-lg btn-center-gradient" Icon="fas fa-save me-2" Busy="@(saving)" Disabled="@saving" OnClick="SaveForm">Save Changes</BrandBusyButton>
             }
         </FooterContent>
     </BrandModal>
@@ -2270,7 +2157,7 @@
                             @if (_icTagStatus == IcTagFetchStatus.Loading)
                             {
                                 <div class="step-tag-state">
-                                    <i class="fas fa-circle-notch fa-spin"></i>
+                                    <BrandLoading Inline="true" ShowText="false" Text="Checking IdentityCenter for its tag list" />
                                     <div class="step-tag-state-body">
                                         <strong>Checking IdentityCenter for its tag list…</strong>
                                         <div>Tags already saved on this step are kept and still apply when the project runs.</div>

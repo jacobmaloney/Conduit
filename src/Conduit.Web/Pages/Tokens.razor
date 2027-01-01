@@ -55,10 +55,7 @@
 
     @if (loading)
     {
-        <div class="text-center py-5" role="status">
-            <i class="fas fa-spinner fa-spin fa-2x" aria-hidden="true"></i>
-            <span class="visually-hidden">Loading...</span>
-        </div>
+        <BrandLoading />
     }
     else if (!tokens.Any())
     {
@@ -258,18 +255,7 @@
                             <hr class="icb-form-divider" />
 
                             <div class="d-flex align-items-center gap-2 mb-2">
-                                <button class="ic-btn ic-btn-ghost ic-btn-sm" type="button" @onclick="TestNewToken" disabled="@testInFlight">
-                                    @if (testInFlight)
-                                    {
-                                        <i class="fas fa-spinner fa-spin me-1" aria-hidden="true"></i>
-                                        <span>Testing…</span>
-                                    }
-                                    else
-                                    {
-                                        <i class="oi oi-pulse" aria-hidden="true"></i>
-                                        <span>Test this token now</span>
-                                    }
-                                </button>
+                                <BrandBusyButton Type="button" Class="ic-btn ic-btn-ghost ic-btn-sm" Icon="oi oi-pulse" Busy="@(testInFlight)" BusyText="Testing…" Disabled="@testInFlight" OnClick="TestNewToken">Test this token now</BrandBusyButton>
                                 <small class="text-muted">Hits <code>/scim/v2/ServiceProviderConfig</code> with this exact header.</small>
                             </div>
                             @if (!string.IsNullOrEmpty(testResult))
