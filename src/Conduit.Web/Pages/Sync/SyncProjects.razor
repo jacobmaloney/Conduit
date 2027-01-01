@@ -119,7 +119,13 @@
             <td>@TenantName(project.SourceTenantId)</td>
             <td>@TenantName(project.SinkTenantId)</td>
             <td>
-                @if (project.IsRunning)
+                @if (CancellationRegistry.NoOwnerHere(project, DateTime.UtcNow))
+                {
+                    @* RUN-NO-OWNER-SHOWN-01 *@
+                    <BrandBadge Text="No process is running it" Tone="BrandBadgeTone.Warning" Icon="fas fa-plug-circle-xmark" Soft="true" />
+                    <div class="icb-table-note">Marked running since @(project.LastRunAt?.ToString("yyyy-MM-dd HH:mm")) UTC. <a href="@($"sync-history/{project.LastRunId}")">Review the run</a></div>
+                }
+                else if (project.IsRunning)
                 {
                     <BrandBadge Text="Running" Tone="BrandBadgeTone.Info" Icon="fas fa-spinner fa-spin" Soft="true" />
                 }

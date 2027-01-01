@@ -84,6 +84,10 @@
                 {
                     <BrandBadge Text="Disabled" Tone="BrandBadgeTone.Neutral" Soft="true" />
                 }
+                else if (CancellationRegistry.NoOwnerHere(p, DateTime.UtcNow))
+                {
+                    <BrandBadge Text="No process is running it" Tone="BrandBadgeTone.Warning" Icon="fas fa-plug-circle-xmark" Soft="true" />
+                }
                 else if (p.IsRunning || CancellationRegistry.IsRunningHere(p.Id))
                 {
                     <BrandBadge Text="Running" Tone="BrandBadgeTone.Info" Icon="fas fa-spinner fa-spin" Soft="true" />
@@ -98,6 +102,13 @@
                     @if (p.IsEnabled && !p.IsRunning && !CancellationRegistry.IsRunningHere(p.Id))
                     {
                         <BrandBusyButton Type="button" Class="icb-list-action" Icon="fas fa-play" Busy="@(runningRowId == p.Id)" Disabled="@(busyId is not null)" OnClick="@(() => RunNow(p))">Run</BrandBusyButton>
+                    }
+                    else if (CancellationRegistry.NoOwnerHere(p, DateTime.UtcNow))
+                    {
+                        @* RUN-NO-OWNER-SHOWN-01: a run nothing here is running is not shown as work in progress; its row leads to where it is closed. *@
+                        <a class="icb-list-action" href="@($"sync-history/{p.LastRunId}")" title="Marked running since @(p.LastRunAt?.ToString("yyyy-MM-dd HH:mm")) UTC, but no process here is running it. Open the run to close it.">
+                            <i class="fas fa-flag-checkered" aria-hidden="true"></i> Review run
+                        </a>
                     }
                     else if (p.IsRunning || CancellationRegistry.IsRunningHere(p.Id))
                     {

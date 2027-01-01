@@ -157,6 +157,52 @@ public class SyncRunOwnershipContractTests
         return source[first..last];
     }
 
+    /// <summary>
+    /// RUN-NO-OWNER-SHOWN-01 (2027-01-01): a restart killed an hourly sync and the lists went on showing it as a
+    /// turning "Running" for two days. A project marked running that this process is not running, past the time a
+    /// start takes, is shown as such with the way to its run. It is only shown: nothing is released by it.
+    /// </summary>
+    [Fact]
+    public void A_run_no_process_here_is_running_is_told_apart_from_work_in_progress()
+    {
+        var registry = new Conduit.Sync.Orchestration.SyncCancellationRegistry();
+        var now = new DateTime(2027, 1, 1, 12, 0, 0, DateTimeKind.Utc);
+        var run = Guid.NewGuid();
+        var project = new Conduit.Core.SyncModels.SyncProject { Id = Guid.NewGuid(), IsRunning = true, LastRunId = run, LastRunAt = now.AddDays(-2) };
+
+        Assert.True(registry.NoOwnerHere(project, now));
+
+        project.LastRunAt = now.AddSeconds(-30);                       // just admitted: it may not have registered yet
+        Assert.False(registry.NoOwnerHere(project, now));
+
+        project.LastRunAt = now.AddDays(-2);
+        registry.Register(project.Id, run, CancellationToken.None);    // this process is running it
+        Assert.False(registry.NoOwnerHere(project, now));
+        registry.Unregister(project.Id, run);
+
+        registry.Register(project.Id, Guid.NewGuid(), CancellationToken.None);   // a different run of the project is not this one
+        Assert.True(registry.NoOwnerHere(project, now));
+
+        project.IsRunning = false;
+        Assert.False(registry.NoOwnerHere(project, now));
+    }
+
+    [Fact]
+    public void The_lists_show_an_unowned_run_and_lead_to_it_without_changing_it()
+    {
+        var registry = Read("src/Conduit.Sync/Orchestration/SyncCancellationRegistry.cs");
+        var rule = Between(registry, "public bool NoOwnerHere(", "public bool IsRunningHere(Guid projectId, Guid runId)");
+        Assert.DoesNotContain("Cancel", rule);                          // an observation: it signals nothing
+        foreach (var page in new[] { "src/Conduit.Web/Pages/Sync/ScheduleManager.razor", "src/Conduit.Web/Pages/Sync/SyncProjects.razor" })
+        {
+            var markup = Read(page);
+            Assert.Contains("CancellationRegistry.NoOwnerHere(", markup);
+            Assert.Contains("sync-history/{", markup);                  // the run, where an operator closes it
+            // The unowned case is asked before the running one, or the turning "Running" wins again.
+            Assert.True(markup.IndexOf("NoOwnerHere(", StringComparison.Ordinal) < markup.IndexOf("Text=\"Running\"", StringComparison.Ordinal), page);
+        }
+    }
+
     private static string Read(string relative, [CallerFilePath] string file = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, "../..", relative)));
 }

@@ -64,6 +64,20 @@ public sealed class SyncCancellationRegistry
         catch (ObjectDisposedException) { return false; }
     }
 
+    /// <summary>How long after admission a run may not yet be registered here (it registers once its run row and first log line exist).</summary>
+    public static readonly TimeSpan StartGrace = TimeSpan.FromMinutes(2);
+
+    /// <summary>
+    /// RUN-NO-OWNER-SHOWN-01: the project is marked running, but this process is not running that run and it was
+    /// admitted longer ago than a start takes. An observation for the lists to SHOW, never a reason to change anything:
+    /// another process may own the run, so only an operator closes it (Sync History, "Mark interrupted").
+    /// </summary>
+    public bool NoOwnerHere(SyncProject project, DateTime utcNow) =>
+        project.IsRunning
+        && project.LastRunId is { } runId && runId != Guid.Empty
+        && !IsRunningHere(project.Id, runId)
+        && project.LastRunAt is { } admitted && utcNow - admitted > StartGrace;
+
     public bool IsRunningHere(Guid projectId, Guid runId)
     {
         lock (_gate) return _running.TryGetValue(projectId, out var entry) && entry.RunId == runId;
