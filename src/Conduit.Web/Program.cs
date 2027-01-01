@@ -344,14 +344,26 @@ builder.Services.AddRateLimiter(opts =>
             ctx.HttpContext.Response.Headers["Retry-After"] =
                 ((int)retryAfter.TotalSeconds).ToString();
         }
+        // A person who opened a page is told so in words; a program keeps its JSON.
+        if (Conduit.Web.Security.SignInRateLimit.WantsAPage(ctx.HttpContext.Request))
+        {
+            ctx.HttpContext.Response.ContentType = "text/html; charset=utf-8";
+            await ctx.HttpContext.Response.WriteAsync(Conduit.Web.Security.SignInRateLimit.TooManyRequestsPage, cancellationToken: token);
+            return;
+        }
         ctx.HttpContext.Response.ContentType = "application/json";
         await ctx.HttpContext.Response.WriteAsync(
             "{\"error\":\"rate_limited\",\"detail\":\"Too many requests. Slow down and retry.\"}",
             cancellationToken: token);
     };
 
+    // SIGN-IN-LIMIT-SCOPE-01: this bucket is for sign-in. MapRazorPages() carries it, and the page every Blazor
+    // address falls back to (/_Host) is a Razor page too, so ten page loads a minute sent a signed-in
+    // administrator a 429. The host page signs nobody in: it is left to the general limit below.
     opts.AddPolicy("auth", httpContext =>
-        RateLimitPartition.GetFixedWindowLimiter(
+        Conduit.Web.Security.SignInRateLimit.IsHostPage(httpContext)
+        ? RateLimitPartition.GetNoLimiter("host-page")
+        : RateLimitPartition.GetFixedWindowLimiter(
             partitionKey: httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown",
             factory: _ => new FixedWindowRateLimiterOptions
             {

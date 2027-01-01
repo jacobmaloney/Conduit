@@ -14,6 +14,8 @@
 @* The shell is Brand's: one component for both products' setup wizards (SETUP-02). Steps, eyebrow,
    title and lede are data computed from this page's state; the footer is a template so the submit
    button can sit in the shell's foot while still submitting the EditForm (form="conduit-setup-form"). *@
+<PageTitle>Setup - Conduit</PageTitle>
+
 <BrandWizardShell ProductName="Conduit" Label="Conduit setup steps" Steps="@ShellSteps()"
                   Eyebrow="@ShellEyebrow()" Lede="@ShellLede()"
                   FootTitle="First-run setup"
