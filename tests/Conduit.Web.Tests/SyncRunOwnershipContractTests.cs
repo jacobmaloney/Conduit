@@ -203,6 +203,27 @@ public class SyncRunOwnershipContractTests
         }
     }
 
+    /// <summary>
+    /// EVENT-LOG-NO-REMOVAL-01 (2027-01-01): the directory audit log is read over a window of days, as the sign-in log
+    /// is. Its aged-out events were counted as removed records, so the daily tenant sync held 881 of 992 "removals"
+    /// and ended partial every day. No removal is computed for a class of events.
+    /// </summary>
+    [Theory]
+    [InlineData("signinlog", true)]
+    [InlineData("directoryaudit", true)]
+    [InlineData("DirectoryAudit", true)]
+    [InlineData("user", false)]
+    [InlineData("group", false)]
+    [InlineData("riskyuser", false)]     // a state per person, not an event: a person no longer risky is a real change
+    [InlineData(null, false)]
+    public void Event_logs_age_out_and_are_never_counted_as_removed(string? objectClass, bool agesOut)
+    {
+        Assert.Equal(agesOut, Conduit.Sync.Orchestration.EventLogClasses.AgesOutAtSource(objectClass));
+        var pump = Read("src/Conduit.Sync/Orchestration/SyncProjectOrchestrator.cs");
+        var veto = Between(pump, "EventLogClasses.AgesOutAtSource(objectClass)", "var deleteDetectionOn = tombstoneSink is not null;");
+        Assert.Contains("tombstoneSink = null;", veto);   // the veto is applied before removal detection is decided
+    }
+
     private static string Read(string relative, [CallerFilePath] string file = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, "../..", relative)));
 }

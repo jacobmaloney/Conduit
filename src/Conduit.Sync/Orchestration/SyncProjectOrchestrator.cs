@@ -1408,14 +1408,15 @@ public sealed class SyncProjectOrchestrator
                 $"    Delete-detection DISABLED: source connector {sourceAdapter.SystemType} declares SuppressDeleteDetection (a missing record is not evidence of deletion). Upsert-only.");
             tombstoneSink = null;
         }
-        // Sign-in EVENT records are append-only and aged out at the source (Entra P1
-        // ~30-day retention), so an event "disappearing" from a windowed read is
-        // expiry, NOT a deletion. Never tombstone them. Conduit native class names
-        // are lowercase; compare case-insensitively.
-        if (tombstoneSink is not null && string.Equals(objectClass, "signinlog", StringComparison.OrdinalIgnoreCase))
+        // EVENT records (sign-ins, directory audit) are append-only and read over a window
+        // of days, so an event "disappearing" from a read is the window moving on, NOT a
+        // deletion. Never tombstone them. EVENT-LOG-NO-REMOVAL-01 (2027-01-01): the audit
+        // log was missing here, so every daily run held its removals (881 of 992 "gone")
+        // and ended partial; accepting that hold would have removed the audit trail.
+        if (tombstoneSink is not null && EventLogClasses.AgesOutAtSource(objectClass))
         {
             await Log(run, "Info",
-                "    Delete-detection DISABLED for class 'signinlog': sign-in events are append-only and age out at the source — a missing event is expiry, not deletion. Upsert-only.");
+                $"    Delete-detection DISABLED for class '{objectClass}': its events are append-only and age out of the source's window — a missing event is expiry, not deletion. Upsert-only.");
             tombstoneSink = null;
         }
         // License rows are not directory objects: their SourceIds ("{userId}:{skuId}")
