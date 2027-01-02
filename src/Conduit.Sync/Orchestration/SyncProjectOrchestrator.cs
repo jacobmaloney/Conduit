@@ -753,6 +753,15 @@ public sealed class SyncProjectOrchestrator
 
     private readonly record struct LegacyResult(SyncStepDelta Delta, SyncCursor? NewCursor, bool WasIncremental);
 
+    /// <summary>
+    /// NOTHING-UPSTREAM-01 (2027-01-01): a step that works on what the Mapping step before it read has nothing to
+    /// work on in two different cases. No Mapping step before it is a fault in the workflow and a warning. A Mapping
+    /// step that read nothing (an incremental read with no changes) is an ordinary run: the daily tenant sync warned
+    /// "needs a Mapping step before it" every day that no group had changed, with the Mapping step right above it.
+    /// </summary>
+    private Task LogNothingUpstreamAsync(Guid runId, string step, List<ConnectorObject>? lastBatch) =>
+        Log(runId, NothingUpstream.Level(lastBatch), "    " + NothingUpstream.Say(step, lastBatch));
+
     private async Task<StepResult> ExecutePersonMatchStepAsync(
         RunContext ctx, WorkflowStep step, List<ConnectorObject>? lastBatch, CancellationToken ct)
     {
@@ -763,7 +772,7 @@ public sealed class SyncProjectOrchestrator
         }
         if (lastBatch is null || lastBatch.Count == 0)
         {
-            await Log(ctx.RunId, "Warning", "    PersonMatch step has no upstream batch to match against — needs a Mapping step before it. Skipped.");
+            await LogNothingUpstreamAsync(ctx.RunId, "PersonMatch step", lastBatch);
             return new StepResult { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
         }
 
@@ -816,7 +825,7 @@ public sealed class SyncProjectOrchestrator
         }
         if (lastBatch is null || lastBatch.Count == 0)
         {
-            await Log(ctx.RunId, "Warning", "    PersonCreate step has no upstream batch to act on. Skipped.");
+            await LogNothingUpstreamAsync(ctx.RunId, "PersonCreate step", lastBatch);
             return new StepResult { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
         }
 
@@ -850,7 +859,7 @@ public sealed class SyncProjectOrchestrator
         }
         if (lastBatch is null || lastBatch.Count == 0)
         {
-            await Log(ctx.RunId, "Warning", "    AssignManager step has no upstream batch. Skipped.");
+            await LogNothingUpstreamAsync(ctx.RunId, "AssignManager step", lastBatch);
             return new StepResult { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
         }
 
@@ -909,7 +918,7 @@ public sealed class SyncProjectOrchestrator
         }
         if (lastBatch is null || lastBatch.Count == 0)
         {
-            await Log(ctx.RunId, "Warning", "    AssignGroupOwner step has no upstream batch. Skipped.");
+            await LogNothingUpstreamAsync(ctx.RunId, "AssignGroupOwner step", lastBatch);
             return new StepResult { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
         }
 
@@ -1043,8 +1052,7 @@ public sealed class SyncProjectOrchestrator
 
         if (lastBatch is null || lastBatch.Count == 0)
         {
-            await Log(ctx.RunId, "Warning",
-                $"    Lookup step '{step.Name}' has no upstream batch to resolve against — it needs a Mapping step before it. Skipped.");
+            await LogNothingUpstreamAsync(ctx.RunId, $"Lookup step '{step.Name}'", lastBatch);
             return new StepResult { Delta = new SyncStepDelta(0, 0, 0, 1, 0, 0) };
         }
 

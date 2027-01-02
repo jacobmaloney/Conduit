@@ -224,6 +224,27 @@ public class SyncRunOwnershipContractTests
         Assert.Contains("tombstoneSink = null;", veto);   // the veto is applied before removal detection is decided
     }
 
+    /// <summary>
+    /// NOTHING-UPSTREAM-01 (2027-01-01): the daily tenant sync warned "needs a Mapping step before it" on every day
+    /// no group had changed, with the Mapping step right above it in the log. Read nothing is not a fault.
+    /// </summary>
+    [Fact]
+    public void A_step_with_nothing_to_work_on_says_which_of_the_two_cases_it_is()
+    {
+        Assert.Equal("Warning", Conduit.Sync.Orchestration.NothingUpstream.Level<string>(null));
+        Assert.Contains("has no Mapping step before it", Conduit.Sync.Orchestration.NothingUpstream.Say<string>("Lookup step 'Owners'", null));
+
+        var readNothing = new List<string>();
+        Assert.Equal("Info", Conduit.Sync.Orchestration.NothingUpstream.Level(readNothing));
+        var said = Conduit.Sync.Orchestration.NothingUpstream.Say("Lookup step 'Owners'", readNothing);
+        Assert.Contains("read nothing this run", said);
+        Assert.DoesNotContain("Skipped", said);              // nothing was passed over: there was nothing
+
+        var pump = Read("src/Conduit.Sync/Orchestration/SyncProjectOrchestrator.cs");
+        Assert.DoesNotContain("has no upstream batch", pump);   // every such step goes through the one wording
+        Assert.Equal(5, System.Text.RegularExpressions.Regex.Matches(pump, "await LogNothingUpstreamAsync\\(").Count);
+    }
+
     private static string Read(string relative, [CallerFilePath] string file = "") =>
         File.ReadAllText(Path.GetFullPath(Path.Combine(Path.GetDirectoryName(file)!, "../..", relative)));
 }
