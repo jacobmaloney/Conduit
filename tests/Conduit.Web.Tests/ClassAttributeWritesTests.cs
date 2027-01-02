@@ -19,6 +19,9 @@ public class ClassAttributeWritesTests
     [Theory]
     [InlineData("group", "description", true)]
     [InlineData("group", "info", true)]
+    [InlineData("group", "msExchHideFromAddressLists", true)]     // ADDRESS-LIST-CLASSES-01: the console offers the command for these
+    [InlineData("contact", "msExchHideFromAddressLists", true)]
+    [InlineData("organizationalUnit", "msExchHideFromAddressLists", false)]
     [InlineData("group", "mail", false)]
     [InlineData("group", "sAMAccountName", false)]
     [InlineData("group", "managedBy", false)]

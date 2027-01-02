@@ -112,12 +112,15 @@ public sealed class AdAgentWriteExecutor
     /// nothing that names, enables, delegates or routes (no sAMAccountName, no servicePrincipalName, no
     /// userAccountControl, no managedBy: those are their own operations or none; a group's mail belongs to the
     /// mail-enable operation and its privileged guard). A class not listed here is refused.
+    /// ADDRESS-LIST-CLASSES-01 (found by reading, 2027-01-02): a group and a contact are mail recipients and the console
+    /// offers "hide from address lists" for them as it does for a user, but their lists left the attribute out, so the
+    /// command was refused for the two classes it was offered on. It is the same one Exchange attribute the user list has.
     /// </summary>
     private static readonly (string Class, string[] Attributes)[] ClassAttributes =
     {
-        ("group", new[] { "description", "displayName", "info" }),
+        ("group", new[] { "description", "displayName", "info", "msExchHideFromAddressLists" }),
         ("contact", new[] { "description", "displayName", "givenName", "sn", "initials", "mail", "telephoneNumber", "mobile", "homePhone", "facsimileTelephoneNumber", "pager", "ipPhone",
-                            "title", "department", "company", "physicalDeliveryOfficeName", "streetAddress", "postOfficeBox", "l", "st", "postalCode", "co", "wWWHomePage", "info" }),
+                            "title", "department", "company", "physicalDeliveryOfficeName", "streetAddress", "postOfficeBox", "l", "st", "postalCode", "co", "wWWHomePage", "info", "msExchHideFromAddressLists" }),
         ("organizationalUnit", new[] { "description", "street", "l", "st", "postalCode", "co" }),
         ("container", new[] { "description" }),
     };
