@@ -212,6 +212,13 @@ public class SyncRunOwnershipContractTests
     [InlineData("signinlog", true)]
     [InlineData("directoryaudit", true)]
     [InlineData("DirectoryAudit", true)]
+    [InlineData("graph.messagecenter", true)]      // EVENT-LOG-NO-REMOVAL-02: what Microsoft publishes and retires itself
+    [InlineData("graph.serviceissues", true)]
+    [InlineData("graph.securityalerts", true)]
+    [InlineData("graph.securityincidents", true)]
+    [InlineData("graph.securescores", true)]
+    [InlineData("graph.servicehealth", false)]     // the state of each service, not a dated entry
+    [InlineData("graph.deletedusers", false)]      // leaving the recycle bin is a real change
     [InlineData("user", false)]
     [InlineData("group", false)]
     [InlineData("riskyuser", false)]     // a state per person, not an event: a person no longer risky is a real change
